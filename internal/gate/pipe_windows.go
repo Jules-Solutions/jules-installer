@@ -107,6 +107,13 @@ func (p *PipeServer) isStopped() bool {
 	return p.stopped
 }
 
+// pipeReadDeadline bounds how long a connected caller may take to send its
+// line; a caller that connects and sends nothing is cut off.
+const pipeReadDeadline = 10 * time.Second
+
+// errImpersonating: RevertToSelf failed; the thread must do no more I/O.
+var errImpersonating = errors.New("the thread could not stop impersonating")
+
 func (p *PipeServer) serveConn(h windows.Handle) {
 	f := os.NewFile(uintptr(h), PipeName)
 	defer func() {
@@ -114,28 +121,51 @@ func (p *PipeServer) serveConn(h windows.Handle) {
 		windows.DisconnectNamedPipe(h)
 		f.Close()
 	}()
+	cut := time.AfterFunc(pipeReadDeadline, func() {
+		windows.CancelIoEx(h, nil)
+		windows.DisconnectNamedPipe(h) // ends a synchronous read for certain
+	})
 	line, err := ReadLine(bufio.NewReader(f))
+	cut.Stop()
 	if err != nil {
 		return
 	}
 	// ImpersonateNamedPipeClient needs a read from the pipe first: done.
 	caller, err := p.caller(h)
+	if errors.Is(err, errImpersonating) {
+		// No I/O on a thread that still impersonates the caller: return, and
+		// the goroutine's locked thread is discarded.
+		return
+	}
 	if err != nil {
 		p.engine.sys.Log("pipe caller unreadable: " + err.Error())
-		_ = WriteResponse(f, Response{ErrKey: ErrKeyNotAllowed})
+		p.write(f, h, Response{ErrKey: ErrKeyNotAllowed})
 		return
 	}
 	req, errKey := ParseRequest(line)
 	if errKey != "" {
-		_ = WriteResponse(f, Response{ErrKey: errKey})
+		p.write(f, h, Response{ErrKey: errKey})
 		return
 	}
 	resp, follow := p.engine.Command(caller, req)
-	if err := WriteResponse(f, resp); err == nil {
-		windows.FlushFileBuffers(h)
-	}
+	p.write(f, h, resp)
 	if follow != nil {
 		follow()
+	}
+}
+
+// write sends one response. A response that cannot be written is logged,
+// and the caller gets a short error answer instead of a silent hang-up.
+func (p *PipeServer) write(f *os.File, h windows.Handle, r Response) {
+	err := WriteResponse(f, r)
+	if err != nil {
+		p.engine.sys.Log(fmt.Sprintf("pipe: response not written: %v", err))
+		if err = WriteResponse(f, Response{ErrKey: ErrKeyInternal, State: r.State, Mode: r.Mode}); err != nil {
+			p.engine.sys.Log(fmt.Sprintf("pipe: error answer not written: %v", err))
+		}
+	}
+	if err == nil {
+		windows.FlushFileBuffers(h)
 	}
 }
 
@@ -161,7 +191,7 @@ func (p *PipeServer) caller(h windows.Handle) (c Caller, err error) {
 		if oerr == nil {
 			tok.Close()
 		}
-		return Caller{}, fmt.Errorf("RevertToSelf: %w", rerr)
+		return Caller{}, fmt.Errorf("%w: RevertToSelf: %w", errImpersonating, rerr)
 	}
 	if oerr != nil {
 		return Caller{}, fmt.Errorf("OpenThreadToken: %w", oerr)

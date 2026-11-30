@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"fmt"
 	"net"
 	"regexp"
 	"sort"
@@ -110,4 +111,21 @@ func DiffSessions(prev, cur []Conn) (started, ended []Conn) {
 		}
 	}
 	return started, ended
+}
+
+// IsSessionImage reports whether a process image is one the session watch
+// attributes by its token user.
+func IsSessionImage(image string) bool { return contains(SessionImages, strings.ToLower(image)) }
+
+// SessionUsersRead fails when a session image still running has no user: a
+// session the gate cannot attribute is a session it cannot see, so the read
+// counts as unreadable and the watch counts it toward DeafAfter. A process
+// that ended between the snapshot and the token read is no blind spot.
+func SessionUsersRead(procs []Proc, alive func(pid uint32) bool) error {
+	for _, p := range procs {
+		if IsSessionImage(p.Image) && p.UserSID == "" && alive(p.PID) {
+			return fmt.Errorf("the user of %s (%d) is unreadable", p.Image, p.PID)
+		}
+	}
+	return nil
 }

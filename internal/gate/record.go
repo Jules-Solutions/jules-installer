@@ -29,10 +29,31 @@ type Record struct {
 	Visit       *Visit  `json:"visit,omitempty"` // the visit in progress
 	History     []Visit `json:"history"`
 	Drift       []Drift `json:"drift,omitempty"` // the last tamper check's findings, shown until repaired
+	// Findings are kept until a repair: what the gate found about itself
+	// (an unreadable record moved aside), which a tamper check never replaces.
+	Findings []Drift `json:"findings,omitempty"`
+	// TamperPending: a visit closed at boot; its tamper check runs once the
+	// watch is healthy.
+	TamperPending bool `json:"tamper_pending,omitempty"`
 	// AdminActions logs the commands another local administrator sent (her
-	// IT on a managed PC), shown in her history.
+	// IT on a managed PC), shown in her history; the newest AdminActionsCap.
 	AdminActions []AdminAction `json:"admin_actions,omitempty"`
 }
+
+// Bounds that keep every pipe response within MaxLine, whatever the record
+// holds (the size test fills the record to every cap).
+const (
+	// ConnKeep: the ended connections a visit keeps; older ones are counted in ConnsElided.
+	ConnKeep = 10
+	// NoticePage: the pending notices one response carries, oldest first.
+	NoticePage = 10
+	// HistoryPage: the visits one history response carries at most.
+	HistoryPage = 10
+	// AdminActionsCap: the administrators' commands the record keeps.
+	AdminActionsCap = 200
+	// AdminPage: the administrators' commands a history response carries, newest first.
+	AdminPage = 20
+)
 
 // AdminAction is one command another local administrator sent on the pipe.
 type AdminAction struct {
@@ -44,13 +65,16 @@ type AdminAction struct {
 // Visit is one stretch of being connected: from the first connection to the
 // end of the last. Each further connection is added as it arrives.
 type Visit struct {
-	From      time.Time `json:"from"`
-	To        time.Time `json:"to,omitzero"`
-	Conns     []Conn    `json:"conns"`
-	EndReason string    `json:"end_reason,omitempty"`
-	SeenLive  bool      `json:"seen_live"`  // she was present while it was active, so the banner showed it
-	EndedAway bool      `json:"ended_away"` // it ended while she was away
-	Acked     bool      `json:"acked"`      // she has seen the "Jules war verbunden" window for it
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to,omitzero"`
+	Conns []Conn    `json:"conns"`
+	// ConnsElided counts ended connections dropped beyond ConnKeep (the
+	// oldest first); active ones are never dropped.
+	ConnsElided int    `json:"conns_elided,omitempty"`
+	EndReason   string `json:"end_reason,omitempty"`
+	SeenLive    bool   `json:"seen_live"`  // she was present while it was active, so the banner showed it
+	EndedAway   bool   `json:"ended_away"` // it ended while she was away
+	Acked       bool   `json:"acked"`      // she has seen the "Jules war verbunden" window for it
 }
 
 // Conn is one SSH session of jules-support.
@@ -103,6 +127,39 @@ func (v *Visit) end(id string, now time.Time) {
 	}
 }
 
+// trim drops the oldest ended connections beyond ConnKeep and counts them.
+// Active connections are never dropped: the visit's end depends on them.
+func (v *Visit) trim() {
+	ended := 0
+	for _, c := range v.Conns {
+		if !c.To.IsZero() {
+			ended++
+		}
+	}
+	drop := ended - ConnKeep
+	if drop <= 0 {
+		return
+	}
+	kept := v.Conns[:0]
+	for _, c := range v.Conns {
+		if drop > 0 && !c.To.IsZero() {
+			drop--
+			v.ConnsElided++
+			continue
+		}
+		kept = append(kept, c)
+	}
+	v.Conns = kept
+}
+
+// LogAdmin records another administrator's command, keeping the newest AdminActionsCap.
+func (r *Record) LogAdmin(a AdminAction) {
+	r.AdminActions = append(r.AdminActions, a)
+	if len(r.AdminActions) > AdminActionsCap {
+		r.AdminActions = append([]AdminAction(nil), r.AdminActions[len(r.AdminActions)-AdminActionsCap:]...)
+	}
+}
+
 func (v *Visit) activeCount() int {
 	n := 0
 	for _, c := range v.Conns {
@@ -130,6 +187,7 @@ func (r Record) clone() Record {
 		out.History[i] = v.clone()
 	}
 	out.Drift = append([]Drift(nil), r.Drift...)
+	out.Findings = append([]Drift(nil), r.Findings...)
 	out.AdminActions = append([]AdminAction(nil), r.AdminActions...)
 	return out
 }
@@ -164,6 +222,13 @@ const (
 	replaceAttempts = 20
 	replaceWait     = 50 * time.Millisecond
 )
+
+// MoveAside renames an unreadable record to state.json.unreadable-<UTC
+// time>: kept as evidence, never deleted or overwritten.
+func (s Store) MoveAside(now time.Time) (string, error) {
+	dst := s.Path + ".unreadable-" + now.UTC().Format("20060102T150405.000000000Z")
+	return dst, os.Rename(s.Path, dst)
+}
 
 // Load reads and validates the record.
 func (s Store) Load() (Record, error) {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 )
 
 // Fingerprint is what the tamper check compares (support-gate.md, "After
@@ -58,9 +59,19 @@ func Compare(want, got Fingerprint) []Drift {
 		if name == "" {
 			name = t.Field(i).Name
 		}
-		out = append(out, Drift{Field: name, Want: fmt.Sprint(wf), Got: fmt.Sprint(gf)})
+		out = append(out, Drift{Field: name, Want: clip(fmt.Sprint(wf)), Got: clip(fmt.Sprint(gf))})
 	}
 	return out
+}
+
+// DriftTextMax bounds a drift value's text, so a response stays within MaxLine.
+const DriftTextMax = 512
+
+func clip(s string) string {
+	if len(s) <= DriftTextMax {
+		return s
+	}
+	return strings.ToValidUTF8(s[:DriftTextMax], "") + "…"
 }
 
 // ModeAndGrant renders the record's mode and grant for the fingerprint.

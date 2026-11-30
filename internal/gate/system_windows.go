@@ -3,6 +3,7 @@
 package gate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -151,15 +152,30 @@ func (w *winSystem) RuleEnable(on bool) error {
 	if on {
 		state = "True"
 	}
-	_, err := w.ps(fmt.Sprintf("Set-NetFirewallRule -Name '%s' -Enabled %s -ErrorAction Stop", RuleName, state))
+	_, err := w.ps(psEffectTimeout, fmt.Sprintf("Set-NetFirewallRule -Name '%s' -Enabled %s -ErrorAction Stop", RuleName, state))
 	return err
 }
 
-// ps runs one Windows PowerShell 5.1 command from System32 and returns its output.
-func (w *winSystem) ps(command string) (string, error) {
-	cmd := exec.Command(w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
+// Deadlines of the PowerShell calls. The process is killed at its deadline,
+// inside the engine's own bound for the step, so a hung CIM call never
+// outlives the step that waited for it.
+const (
+	psEffectTimeout  = 15 * time.Second // the rule on or off
+	psObserveTimeout = 75 * time.Second // the firewall reads and the repair
+)
+
+// ps runs one Windows PowerShell 5.1 command from System32 within timeout
+// and returns its output; a timeout is an error.
+func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
+	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
+	if ctx.Err() != nil {
+		return s, fmt.Errorf("powershell: %w after %s", ErrTimeout, timeout)
+	}
 	if err != nil {
 		if len(s) > 400 {
 			s = s[:400]
@@ -172,10 +188,34 @@ func (w *winSystem) ps(command string) (string, error) {
 // --- processes ------------------------------------------------------------
 
 // Processes reads the process list. The token user is read only for the
-// session images, which is all the session watch needs; the read counts as
-// successful when the snapshot itself succeeds.
+// session images, which is all the session watch needs. A session image
+// whose user cannot be read makes the whole read fail: a session the gate
+// cannot attribute is a session it cannot see, and the watch counts it
+// toward DeafAfter.
 func (w *winSystem) Processes() ([]Proc, error) {
-	return processes(func(image string) bool { return contains(SessionImages, strings.ToLower(image)) })
+	procs, err := processes(IsSessionImage)
+	if err != nil {
+		return nil, err
+	}
+	if err := SessionUsersRead(procs, processAlive); err != nil {
+		return nil, err
+	}
+	return procs, nil
+}
+
+// processAlive reports whether a process still exists (a process that ended
+// between the snapshot and the token read is not a blind spot).
+func processAlive(pid uint32) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	if windows.GetExitCodeProcess(h, &code) != nil {
+		return true
+	}
+	return code == stillActive
 }
 
 // processes snapshots the process list and reads the token user and start
@@ -278,6 +318,16 @@ func (w *winSystem) EnsureHelper(session uint32) error {
 		return fmt.Errorf("her token (session %d): %w", session, err)
 	}
 	defer tok.Close()
+	// The session's user was read moments before; read it again from the
+	// token the helper will run with, so a session that changed hands in
+	// between never gets her helper.
+	u, err := tok.GetTokenUser()
+	if err != nil {
+		return fmt.Errorf("her token's user (session %d): %w", session, err)
+	}
+	if sid := u.User.Sid.String(); sid != w.id.OwnerSID {
+		return fmt.Errorf("session %d belongs to %s, not to her: no helper", session, sid)
+	}
 	var env *uint16
 	if err := windows.CreateEnvironmentBlock(&env, tok, false); err != nil {
 		return fmt.Errorf("her environment: %w", err)
@@ -318,6 +368,9 @@ func (w *winSystem) Banner(*Banner) error { return nil }
 // Log appends one line to the gate's log beside its record
 // (%ProgramData%\Jules Solutions\gate\gate.log).
 func (w *winSystem) Log(msg string) {
+	if w.logPath == "" {
+		return // no log: the gate folder failed its check
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	f, err := os.OpenFile(w.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

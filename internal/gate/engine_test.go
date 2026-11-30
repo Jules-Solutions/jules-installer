@@ -4,19 +4,26 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// fakeSystem records every effect in order and plays back readings.
+// testTimeouts are short bounds for the engine under test.
+var testTimeouts = Timeouts{Effect: 200 * time.Millisecond, Observe: 500 * time.Millisecond, Read: 200 * time.Millisecond, Shutdown: 3 * time.Second}
+
+// fakeSystem records every effect in order and plays back readings. The
+// effect worker calls it from its own goroutine, so it locks.
 type fakeSystem struct {
+	mu          sync.Mutex
 	calls       []string
 	eventLogOn  bool
 	procs       []Proc
 	procErr     error
 	accepts     []Accepted
 	acceptErr   error
-	fail        map[string]error // effect name -> error
+	fail        map[string]error         // effect name -> error
+	block       map[string]chan struct{} // effect name -> blocks until closed
 	observed    Fingerprint
 	banner      *Banner
 	helperStart []uint32
@@ -25,8 +32,15 @@ type fakeSystem struct {
 }
 
 func (f *fakeSystem) effect(name string) error {
+	f.mu.Lock()
 	f.calls = append(f.calls, name)
-	return f.fail[name]
+	b := f.block[name]
+	err := f.fail[name]
+	f.mu.Unlock()
+	if b != nil {
+		<-b
+	}
+	return err
 }
 
 func (f *fakeSystem) SshdStart() error { return f.effect(string(ActSshdStart)) }
@@ -40,40 +54,75 @@ func (f *fakeSystem) RuleEnable(on bool) error {
 	}
 	return f.effect(string(ActRuleOff))
 }
-func (f *fakeSystem) EventLogRunning() bool { return f.eventLogOn }
+func (f *fakeSystem) EventLogRunning() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.eventLogOn
+}
 func (f *fakeSystem) Processes() ([]Proc, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return append([]Proc(nil), f.procs...), f.procErr
 }
 func (f *fakeSystem) Accepts() ([]Accepted, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	a := f.accepts
 	f.accepts = nil
 	return a, f.acceptErr
 }
 func (f *fakeSystem) EnsureHelper(s uint32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.helperStart = append(f.helperStart, s)
 	return nil
 }
 func (f *fakeSystem) Banner(b *Banner) error {
+	f.mu.Lock()
 	f.banner = b
+	f.mu.Unlock()
 	if b == nil {
 		return f.effect("banner-off")
 	}
 	return f.effect("banner-on")
 }
 func (f *fakeSystem) Observe() (Fingerprint, error) {
+	f.mu.Lock()
 	f.calls = append(f.calls, "observe")
-	return f.observed, nil
+	o := f.observed
+	b := f.block["observe"]
+	f.mu.Unlock()
+	if b != nil {
+		<-b
+	}
+	return o, nil
 }
 func (f *fakeSystem) Repair(want Fingerprint) error {
+	f.mu.Lock()
 	f.repaired = &want
+	f.mu.Unlock()
 	return f.effect("repair")
 }
-func (f *fakeSystem) Log(msg string) { f.logs = append(f.logs, msg) }
+func (f *fakeSystem) Log(msg string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.logs = append(f.logs, msg)
+}
 
 func (f *fakeSystem) take() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	c := f.calls
 	f.calls = nil
 	return c
+}
+
+// settle waits for the engine's effect worker, then takes the effects.
+func settle(e *Engine, f *fakeSystem) []string {
+	if !e.Drain(5 * time.Second) {
+		panic("the effect worker did not settle")
+	}
+	return f.take()
 }
 
 // memStore keeps the record in memory, as JSON would (a deep copy).
@@ -130,16 +179,16 @@ func newTestEngine(t *testing.T, mode Mode, grant bool) (*Engine, *fakeSystem, *
 	st := &memStore{rec: Record{V: RecordVersion, Mode: mode, Grant: grant}, has: true}
 	clk := &clock{t: t0}
 	cfg := Config{Identity: testID, Offered: []Mode{ModeAufAnfrage, ModeStaendig}, Baseline: setupFingerprint()}
-	e, err := NewEngine(cfg, sys, st, clk.now)
+	e, err := NewEngine(cfg, sys, st, clk.now, testTimeouts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clk.advance(time.Second)
-	if errs := e.Tick(); len(errs) > 0 {
-		t.Fatal(errs)
+	if err := e.Tick(); err != nil {
+		t.Fatal(err)
 	}
 	e.SessionChange(1, testID.OwnerSID, true)
-	sys.take()
+	settle(e, sys)
 	return e, sys, st, clk
 }
 
@@ -158,7 +207,7 @@ func TestEngineFlowAufAnfrage(t *testing.T) {
 	if !resp.OK || follow != nil || resp.State != Offen {
 		t.Fatalf("open: %+v", resp)
 	}
-	if got := sys.take(); !reflect.DeepEqual(got, openNames) {
+	if got := settle(e, sys); !reflect.DeepEqual(got, openNames) {
 		t.Fatalf("open effects %v, want %v", got, openNames)
 	}
 	if !st.rec.Grant {
@@ -170,7 +219,7 @@ func TestEngineFlowAufAnfrage(t *testing.T) {
 	sys.accepts = []Accepted{{User: SupportUser, Remote: "100.101.102.103", Port: 50000}}
 	sys.procs = []Proc{supportProc(200, clk.t)}
 	e.Tick()
-	if got := sys.take(); !reflect.DeepEqual(got, []string{"banner-on"}) {
+	if got := settle(e, sys); !reflect.DeepEqual(got, []string{"banner-on"}) {
 		t.Fatalf("connect effects %v, want [banner-on]", got)
 	}
 	if sys.banner == nil || !sys.banner.Since.Equal(clk.t) || sys.banner.Conns != 1 {
@@ -191,7 +240,7 @@ func TestEngineFlowAufAnfrage(t *testing.T) {
 			t.Fatalf("jules-support %s: %+v", cmd, resp)
 		}
 	}
-	if got := sys.take(); len(got) != 0 {
+	if got := settle(e, sys); len(got) != 0 {
 		t.Fatalf("refused commands had effects: %v", got)
 	}
 
@@ -200,12 +249,12 @@ func TestEngineFlowAufAnfrage(t *testing.T) {
 	if !resp.OK || follow == nil {
 		t.Fatalf("fertig: %+v", resp)
 	}
-	if got := sys.take(); len(got) != 0 {
+	if got := settle(e, sys); len(got) != 0 {
 		t.Fatalf("fertig acted before its answer was sent: %v", got)
 	}
 	follow()
 	want := append(append([]string{"banner-off"}, closeNames...), "observe")
-	if got := sys.take(); !reflect.DeepEqual(got, want) {
+	if got := settle(e, sys); !reflect.DeepEqual(got, want) {
 		t.Fatalf("fertig effects %v, want %v", got, want)
 	}
 	c := e.State()
@@ -220,7 +269,7 @@ func TestEngineFlowAufAnfrage(t *testing.T) {
 	sys.procs = nil
 	clk.advance(time.Second)
 	e.Tick()
-	if got := sys.take(); len(got) != 0 {
+	if got := settle(e, sys); len(got) != 0 {
 		t.Fatalf("the ended session caused effects: %v", got)
 	}
 }
@@ -231,7 +280,7 @@ func TestEngineUnwritableRecordStaysClosed(t *testing.T) {
 	e, sys, st, clk := newTestEngine(t, ModeAufAnfrage, false)
 	st.saveErr = errors.New("disk full")
 	e.Command(owner, Request{Cmd: CmdOpen})
-	got := sys.take()
+	got := settle(e, sys)
 	if containsStr(got, string(ActSshdStart)) || containsStr(got, string(ActRuleOn)) {
 		t.Fatalf("opened although the record could not be written: %v", got)
 	}
@@ -248,15 +297,15 @@ func TestEngineUnwritableRecordStaysClosed(t *testing.T) {
 		t.Fatal("her open after the store recovered did not persist the grant")
 	}
 	// The gate re-opens only after FaultHold, on a fresh healthy verdict.
-	sys.take()
+	settle(e, sys)
 	clk.advance(FaultHold - time.Second)
 	e.Tick()
-	if got := sys.take(); len(got) != 0 {
+	if got := settle(e, sys); len(got) != 0 {
 		t.Fatalf("opened inside the fault hold: %v", got)
 	}
 	clk.advance(time.Second)
 	e.Tick()
-	if got := sys.take(); !reflect.DeepEqual(got, openNames) {
+	if got := settle(e, sys); !reflect.DeepEqual(got, openNames) {
 		t.Fatalf("after the fault hold: %v, want %v", got, openNames)
 	}
 }
@@ -264,16 +313,16 @@ func TestEngineUnwritableRecordStaysClosed(t *testing.T) {
 // In ständig a broken opening effect is retried at the FaultHold pace, not every tick.
 func TestEngineOpenFailureRetriesSlowlyInStaendig(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeStaendig, false)
-	sys.take()
+	settle(e, sys)
 	sys.fail = map[string]error{string(ActRuleOn): errors.New("rule not found")}
 	e.Command(owner, Request{Cmd: CmdLock})
 	e.Command(owner, Request{Cmd: CmdOpen})
-	sys.take()
+	settle(e, sys)
 	starts := 0
 	for i := 0; i < 90; i++ {
 		clk.advance(time.Second)
 		e.Tick()
-		for _, c := range sys.take() {
+		for _, c := range settle(e, sys) {
 			if c == string(ActSshdStart) {
 				starts++
 			}
@@ -298,7 +347,7 @@ func TestEngineOpenFailureCloses(t *testing.T) {
 	e, sys, _, _ := newTestEngine(t, ModeAufAnfrage, false)
 	sys.fail = map[string]error{string(ActRuleOn): errors.New("rule not found")}
 	e.Command(owner, Request{Cmd: CmdOpen})
-	got := sys.take()
+	got := settle(e, sys)
 	want := append(append([]string{}, openNames...), closeNames...)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("effects %v, want %v", got, want)
@@ -312,18 +361,18 @@ func TestEngineOpenFailureCloses(t *testing.T) {
 // A deaf watch closes within DeafAfter, and a session in that time is ended.
 func TestEngineDeafWatchCloses(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
-	sys.take()
+	settle(e, sys)
 	sys.acceptErr = errors.New("OpenSSH/Operational: access denied")
 	for i := 0; i < 9; i++ {
 		clk.advance(time.Second)
 		e.Tick()
 	}
-	if got := sys.take(); len(got) != 0 {
+	if got := settle(e, sys); len(got) != 0 {
 		t.Fatalf("closed before DeafAfter: %v", got)
 	}
 	clk.advance(time.Second)
 	e.Tick()
-	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+	if got := settle(e, sys); !reflect.DeepEqual(got, closeNames) {
 		t.Fatalf("after DeafAfter: %v, want %v", got, closeNames)
 	}
 	if c := e.State(); c.State() != Zu || c.Rec.Grant || c.Rec.LastClose != ReasonWatchDeaf {
@@ -338,14 +387,14 @@ func TestEngineHelperUnreachableCloses(t *testing.T) {
 	clk.advance(time.Second)
 	sys.procs = []Proc{supportProc(200, clk.t)}
 	e.Tick()
-	sys.take()
+	settle(e, sys)
 	// The grace runs from the first tick that sees the connection.
 	for i := 0; i < 16; i++ {
 		clk.advance(time.Second)
 		e.Command(owner, Request{Cmd: CmdHeartbeat}) // alive, but no banner shown
 		e.Tick()
 	}
-	got := sys.take()
+	got := settle(e, sys)
 	if !containsStr(got, string(ActSshdStop)) {
 		t.Fatalf("no close after %s without acknowledgment: %v", HelperGrace, got)
 	}
@@ -361,24 +410,24 @@ func TestEngineBootWaitsForWatch(t *testing.T) {
 	sys := &fakeSystem{eventLogOn: false}
 	st := &memStore{rec: Record{V: RecordVersion, Mode: ModeAufAnfrage, Grant: true}, has: true}
 	clk := &clock{t: t0}
-	e, err := NewEngine(Config{Identity: testID, Offered: []Mode{ModeAufAnfrage}}, sys, st, clk.now)
+	e, err := NewEngine(Config{Identity: testID, Offered: []Mode{ModeAufAnfrage}}, sys, st, clk.now, testTimeouts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := sys.take(); len(got) != 0 {
+	if got := settle(e, sys); len(got) != 0 {
 		t.Fatalf("boot with a grant acted before the watch: %v", got)
 	}
 	for i := 0; i < 30; i++ {
 		clk.advance(time.Second)
 		e.Tick()
 	}
-	if got := sys.take(); len(got) != 0 {
+	if got := settle(e, sys); len(got) != 0 {
 		t.Fatalf("acted while the EventLog service was not running: %v", got)
 	}
 	sys.eventLogOn = true
 	clk.advance(time.Second)
 	e.Tick()
-	if got := sys.take(); !reflect.DeepEqual(got, openNames) {
+	if got := settle(e, sys); !reflect.DeepEqual(got, openNames) {
 		t.Fatalf("watch healthy: %v, want %v", got, openNames)
 	}
 }
@@ -386,22 +435,22 @@ func TestEngineBootWaitsForWatch(t *testing.T) {
 // Boot without a grant re-asserts zu; a missing record keeps the gate closed.
 func TestEngineBootClosed(t *testing.T) {
 	sys := &fakeSystem{eventLogOn: true}
-	_, err := NewEngine(Config{Identity: testID}, sys, &memStore{}, (&clock{t: t0}).now)
+	e0, err := NewEngine(Config{Identity: testID}, sys, &memStore{}, (&clock{t: t0}).now, testTimeouts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+	if got := settle(e0, sys); !reflect.DeepEqual(got, closeNames) {
 		t.Fatalf("boot without a record: %v, want %v", got, closeNames)
 	}
 
 	bad := &badStore{}
 	sys = &fakeSystem{eventLogOn: true}
-	e, _ := NewEngine(Config{Identity: testID}, sys, bad, (&clock{t: t0}).now)
-	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+	e, _ := NewEngine(Config{Identity: testID}, sys, bad, (&clock{t: t0}).now, testTimeouts)
+	if got := settle(e, sys); !reflect.DeepEqual(got, closeNames) {
 		t.Fatalf("boot with an unreadable record: %v, want %v", got, closeNames)
 	}
-	if c := e.State(); c.Open() || len(c.Rec.Drift) == 0 {
-		t.Fatalf("unreadable record: open %t drift %+v, want closed with a finding", c.Open(), c.Rec.Drift)
+	if c := e.State(); c.Open() || len(c.Rec.Findings) == 0 {
+		t.Fatalf("unreadable record: open %t findings %+v, want closed with a finding", c.Open(), c.Rec.Findings)
 	}
 }
 
@@ -461,14 +510,20 @@ func TestEngineTamperFindingShown(t *testing.T) {
 	clk.advance(time.Second)
 	sys.procs = nil
 	e.Tick()
+	settle(e, sys) // the visit's tamper check runs in the effect worker
 	resp, _ := e.Command(owner, Request{Cmd: CmdStatus})
 	if len(resp.Drift) != 1 || resp.Drift[0].Field != "admin_members" {
 		t.Fatalf("drift %+v, want one finding on admin_members", resp.Drift)
 	}
 	// Repair, then the check is clean.
+	sys.mu.Lock()
 	sys.observed.AdminMembers = setupFingerprint().AdminMembers
-	resp, _ = e.Command(owner, Request{Cmd: CmdRepair})
-	if !resp.OK || len(resp.Drift) != 0 {
+	sys.mu.Unlock()
+	if resp, _ = e.Command(owner, Request{Cmd: CmdRepair}); !resp.OK {
+		t.Fatalf("repair refused: %+v", resp)
+	}
+	settle(e, sys)
+	if resp, _ = e.Command(owner, Request{Cmd: CmdStatus}); len(resp.Drift) != 0 {
 		t.Fatalf("after repair: %+v", resp)
 	}
 	// Repair restores the rule as the current state wants it: the gate is
@@ -479,17 +534,28 @@ func TestEngineTamperFindingShown(t *testing.T) {
 	}
 }
 
-// A repair that fails is answered as an error, and the finding stays.
+// A repair that fails leaves the finding shown and is logged; the answer to
+// "repair" only says it was accepted (the worker repairs outside the lock).
 func TestEngineRepairFailureKeepsFinding(t *testing.T) {
 	e, sys, _, _ := newTestEngine(t, ModeAufAnfrage, false)
+	sys.mu.Lock()
 	sys.observed.DefaultShell = `C:\Users\anna\AppData\Local\pwsh.exe`
-	e.mu.Lock()
-	e.tamperCheck()
-	e.mu.Unlock()
 	sys.fail = map[string]error{"repair": errors.New("access denied")}
-	resp, _ := e.Command(owner, Request{Cmd: CmdRepair})
-	if resp.OK || resp.ErrKey != ErrKeyInternal || len(resp.Drift) != 1 || resp.Drift[0].Field != "default_shell" {
-		t.Fatalf("failed repair: %+v", resp)
+	sys.mu.Unlock()
+	e.tamperCheck()
+	if resp, _ := e.Command(owner, Request{Cmd: CmdRepair}); !resp.OK {
+		t.Fatalf("repair not accepted: %+v", resp)
+	}
+	settle(e, sys)
+	resp, _ := e.Command(owner, Request{Cmd: CmdStatus})
+	if len(resp.Drift) != 1 || resp.Drift[0].Field != "default_shell" {
+		t.Fatalf("after a failed repair: drift %+v, want default_shell still shown", resp.Drift)
+	}
+	sys.mu.Lock()
+	logged := strings.Join(sys.logs, "\n")
+	sys.mu.Unlock()
+	if !strings.Contains(logged, "repair: access denied") {
+		t.Fatalf("the failed repair was not logged: %q", logged)
 	}
 }
 
@@ -498,9 +564,7 @@ func TestEngineTamperRecordChangedOutside(t *testing.T) {
 	e, sys, st, _ := newTestEngine(t, ModeAufAnfrage, false)
 	sys.observed = setupFingerprint()
 	st.rec.Mode = ModeStaendig // written by someone else, behind the gate's back
-	e.mu.Lock()
 	e.tamperCheck()
-	e.mu.Unlock()
 	d := e.State().Rec.Drift
 	if len(d) != 1 || d[0].Field != "mode_and_grant" {
 		t.Fatalf("drift %+v, want mode_and_grant", d)
@@ -509,9 +573,9 @@ func TestEngineTamperRecordChangedOutside(t *testing.T) {
 
 func TestEngineShutdownKeepsGrant(t *testing.T) {
 	e, sys, st, _ := newTestEngine(t, ModeAufAnfrage, true)
-	sys.take()
+	settle(e, sys)
 	e.Shutdown()
-	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+	if got := settle(e, sys); !reflect.DeepEqual(got, closeNames) {
 		t.Fatalf("shutdown effects %v, want %v", got, closeNames)
 	}
 	if !st.rec.Grant {

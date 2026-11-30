@@ -3,6 +3,7 @@
 package gate
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -141,7 +143,7 @@ $o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) 
 [pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
 
 func (w *winSystem) ruleState() (ruleReading, error) {
-	out, err := w.ps(fmt.Sprintf(ruleScript, RuleName, RuleName))
+	out, err := w.ps(psObserveTimeout, fmt.Sprintf(ruleScript, RuleName, RuleName))
 	if err != nil {
 		return ruleReading{}, err
 	}
@@ -209,7 +211,14 @@ func guardTaskSHA256() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.Command(filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskName, "/xml").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), psEffectTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskName, "/xml")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("schtasks: %w after %s", ErrTimeout, psEffectTimeout)
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -311,8 +320,8 @@ func (w *winSystem) repairRule(want Fingerprint) error {
 		return errors.New("the setup fingerprint names no remote addresses")
 	}
 	for _, a := range want.RuleRemote {
-		if strings.ContainsAny(a, "'\"`$;") {
-			return fmt.Errorf("remote address %q refused", a)
+		if !ValidAddressSpec(a) {
+			return fmt.Errorf("remote address %q is not an address, a range or a CIDR: refused", a)
 		}
 	}
 	enabled := "False"
@@ -324,7 +333,7 @@ Set-NetFirewallRule -Name '%s' -RemoteAddress @(%s) -Enabled %s
 Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
   Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
   Disable-NetFirewallRule`, RuleName, remote, enabled, RuleName)
-	_, err := w.ps(script)
+	_, err := w.ps(psObserveTimeout, script)
 	return err
 }
 
@@ -368,7 +377,8 @@ func restoreFromBaseline(want Fingerprint) error {
 		}
 		if x.sum == "" {
 			// Expected absent: move it aside into the baseline folder, never delete.
-			if err := os.Rename(dst, filepath.Join(gdir, "baseline", x.name+".found")); err != nil {
+			found := x.name + ".found-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+			if err := os.Rename(dst, filepath.Join(gdir, "baseline", found)); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", x.name, err))
 			}
 			continue

@@ -87,6 +87,7 @@ type Event struct {
 	Reason string // EvHerLock, EvFault: why
 	Mode   Mode   // EvModeSet: the new mode
 	Conn   Conn   // EvSessionStarted, EvSessionEnded: the session
+	Count  int    // EvAbsenceAck: how many of the oldest pending notices she saw
 }
 
 // ActionKind names one effect on the machine.
@@ -114,6 +115,8 @@ type Core struct {
 	Rec     Record
 	Healthy bool // the watch sees; false from boot until the first EvWatchHealthy
 	Present bool // she is signed in and unlocked
+
+	closedVisit bool // set by closeVisit during one Step
 }
 
 // Open reports whether access is granted by the record: her grant in auf
@@ -156,8 +159,11 @@ func Step(c Core, e Event) (Core, []Action) {
 		n.Present = false
 		if n.Rec.Visit != nil {
 			// The service went down with a visit open: whatever ran in it, she
-			// did not see its end.
+			// did not see its end. Its tamper check runs once the watch is
+			// healthy again.
 			n.closeVisit(now, ReasonNeustart, true)
+			n.closedVisit = false
+			n.Rec.TamperPending = true
 		}
 		if !n.Open() {
 			// "zu: re-asserted at service start unless a grant is recorded, or
@@ -171,6 +177,10 @@ func Step(c Core, e Event) (Core, []Action) {
 		n.Healthy = true
 		if !was && n.Open() {
 			acts = append(acts, openActions()...)
+		}
+		if n.Rec.TamperPending {
+			n.Rec.TamperPending = false
+			acts = append(acts, Action{Kind: ActTamperCheck})
 		}
 
 	case EvWatchDeaf, EvHelperUnreachable, EvFault:
@@ -294,6 +304,7 @@ func Step(c Core, e Event) (Core, []Action) {
 			break
 		}
 		n.Rec.Visit.end(e.Conn.ID, now)
+		n.Rec.Visit.trim()
 		if n.Rec.Visit.activeCount() == 0 {
 			n.closeVisit(now, ReasonEnde, !n.Present)
 			acts = append(acts, Action{Kind: ActBannerOff}, Action{Kind: ActTamperCheck})
@@ -310,13 +321,36 @@ func Step(c Core, e Event) (Core, []Action) {
 		n.Present = false
 
 	case EvAbsenceAck:
+		// She saw the oldest Count pending notices (the window shows them
+		// oldest first, a page at a time); the rest stay pending.
+		left := e.Count
 		for i := range n.Rec.History {
+			if left <= 0 {
+				break
+			}
 			if n.Rec.History[i].NeedsNotice() {
 				n.Rec.History[i].Acked = true
+				left--
 			}
 		}
 	}
+	// "After every session: the tamper check": whichever way a visit ended.
+	if n.closedVisit {
+		n.closedVisit = false
+		if !hasAction(acts, ActTamperCheck) {
+			acts = append(acts, Action{Kind: ActTamperCheck})
+		}
+	}
 	return n, acts
+}
+
+func hasAction(acts []Action, k ActionKind) bool {
+	for _, a := range acts {
+		if a.Kind == k {
+			return true
+		}
+	}
+	return false
 }
 
 // closeVisit ends the open visit at now, moves it to the history, and marks
@@ -334,6 +368,8 @@ func (c *Core) closeVisit(now time.Time, reason string, away bool) {
 	v.To = now
 	v.EndReason = reason
 	v.EndedAway = away
+	v.trim()
+	c.closedVisit = true
 	c.Rec.History = append(c.Rec.History, *v)
 	if len(c.Rec.History) > HistoryCap {
 		c.Rec.History = c.Rec.History[len(c.Rec.History)-HistoryCap:]

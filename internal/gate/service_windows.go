@@ -104,6 +104,11 @@ func (s *service) sessionChange(eventType uint32, data uintptr) {
 	n := (*windows.WTSSESSION_NOTIFICATION)(unsafe.Add(unsafe.Pointer(nil), data))
 	sid, err := sessionUserSID(n.SessionID)
 	if err != nil {
+		// At sign-out the session usually has no user token left. An away
+		// event for the session she was present in still makes her away.
+		if !present {
+			s.engine.SessionLeft(n.SessionID)
+		}
 		s.engine.sys.Log(fmt.Sprintf("session %d: user unreadable: %v", n.SessionID, err))
 		return
 	}

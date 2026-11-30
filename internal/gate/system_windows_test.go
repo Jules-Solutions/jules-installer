@@ -46,7 +46,7 @@ func TestProcessesReadsSelf(t *testing.T) {
 
 // The session watch's read asks for the token user only of sshd images.
 func TestProcessesWatchReadsOnlySessionImages(t *testing.T) {
-	procs, err := (&winSystem{}).Processes()
+	procs, err := processes(IsSessionImage) // the selector Processes uses; its user check is SessionUsersRead, tested on every OS
 	if err != nil {
 		t.Fatal(err)
 	}

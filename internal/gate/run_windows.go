@@ -5,8 +5,8 @@ package gate
 import (
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -37,7 +37,15 @@ func runService(stderr io.Writer) int {
 	if err != nil {
 		return ExitUnavailable
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	// Setup creates the folders (the elevated phase refuses a planted one);
+	// the service only checks them, and refuses to run on what fails the
+	// check: it closes the machine and writes nothing into the folder.
+	if err := checkGateTree(dir); err != nil {
+		bare, serr := newWinSystem(Identity{}, "")
+		if serr == nil {
+			GuardClose(bare, EffectTimeout)
+		}
+		fmt.Fprintln(stderr, "gate run: refusing to start:", err)
 		return ExitUnavailable
 	}
 	sys, err := newWinSystem(Identity{}, filepath.Join(dir, "gate.log"))
@@ -72,11 +80,8 @@ func runService(stderr io.Writer) int {
 	return ExitOK
 }
 
-// runGuard is the guard task's run, every minute as SYSTEM: if sshd runs
-// and the gate does not answer its pipe within GuardPipeTimeout, the rule
-// goes off and sshd stops, in CloseOrder's order, and the event is logged.
-// If sshd's state cannot be read, it closes too: a guard that cannot see
-// does not leave the door as it is.
+// runGuard is the guard task's run, every minute as SYSTEM: GuardRun with
+// the machine's sshd, a status call to the gate, and the bounded effects.
 func runGuard(stderr io.Writer) int {
 	dir, err := Dir()
 	if err != nil {
@@ -88,39 +93,25 @@ func runGuard(stderr io.Writer) int {
 		fmt.Fprintln(stderr, "gate guard:", err)
 		return ExitUnavailable
 	}
-	running, err := serviceRunning(SshdService)
-	answered := false
-	if err == nil && running {
-		_, cerr := callGate(Request{Cmd: CmdStatus}, GuardPipeTimeout)
-		answered = cerr == nil
-	}
-	v := GuardDecide(running || err != nil, answered)
-	if !v.Record {
+	r := GuardRun(winGuard{sys}, EffectTimeout)
+	switch {
+	case !r.Closed:
 		return ExitOK
-	}
-	why := "the gate did not answer within " + GuardPipeTimeout.String()
-	if err != nil {
-		why = "sshd's state unreadable: " + err.Error()
-	}
-	sys.Log("guard: closing, " + why)
-	var failed bool
-	for _, k := range CloseOrder {
-		var aerr error
-		switch {
-		case k == ActRuleOff && v.RuleOff:
-			aerr = sys.RuleEnable(false)
-		case k == ActSshdStop && v.StopSshd:
-			aerr = sys.SshdStop()
-		}
-		if aerr != nil {
-			failed = true
-			sys.Log(fmt.Sprintf("guard: %s failed: %v", k, aerr))
-		}
-	}
-	if failed {
+	case len(r.Errs) > 0:
 		return ExitUnavailable
+	default:
+		return ExitRefused
 	}
-	return ExitRefused
+}
+
+// winGuard is the guard's view of the machine.
+type winGuard struct{ *winSystem }
+
+func (g winGuard) SshdRunning() (bool, error) { return serviceRunning(SshdService) }
+
+func (g winGuard) GateAnswers(timeout time.Duration) bool {
+	_, err := callGate(Request{Cmd: CmdStatus}, timeout)
+	return err == nil
 }
 
 // presentConsoleUser reports the user of the active console session when

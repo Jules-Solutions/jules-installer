@@ -31,11 +31,11 @@ func LoadConfig(path string) (Config, error) {
 
 // Validate checks a config.
 func (c Config) Validate() error {
-	if !ValidSID(c.OwnerSID) {
-		return fmt.Errorf("owner_sid %q is not a SID", c.OwnerSID)
+	if !ValidAccountSID(c.OwnerSID) {
+		return fmt.Errorf("owner_sid %q is not an account's SID", c.OwnerSID)
 	}
-	if !ValidSID(c.SupportSID) {
-		return fmt.Errorf("support_sid %q is not a SID", c.SupportSID)
+	if !ValidAccountSID(c.SupportSID) {
+		return fmt.Errorf("support_sid %q is not an account's SID", c.SupportSID)
 	}
 	if c.OwnerSID == c.SupportSID {
 		return fmt.Errorf("owner_sid and support_sid are the same account")

@@ -143,7 +143,8 @@ func TestCloseEdgesAufAnfrage(t *testing.T) {
 				want = append(want, ActBannerOff)
 			}
 			want = append(want, CloseOrder...)
-			if tc.tamper {
+			// "After every session": a tamper check whenever a visit closed, and on fertig.
+			if tc.tamper || connected {
 				want = append(want, ActTamperCheck)
 			}
 			if !reflect.DeepEqual(acts, want) {
@@ -233,6 +234,14 @@ func TestBootClosesOpenVisit(t *testing.T) {
 	if !c.Rec.Grant {
 		t.Fatal("a grant survives the reboot")
 	}
+	// Its tamper check waits for the healthy watch, then runs once.
+	if !c.Rec.TamperPending {
+		t.Fatal("the visit closed at boot left no tamper check pending")
+	}
+	c, acts := run(t, c, ev(EvWatchHealthy, 101))
+	if !reflect.DeepEqual(acts, seq(OpenOrder, one(ActTamperCheck))) || c.Rec.TamperPending {
+		t.Fatalf("healthy after boot: actions %v pending %t, want open then the tamper check", acts, c.Rec.TamperPending)
+	}
 }
 
 // Fail closed, then: in auf Anfrage re-opening takes her click; in ständig
@@ -320,7 +329,7 @@ func TestModeSet(t *testing.T) {
 	// ständig (connected) -> auf Anfrage: the standing grant ends, sessions end.
 	c, _ = run(t, c, Event{Kind: EvSessionStarted, At: at(2), Conn: conn("a")})
 	c, acts = run(t, c, Event{Kind: EvModeSet, At: at(3), Mode: ModeAufAnfrage})
-	if c.Rec.Mode != ModeAufAnfrage || c.State() != Zu || !reflect.DeepEqual(acts, seq(one(ActBannerOff), CloseOrder)) {
+	if c.Rec.Mode != ModeAufAnfrage || c.State() != Zu || !reflect.DeepEqual(acts, seq(one(ActBannerOff), CloseOrder, one(ActTamperCheck))) {
 		t.Fatalf("to auf Anfrage: mode %s state %s actions %v", c.Rec.Mode, c.State(), acts)
 	}
 	// Same mode, or nicht, or unknown: nothing.
@@ -335,8 +344,8 @@ func TestModeSet(t *testing.T) {
 // A session while the gate is zu: recorded, shown to her, and closed.
 func TestUnexpectedSession(t *testing.T) {
 	c, acts := run(t, core(ModeAufAnfrage, false, false), Event{Kind: EvSessionStarted, At: at(5), Conn: conn("x")})
-	if c.State() != Zu || !reflect.DeepEqual(acts, CloseOrder) {
-		t.Fatalf("state %s actions %v, want zu %v", c.State(), acts, CloseOrder)
+	if want := seq(CloseOrder, one(ActTamperCheck)); c.State() != Zu || !reflect.DeepEqual(acts, want) {
+		t.Fatalf("state %s actions %v, want zu %v", c.State(), acts, want)
 	}
 	if len(c.Rec.History) != 1 || c.Rec.History[0].EndReason != ReasonUnerwartet || !c.Rec.History[0].NeedsNotice() {
 		t.Fatalf("history %+v, want one unexpected visit needing notice", c.Rec.History)
@@ -361,7 +370,7 @@ func TestAbsenceNotices(t *testing.T) {
 	if len(acts) != 0 {
 		t.Fatalf("present with no connection: actions %v, want none (nothing shows)", acts)
 	}
-	c, _ = run(t, c, ev(EvAbsenceAck, 31))
+	c, _ = run(t, c, Event{Kind: EvAbsenceAck, At: at(31), Count: 1})
 	if n := c.Rec.PendingNotices(); len(n) != 0 {
 		t.Fatalf("after her ack: %d notices, want 0", len(n))
 	}

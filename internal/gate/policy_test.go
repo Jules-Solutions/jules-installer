@@ -104,7 +104,7 @@ func TestPipeSDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"D:P", "(A;;GA;;;SY)", "(A;;GRGW;;;BA)", "(A;;GRGW;;;" + testID.OwnerSID + ")", "(A;;GRGW;;;" + testID.SupportSID + ")"} {
+	for _, part := range []string{"D:P", "(A;;GA;;;SY)", "(A;;" + pipeAccess + ";;;BA)", "(A;;" + pipeAccess + ";;;" + testID.OwnerSID + ")", "(A;;" + pipeAccess + ";;;" + testID.SupportSID + ")"} {
 		if !strings.Contains(s, part) {
 			t.Errorf("SDDL %s lacks %s", s, part)
 		}

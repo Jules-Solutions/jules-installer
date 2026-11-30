@@ -2,7 +2,9 @@ package gate
 
 import (
 	"fmt"
+	"net"
 	"regexp"
+	"strings"
 )
 
 // Command is a pipe command.
@@ -123,6 +125,35 @@ var sidPattern = regexp.MustCompile(`^S-1-\d+(-\d+)+$`)
 // ValidSID reports whether s looks like a SID string, so it can go into an SDDL.
 func ValidSID(s string) bool { return sidPattern.MatchString(s) }
 
+// accountSIDPattern: a user account, local or domain (S-1-5-21-…), or an
+// Entra account (S-1-12-1-…). Well-known SIDs (LocalSystem, groups) are
+// not accounts the gate may name as her or as jules-support.
+var accountSIDPattern = regexp.MustCompile(`^S-1-(5-21|12-1)(-\d+){2,}$`)
+
+// ValidAccountSID reports whether s is the SID of a user account.
+func ValidAccountSID(s string) bool { return accountSIDPattern.MatchString(s) }
+
+// pipeAccess is the access the pipe grants to everyone but SYSTEM: read,
+// write and synchronize, without FILE_CREATE_PIPE_INSTANCE, which GRGW
+// would include, so no caller can add a server instance of the gate's name.
+const pipeAccess = "0x12019b"
+
+// ValidAddressSpec reports whether s is an IP address, a CIDR, or a range
+// "a-b" of two addresses: the only forms a firewall rule's remote address
+// takes from the gate.
+func ValidAddressSpec(s string) bool {
+	if net.ParseIP(s) != nil {
+		return true
+	}
+	if _, _, err := net.ParseCIDR(s); err == nil {
+		return true
+	}
+	if a, b, ok := strings.Cut(s, "-"); ok {
+		return net.ParseIP(a) != nil && net.ParseIP(b) != nil
+	}
+	return false
+}
+
 // PipeSDDL is the pipe's security descriptor: SYSTEM full control, the
 // Administrators group, and her SID and jules-support's SID by name, read and
 // write. Both are named because a filtered administrator token (her own
@@ -131,13 +162,13 @@ func ValidSID(s string) bool { return sidPattern.MatchString(s) }
 // is refused by the DACL before the gate reads a byte; the gate then checks
 // each command against the caller's SID (Authorize).
 func PipeSDDL(id Identity) (string, error) {
-	if !ValidSID(id.OwnerSID) {
-		return "", fmt.Errorf("owner SID %q is not a SID", id.OwnerSID)
+	if !ValidAccountSID(id.OwnerSID) {
+		return "", fmt.Errorf("owner SID %q is not an account's SID", id.OwnerSID)
 	}
-	if !ValidSID(id.SupportSID) {
-		return "", fmt.Errorf("support SID %q is not a SID", id.SupportSID)
+	if !ValidAccountSID(id.SupportSID) {
+		return "", fmt.Errorf("support SID %q is not an account's SID", id.SupportSID)
 	}
-	return "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;" + id.OwnerSID + ")(A;;GRGW;;;" + id.SupportSID + ")", nil
+	return "D:P(A;;GA;;;SY)(A;;" + pipeAccess + ";;;BA)(A;;" + pipeAccess + ";;;" + id.OwnerSID + ")(A;;" + pipeAccess + ";;;" + id.SupportSID + ")", nil
 }
 
 func contains[T comparable](xs []T, x T) bool {

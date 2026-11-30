@@ -45,9 +45,17 @@ type Response struct {
 	Offered []Mode  `json:"offered,omitempty"`
 	Granted bool    `json:"granted"` // access granted by the record, even if the watch is not healthy yet
 	Banner  *Banner `json:"banner,omitempty"`
-	Notices []Visit `json:"notices,omitempty"` // for her "Jules war verbunden" window
-	History []Visit `json:"history,omitempty"` // only on "history"
-	Drift   []Drift `json:"drift,omitempty"`   // "Achtung: Die Fernwartung wurde verändert"
+	// Notices: the oldest NoticePage pending notices for her "Jules war
+	// verbunden" window; NoticesTotal counts all. absence-ack count=<n>
+	// acknowledges the oldest n.
+	Notices      []Visit `json:"notices,omitempty"`
+	NoticesTotal int     `json:"notices_total,omitempty"`
+	// History (only on "history"): a page of visits, newest first, with
+	// the total and the newest AdminPage commands of other administrators.
+	History      []Visit       `json:"history,omitempty"`
+	HistoryTotal int           `json:"history_total,omitempty"`
+	AdminActions []AdminAction `json:"admin_actions,omitempty"`
+	Drift        []Drift       `json:"drift,omitempty"` // "Achtung: Die Fernwartung wurde verändert"
 }
 
 // Banner is what her banner shows while a connection is active.
