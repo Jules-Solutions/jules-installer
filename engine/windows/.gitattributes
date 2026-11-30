@@ -1,0 +1,9 @@
+# The Windows engine's scripts keep the bytes jules-setup ships: CRLF in every checkout, on every OS. The Go binary
+# embeds the working tree's bytes (engine/embed.go), so a release built on Linux carries the same scripts as one built
+# on Windows, and their sha256 manifest is the same. The rules are jules-setup's own (its .gitattributes).
+* text=auto
+*.ps1 text eol=crlf
+*.psd1 text eol=crlf
+*.cmd text eol=crlf
+*.md text eol=lf
+*.json text eol=lf
