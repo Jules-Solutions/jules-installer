@@ -1,0 +1,1274 @@
+# The guided installer's German text catalog.
+#
+# Every text she can see comes from this file (REQ-GI-002). Each text is a table
+# [<page>.<item>] with exactly two variants, `du` and `sie`; the profile's
+# `address` field picks one. The loader refuses the whole catalog when a variant
+# is missing or empty, when a third field appears, when the two variants use
+# different {placeholders}, or when a text holds a sharp s or an em dash.
+#
+# Spelling: Swiss "ss", guillemets «», no em dashes. **bold** marks the words
+# the window sets in bold. The pages follow docs/units/guided-installer/flow.md
+# (platform repo); the drafts are read by Jules in both variants before release
+# (package task t52, ask d7).
+#
+# Engine lines (contracts.md section 1) carry a row id and a text_key of the
+# form engine.<step>.<event>. The window shows programme.<row id>.name as the
+# label (when it exists) and the engine key's text, with the line's args, as
+# its status. The engine's own "text" field never reaches the screen.
+
+# ---------------------------------------------------------------------------
+# The window and shared parts
+
+[fenster.titel]
+du = "Jules Solutions Einrichtung"
+sie = "Jules Solutions Einrichtung"
+
+[common.weiter]
+du = "Weiter"
+sie = "Weiter"
+
+[common.zurueck]
+du = "Zurück"
+sie = "Zurück"
+
+[common.abbrechen]
+du = "Abbrechen"
+sie = "Abbrechen"
+
+[common.schliessen]
+du = "Schliessen"
+sie = "Schliessen"
+
+[common.nochmals]
+du = "Nochmals versuchen"
+sie = "Nochmals versuchen"
+
+[common.rueckgaengig]
+du = "Rückgängig machen"
+sie = "Rückgängig machen"
+
+[common.schritt]
+du = "Schritt {n} von {gesamt}"
+sie = "Schritt {n} von {gesamt}"
+
+[common.schliessen_frage]
+du = "Das Programm arbeitet noch. Wenn du es jetzt schliesst, macht es beim nächsten Start dort weiter, wo es aufgehört hat."
+sie = "Das Programm arbeitet noch. Wenn Sie es jetzt schliessen, macht es beim nächsten Start dort weiter, wo es aufgehört hat."
+
+[common.schliessen_ja]
+du = "Trotzdem schliessen"
+sie = "Trotzdem schliessen"
+
+[common.schliessen_nein]
+du = "Weiterarbeiten lassen"
+sie = "Weiterarbeiten lassen"
+
+[common.fehler]
+du = "Das hat nicht geklappt. Versuch es nochmals oder ruf Jules an."
+sie = "Das hat nicht geklappt. Versuchen Sie es nochmals oder rufen Sie Jules an."
+
+[common.netz_fehler]
+du = "{ziel} ist gerade nicht erreichbar. Prüf deine Internetverbindung und versuch es nochmals."
+sie = "{ziel} ist gerade nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es nochmals."
+
+[common.protokoll]
+du = "Das Protokoll liegt in {pfad}."
+sie = "Das Protokoll liegt in {pfad}."
+
+[common.bericht_senden]
+du = "Bericht an Jules senden"
+sie = "Bericht an Jules senden"
+
+[common.bericht_gesendet]
+du = "Der Bericht ist bei Jules."
+sie = "Der Bericht ist bei Jules."
+
+
+# Progress states of one row in a list of programs or steps.
+
+[fortschritt.wartet]
+du = "wartet"
+sie = "wartet"
+
+[fortschritt.laeuft]
+du = "wird installiert"
+sie = "wird installiert"
+
+[fortschritt.installiert]
+du = "fertig"
+sie = "fertig"
+
+[fortschritt.war_da]
+du = "war schon da"
+sie = "war schon da"
+
+[fortschritt.plan]
+du = "wird eingerichtet"
+sie = "wird eingerichtet"
+
+[fortschritt.fehlt]
+du = "fehlt noch"
+sie = "fehlt noch"
+
+[fortschritt.fehler]
+du = "hat nicht geklappt"
+sie = "hat nicht geklappt"
+
+# ---------------------------------------------------------------------------
+# 0. The download page (flow.md section 0; served with the release, task t28)
+
+[download.titel]
+du = "Jules-Installer herunterladen"
+sie = "Jules-Installer herunterladen"
+
+[download.knopf]
+du = "Jules-Installer herunterladen (Windows)"
+sie = "Jules-Installer herunterladen (Windows)"
+
+[download.groesse]
+du = "Grösse: {groesse}"
+sie = "Grösse: {groesse}"
+
+[download.herausgeber]
+du = "Als Herausgeber zeigt Windows: {publisher}"
+sie = "Als Herausgeber zeigt Windows: {publisher}"
+
+[download.herausgeber_unbekannt]
+du = "Unbekannter Herausgeber"
+sie = "Unbekannter Herausgeber"
+
+[download.browser_warnung]
+du = "Dein Browser meldet vielleicht, dass die Datei nicht häufig heruntergeladen wird. Klick dann auf «Behalten»."
+sie = "Ihr Browser meldet vielleicht, dass die Datei nicht häufig heruntergeladen wird. Klicken Sie dann auf «Behalten»."
+
+[download.smartscreen]
+du = "Windows warnt dich vielleicht: «Der Computer wurde durch Windows geschützt». Das ist bei neuen Programmen normal. Klick auf «Weitere Informationen» und dann auf «Trotzdem ausführen». Solange das Programm noch nicht signiert ist, steht dort «Unbekannter Herausgeber», danach «{publisher}»."
+sie = "Windows warnt Sie vielleicht: «Der Computer wurde durch Windows geschützt». Das ist bei neuen Programmen normal. Klicken Sie auf «Weitere Informationen» und dann auf «Trotzdem ausführen». Solange das Programm noch nicht signiert ist, steht dort «Unbekannter Herausgeber», danach «{publisher}»."
+
+[download.uac_gelb]
+du = "Danach fragt Windows in einem gelben Fenster, ob das Programm Änderungen vornehmen darf. Dort steht «Herausgeber: Unbekannt». Das stimmt so, solange das Programm noch nicht signiert ist."
+sie = "Danach fragt Windows in einem gelben Fenster, ob das Programm Änderungen vornehmen darf. Dort steht «Herausgeber: Unbekannt». Das stimmt so, solange das Programm noch nicht signiert ist."
+
+[download.sac_pruefen]
+du = "Bevor du beginnst, schau bitte nach, ob die Intelligente App-Steuerung eingeschaltet ist: Windows-Sicherheit › App- und Browsersteuerung › Intelligente App-Steuerung."
+sie = "Bevor Sie beginnen, schauen Sie bitte nach, ob die Intelligente App-Steuerung eingeschaltet ist: Windows-Sicherheit › App- und Browsersteuerung › Intelligente App-Steuerung."
+
+[download.sac_ein]
+du = "Steht dort «Ein», startet das Programm noch nicht. Ruf dann Jules an, bevor du es herunterlädst."
+sie = "Steht dort «Ein», startet das Programm noch nicht. Rufen Sie dann Jules an, bevor Sie es herunterladen."
+
+[download.sac_aus]
+du = "Steht dort «Aus» oder «Auswertung», kannst du loslegen."
+sie = "Steht dort «Aus» oder «Auswertung», können Sie loslegen."
+
+# ---------------------------------------------------------------------------
+# 1. Willkommen
+
+[willkommen.titel]
+du = "Willkommen"
+sie = "Willkommen"
+
+[willkommen.text]
+du = "Hallo {name}. Dieses Programm richtet deinen Laptop für die Arbeit mit Claude und Jules Solutions ein. Es dauert etwa 30 Minuten. Zuerst meldest du dich an, dann schaut es nur nach, was schon da ist. Bevor es etwas ändert, zeigt es dir alles und fragt dich."
+sie = "Guten Tag {name}. Dieses Programm richtet Ihren Computer für die Arbeit mit Claude und Jules Solutions ein. Es dauert etwa 30 Minuten. Zuerst melden Sie sich an, dann prüft es nur, was schon vorhanden ist. Bevor es etwas ändert, zeigt es Ihnen alles und fragt Sie."
+
+# Used when the program does not know her name yet.
+[willkommen.text_ohne_name]
+du = "Hallo. Dieses Programm richtet deinen Laptop für die Arbeit mit Claude und Jules Solutions ein. Es dauert etwa 30 Minuten. Zuerst meldest du dich an, dann schaut es nur nach, was schon da ist. Bevor es etwas ändert, zeigt es dir alles und fragt dich."
+sie = "Guten Tag. Dieses Programm richtet Ihren Computer für die Arbeit mit Claude und Jules Solutions ein. Es dauert etwa 30 Minuten. Zuerst melden Sie sich an, dann prüft es nur, was schon vorhanden ist. Bevor es etwas ändert, zeigt es Ihnen alles und fragt Sie."
+
+[willkommen.los]
+du = "Los geht's"
+sie = "Beginnen"
+
+[willkommen.was_wird_installiert]
+du = "Was wird installiert?"
+sie = "Was wird installiert?"
+
+# ---------------------------------------------------------------------------
+# 2. Anmelden bei Jules Solutions (revision 4.1: before the check; the key is
+#    held in memory only until her consent on page 4)
+
+[anmelden.titel]
+du = "Anmelden"
+sie = "Anmelden"
+
+[anmelden.konto_anleitung]
+du = "Melde dich bei Jules Solutions an. Dein Browser öffnet sich dafür."
+sie = "Melden Sie sich bei Jules Solutions an. Ihr Browser öffnet sich dafür."
+
+[anmelden.konto_neu]
+du = "Hast du noch kein Konto, registriere dich dort. Jules gibt es dann frei."
+sie = "Haben Sie noch kein Konto, registrieren Sie sich dort. Jules gibt es dann frei."
+
+[anmelden.konto_warten]
+du = "Warte auf deine Anmeldung im Browser."
+sie = "Warte auf Ihre Anmeldung im Browser."
+
+[anmelden.browser_nochmals]
+du = "Browser nochmals öffnen"
+sie = "Browser nochmals öffnen"
+
+[anmelden.code_anleitung]
+du = "Öffne {url} und gib diesen Code ein: {code}"
+sie = "Öffnen Sie {url} und geben Sie diesen Code ein: {code}"
+
+[anmelden.schluessel_einfuegen]
+du = "Füge deinen Schlüssel hier ein. Er wird nicht angezeigt."
+sie = "Fügen Sie Ihren Schlüssel hier ein. Er wird nicht angezeigt."
+
+[anmelden.nicht_freigegeben]
+du = "Dein Konto ist noch nicht freigegeben. Sobald Jules es freigibt, versuch es nochmals."
+sie = "Ihr Konto ist noch nicht freigegeben. Sobald Jules es freigibt, versuchen Sie es bitte nochmals."
+
+[anmelden.abgelaufen]
+du = "Die Anmeldung hat zu lange gedauert. Versuch es nochmals."
+sie = "Die Anmeldung hat zu lange gedauert. Versuchen Sie es bitte nochmals."
+
+[anmelden.gesperrt]
+du = "Neue Anmeldungen sind gerade nicht möglich. Ruf Jules an."
+sie = "Neue Anmeldungen sind gerade nicht möglich. Rufen Sie Jules an."
+
+[anmelden.zu_viele]
+du = "Zu viele Versuche. Warte {sekunden} Sekunden, dann geht es weiter."
+sie = "Zu viele Versuche. Warten Sie {sekunden} Sekunden, dann geht es weiter."
+
+[anmelden.profil_laden]
+du = "Dein Profil wird geladen."
+sie = "Ihr Profil wird geladen."
+
+[anmelden.kein_profil]
+du = "Dein Konto ist noch nicht mit deinem Profil verbunden. Jules weiss Bescheid. Sobald er es verbunden hat, versuch es nochmals."
+sie = "Ihr Konto ist noch nicht mit Ihrem Profil verbunden. Jules weiss Bescheid. Sobald er es verbunden hat, versuchen Sie es bitte nochmals."
+
+[anmelden.fertig]
+du = "Du bist angemeldet, {name}."
+sie = "Sie sind angemeldet, {name}."
+
+[anmelden.schluessel_fehler]
+du = "Der Schlüssel funktioniert nicht. Ruf Jules an."
+sie = "Der Schlüssel funktioniert nicht. Rufen Sie Jules an."
+
+[anmelden.widerruf_offen]
+du = "Der Schlüssel aus deiner Anmeldung ist noch gültig. Lösche ihn unter {url}, oder ruf Jules an."
+sie = "Der Schlüssel aus Ihrer Anmeldung ist noch gültig. Löschen Sie ihn unter {url}, oder rufen Sie Jules an."
+
+# ---------------------------------------------------------------------------
+# 3. Prüfen (read-only)
+
+[pruefen.titel]
+du = "Prüfen"
+sie = "Prüfen"
+
+[pruefen.laeuft]
+du = "Das Programm schaut nach, was auf deinem Laptop schon da ist. Dabei ändert es nichts."
+sie = "Das Programm prüft, was auf Ihrem Computer schon vorhanden ist. Dabei ändert es nichts."
+
+[pruefen.alles_bereit]
+du = "Alles bereit."
+sie = "Alles bereit."
+
+[pruefen.mit_hinweisen]
+du = "Bereit. Lies die Hinweise unten, bevor es weitergeht."
+sie = "Bereit. Bitte lesen Sie die Hinweise unten, bevor es weitergeht."
+
+[pruefen.zeile.windows]
+du = "Windows"
+sie = "Windows"
+
+[pruefen.zeile.konto]
+du = "Dein Konto"
+sie = "Ihr Konto"
+
+[pruefen.zeile.admin]
+du = "Administratorrechte"
+sie = "Administratorrechte"
+
+[pruefen.zeile.sac]
+du = "Intelligente App-Steuerung"
+sie = "Intelligente App-Steuerung"
+
+[pruefen.zeile.skripte]
+du = "Skripte"
+sie = "Skripte"
+
+[pruefen.zeile.speicher]
+du = "Speicherplatz"
+sie = "Speicherplatz"
+
+[pruefen.zeile.internet]
+du = "Internet"
+sie = "Internet"
+
+[pruefen.zeile.vorhanden]
+du = "Schon installiert"
+sie = "Schon installiert"
+
+[pruefen.zeile.fernzugriff]
+du = "Anderer Fernzugriff"
+sie = "Anderer Fernzugriff"
+
+[pruefen.zeile.ram]
+du = "Arbeitsspeicher"
+sie = "Arbeitsspeicher"
+
+[pruefen.zeile.verwaltung]
+du = "Verwaltung"
+sie = "Verwaltung"
+
+[pruefen.zeile.netz]
+du = "Verbindung"
+sie = "Verbindung"
+
+[pruefen.windows_ok]
+du = "{edition}, Version {version}"
+sie = "{edition}, Version {version}"
+
+[pruefen.konto_lokal]
+du = "Lokales Konto"
+sie = "Lokales Konto"
+
+[pruefen.konto_microsoft]
+du = "Microsoft-Konto"
+sie = "Microsoft-Konto"
+
+[pruefen.konto_entra]
+du = "Firmenkonto (Entra). Für die Fernwartung muss deine IT einverstanden sein."
+sie = "Firmenkonto (Entra). Für die Fernwartung muss Ihre IT einverstanden sein."
+
+[pruefen.verwaltet]
+du = "Dieser Laptop wird von einer Firma verwaltet. Ihre IT muss mit der Einrichtung einverstanden sein."
+sie = "Dieser Computer wird von einer Firma verwaltet. Ihre IT muss mit der Einrichtung einverstanden sein."
+
+[pruefen.admin_ja]
+du = "Du hast Administratorrechte."
+sie = "Sie haben Administratorrechte."
+
+[pruefen.admin_nein]
+du = "Du bist auf diesem Laptop kein Administrator. Für drei Programme braucht es einmal das Passwort eines Administrators. Hast du es nicht, richten wir alles andere ein, und diese drei kommen später."
+sie = "Sie haben auf diesem Computer keine Administratorrechte. Für drei Programme braucht es einmal das Passwort eines Administrators. Haben Sie es nicht, richten wir alles andere ein, und diese drei kommen später."
+
+[pruefen.sac_aus]
+du = "Aus"
+sie = "Aus"
+
+[pruefen.sac_auswertung]
+du = "Im Modus «Auswertung». Windows kann sie später selbst einschalten, und dann läuft dieses Programm nicht mehr. Jules sieht das im Bericht."
+sie = "Im Modus «Auswertung». Windows kann sie später selbst einschalten, und dann läuft dieses Programm nicht mehr. Jules sieht das im Bericht."
+
+[pruefen.skripte_ok]
+du = "Erlaubt"
+sie = "Erlaubt"
+
+[pruefen.skripte_blockiert]
+du = "Blockiert. Wenn du einverstanden bist, erlaubt das Programm sie nur für dein Konto."
+sie = "Blockiert. Wenn Sie einverstanden sind, erlaubt das Programm sie nur für Ihr Konto."
+
+[pruefen.stopp_richtlinie]
+du = "Eine Richtlinie auf diesem Laptop verbietet die Skripte, die das Programm braucht ({grund}). Ändern kann das nur, wer diesen Laptop verwaltet. Es wird nichts installiert."
+sie = "Eine Richtlinie auf diesem Computer verbietet die Skripte, die das Programm braucht ({grund}). Ändern kann das nur, wer diesen Computer verwaltet. Es wird nichts installiert."
+
+[pruefen.speicher_ok]
+du = "{frei} frei"
+sie = "{frei} frei"
+
+[pruefen.speicher_knapp]
+du = "Nur {frei} frei. Es braucht etwa {noetig}. Mach zuerst Platz, dann geht es weiter."
+sie = "Nur {frei} frei. Es braucht etwa {noetig}. Bitte schaffen Sie zuerst Platz, dann geht es weiter."
+
+[pruefen.internet_ok]
+du = "Verbunden"
+sie = "Verbunden"
+
+[pruefen.internet_fehlt]
+du = "Keine Verbindung zu {ziel}. Prüf dein WLAN und versuch es nochmals."
+sie = "Keine Verbindung zu {ziel}. Prüfen Sie Ihr WLAN und versuchen Sie es nochmals."
+
+[pruefen.vorhanden_liste]
+du = "{programme}"
+sie = "{programme}"
+
+[pruefen.vorhanden_keine]
+du = "Noch nichts"
+sie = "Noch nichts"
+
+[pruefen.fernzugriff_keiner]
+du = "Keiner gefunden"
+sie = "Keiner gefunden"
+
+[pruefen.fernzugriff_gefunden]
+du = "Gefunden: {programme}. Das Programm lässt das, wie es ist. Auf der nächsten Seite steht, was das für die Fernwartung bedeutet."
+sie = "Gefunden: {programme}. Das Programm lässt das, wie es ist. Auf der nächsten Seite steht, was das für die Fernwartung bedeutet."
+
+# ---------------------------------------------------------------------------
+# 4. Einverstanden?
+
+[einverstanden.titel]
+du = "Einverstanden?"
+sie = "Einverstanden?"
+
+[einverstanden.intro]
+du = "Das wird auf deinem Laptop eingerichtet:"
+sie = "Das wird auf Ihrem Computer eingerichtet:"
+
+[einverstanden.gruppe.programme]
+du = "Programme"
+sie = "Programme"
+
+[einverstanden.gruppe.konto]
+du = "Dein Konto bei Jules Solutions"
+sie = "Ihr Konto bei Jules Solutions"
+
+[einverstanden.gruppe.github]
+du = "GitHub"
+sie = "GitHub"
+
+[einverstanden.gruppe.1password]
+du = "1Password"
+sie = "1Password"
+
+[einverstanden.gruppe.tailscale]
+du = "Tailscale"
+sie = "Tailscale"
+
+[einverstanden.gruppe.fernwartung]
+du = "Fernwartung"
+sie = "Fernwartung"
+
+[einverstanden.gruppe.arbeitsbereich]
+du = "Dein Arbeitsbereich"
+sie = "Ihr Arbeitsbereich"
+
+[einverstanden.gruppe.verlaesst]
+du = "Was deinen Laptop verlässt"
+sie = "Was Ihren Computer verlässt"
+
+[einverstanden.gruppe.optional]
+du = "Wenn du willst"
+sie = "Wenn Sie wollen"
+
+[einverstanden.konto_text]
+du = "Du bist angemeldet. Dein Schlüssel für Jules Solutions kommt in dein 1Password und wird nirgends sonst gespeichert."
+sie = "Sie sind angemeldet. Ihr Schlüssel für Jules Solutions kommt in Ihr 1Password und wird nirgends sonst gespeichert."
+
+[einverstanden.github_text]
+du = "Du meldest dich bei GitHub an, sobald dein Arbeitsbereich geladen wird."
+sie = "Sie melden sich bei GitHub an, sobald Ihr Arbeitsbereich geladen wird."
+
+[einverstanden.1password_text]
+du = "1Password wird installiert, falls es fehlt. Du meldest dich mit deinem eigenen Konto an."
+sie = "1Password wird installiert, falls es fehlt. Sie melden sich mit Ihrem eigenen Konto an."
+
+[einverstanden.tailscale_text]
+du = "Tailscale verbindet deinen Laptop verschlüsselt mit Jules, nur für die Fernwartung. Du meldest dich in deinem eigenen Netz an."
+sie = "Tailscale verbindet Ihren Computer verschlüsselt mit Jules, nur für die Fernwartung. Sie melden sich in Ihrem eigenen Netz an."
+
+[einverstanden.arbeitsbereich_klon]
+du = "Dein Ordner {ordner} wird von GitHub geladen, etwa {groesse}."
+sie = "Ihr Ordner {ordner} wird von GitHub geladen, etwa {groesse}."
+
+[einverstanden.arbeitsbereich_alias]
+du = "Damit die Verweise in deinem Arbeitsbereich weiter stimmen, führt der Ordner {alt} zu {ordner}. «Rückgängig machen» entfernt diesen Verweis wieder."
+sie = "Damit die Verweise in Ihrem Arbeitsbereich weiter stimmen, führt der Ordner {alt} zu {ordner}. «Rückgängig machen» entfernt diesen Verweis wieder."
+
+[einverstanden.arbeitsbereich_neu]
+du = "Ein neuer Ordner {ordner} wird für dich angelegt."
+sie = "Ein neuer Ordner {ordner} wird für Sie angelegt."
+
+[einverstanden.admin_hinweis]
+du = "Für einen Teil davon fragt Windows einmal nach dem Administrator."
+sie = "Für einen Teil davon fragt Windows einmal nach dem Administrator."
+
+[einverstanden.schluss]
+du = "Das alles richten wir jetzt ein. Du kannst es später mit «Rückgängig machen» wieder entfernen. Deine eigenen Dateien bleiben immer, wie sie sind."
+sie = "Das alles richten wir jetzt ein. Sie können es später mit «Rückgängig machen» wieder entfernen. Ihre eigenen Dateien bleiben immer, wie sie sind."
+
+[einverstanden.ja]
+du = "Einverstanden, los"
+sie = "Einverstanden, los"
+
+[einverstanden.nein]
+du = "Abbrechen"
+sie = "Abbrechen"
+
+[einverstanden.abgebrochen]
+du = "Es wurde nichts geändert, und der Schlüssel aus deiner Anmeldung ist wieder gelöscht. Du kannst das Programm jederzeit wieder starten."
+sie = "Es wurde nichts geändert, und der Schlüssel aus Ihrer Anmeldung ist wieder gelöscht. Sie können das Programm jederzeit wieder starten."
+
+[einverstanden.optional.obsidian]
+du = "Obsidian, um deine Notizen anzusehen"
+sie = "Obsidian, um Ihre Notizen anzusehen"
+
+[einverstanden.optional.index]
+du = "Der Suchindex für deinen Arbeitsbereich. Dabei geht Text an OpenAI."
+sie = "Der Suchindex für Ihren Arbeitsbereich. Dabei geht Text an OpenAI."
+
+# What leaves her PC (hub section 3).
+
+[einverstanden.verlaesst.schluessel]
+du = "Dein Schlüssel und deine Anfragen an Jules Solutions, gespeichert auf unserem Server in Meggen (Schweiz)."
+sie = "Ihr Schlüssel und Ihre Anfragen an Jules Solutions, gespeichert auf unserem Server in Meggen (Schweiz)."
+
+[einverstanden.verlaesst.claude]
+du = "Was Claude liest, geht an Anthropic, die Firma hinter Claude."
+sie = "Was Claude liest, geht an Anthropic, die Firma hinter Claude."
+
+[einverstanden.verlaesst.updates]
+du = "Die Prüfung auf neue Versionen, bei GitHub und bei Jules Solutions."
+sie = "Die Prüfung auf neue Versionen, bei GitHub und bei Jules Solutions."
+
+[einverstanden.verlaesst.tailscale]
+du = "Die Verbindungsdaten von Tailscale."
+sie = "Die Verbindungsdaten von Tailscale."
+
+[einverstanden.verlaesst.arbeitsbereich]
+du = "Dein Arbeitsbereich, in dein eigenes Repository bei GitHub."
+sie = "Ihr Arbeitsbereich, in Ihr eigenes Repository bei GitHub."
+
+[einverstanden.verlaesst.index]
+du = "Nur wenn du ihn auswählst: Text für den Suchindex, an OpenAI."
+sie = "Nur wenn Sie ihn auswählen: Text für den Suchindex, an OpenAI."
+
+[einverstanden.verlaesst.bericht]
+du = "Der Prüfbericht, nur wenn du auf «Bericht an Jules senden» klickst."
+sie = "Der Prüfbericht, nur wenn Sie auf «Bericht an Jules senden» klicken."
+
+# The support consent (support-gate spoke, "Consent texts").
+
+[einverstanden.fernwartung.titel]
+du = "Fernwartung durch Jules"
+sie = "Fernwartung durch Jules"
+
+[einverstanden.fernwartung.wahl_anfrage]
+du = "Auf Anfrage (empfohlen)"
+sie = "Auf Anfrage (empfohlen)"
+
+[einverstanden.fernwartung.wahl_staendig]
+du = "Ständig"
+sie = "Ständig"
+
+[einverstanden.fernwartung.wahl_nicht]
+du = "Nicht einrichten"
+sie = "Nicht einrichten"
+
+[einverstanden.fernwartung.zu]
+du = "**Der Zugang ist zu.** Er geht erst auf, wenn du im Startmenü «Jules Fernwartung» öffnest und **Jules hereinlassen** klickst. Dann bleibt er offen, auch über einen Neustart, bis Jules sagt, dass die Arbeit fertig ist, oder bis du **Sperren** klickst."
+sie = "**Der Zugang ist zu.** Er geht erst auf, wenn Sie im Startmenü «Jules Fernwartung» öffnen und **Jules hereinlassen** klicken. Dann bleibt er offen, auch über einen Neustart, bis Jules sagt, dass die Arbeit fertig ist, oder bis Sie **Sperren** klicken."
+
+[einverstanden.fernwartung.sehen]
+du = "**Du siehst es.** Solange Jules verbunden ist, steht oben auf deinem Bildschirm «Jules ist verbunden». Mit **Trennen** ist er sofort draussen. Warst du weg, zeigt dir der Laptop beim nächsten Anmelden, wann er verbunden war. Ist niemand verbunden, siehst du nichts."
+sie = "**Sie sehen es.** Solange Jules verbunden ist, steht oben auf Ihrem Bildschirm «Jules ist verbunden». Mit **Trennen** ist er sofort draussen. Waren Sie weg, zeigt Ihnen der Computer beim nächsten Anmelden, wann er verbunden war. Ist niemand verbunden, sehen Sie nichts."
+
+[einverstanden.fernwartung.wie]
+du = "**So verbindet er sich:** mit einem eigenen Konto («jules-support»), verschlüsselt über Tailscale, nur mit seinem Schlüssel, ohne Passwort."
+sie = "**So verbindet er sich:** mit einem eigenen Konto («jules-support»), verschlüsselt über Tailscale, nur mit seinem Schlüssel, ohne Passwort."
+
+[einverstanden.fernwartung.was]
+du = "**Was er dann kann:** alles, was ein Administrator kann. Er kann alle Dateien lesen und ändern, auch deine, Programme installieren und Einstellungen ändern. Deinen Bildschirm sieht er so nicht."
+sie = "**Was er dann kann:** alles, was ein Administrator kann. Er kann alle Dateien lesen und ändern, auch Ihre, Programme installieren und Einstellungen ändern. Ihren Bildschirm sieht er so nicht."
+
+[einverstanden.fernwartung.ehrlich]
+du = "**Ehrlich gesagt:** Mit diesen Rechten könnte er auch die Fernwartung selbst verändern. Das Programm prüft nach jeder Verbindung, ob sich daran etwas geändert hat, und zeigt es dir."
+sie = "**Ehrlich gesagt:** Mit diesen Rechten könnte er auch die Fernwartung selbst verändern. Das Programm prüft nach jeder Verbindung, ob sich daran etwas geändert hat, und zeigt es Ihnen."
+
+[einverstanden.fernwartung.verlauf]
+du = "**Verlauf und Abschalten:** Jede Verbindung wird mit Datum und Dauer aufgeschrieben. Mit **Fernwartung entfernen** ist alles weg."
+sie = "**Verlauf und Abschalten:** Jede Verbindung wird mit Datum und Dauer aufgeschrieben. Mit **Fernwartung entfernen** ist alles weg."
+
+[einverstanden.fernwartung.staendig_offen]
+du = "**Der Zugang ist immer offen** für Jules, auch wenn du nichts klickst. Du kannst ihn jederzeit auf «nur auf Anfrage» stellen."
+sie = "**Der Zugang ist immer offen** für Jules, auch wenn Sie nichts klicken. Sie können ihn jederzeit auf «nur auf Anfrage» stellen."
+
+[einverstanden.fernwartung.staendig_sehen]
+du = "**Du siehst jede Verbindung**, wie oben. Ist niemand verbunden, siehst du nichts."
+sie = "**Sie sehen jede Verbindung**, wie oben. Ist niemand verbunden, sehen Sie nichts."
+
+[einverstanden.fernwartung.nicht]
+du = "Ohne Fernwartung kann Jules nicht auf deinen Laptop zugreifen. Du kannst sie später mit diesem Programm noch einrichten."
+sie = "Ohne Fernwartung kann Jules nicht auf Ihren Computer zugreifen. Sie können sie später mit diesem Programm noch einrichten."
+
+[einverstanden.fernwartung.anderer_zugang]
+du = "Auf diesem Laptop ist schon ein anderer Fernzugriff eingeschaltet: {programme}. Darüber kann man sich ohne «Jules hereinlassen» verbinden. Das Programm lässt ihn, wie er ist. Brauchst du ihn nicht mehr, schalte ihn aus oder frag Jules."
+sie = "Auf diesem Computer ist schon ein anderer Fernzugriff eingeschaltet: {programme}. Darüber kann man sich ohne «Jules hereinlassen» verbinden. Das Programm lässt ihn, wie er ist. Brauchen Sie ihn nicht mehr, schalten Sie ihn aus oder fragen Sie Jules."
+
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 5. Programme
+
+[programme.titel]
+du = "Programme"
+sie = "Programme"
+
+# 5a. 1Password, after her consent: the key goes from memory into her 1Password.
+
+[programme.1p_installieren]
+du = "1Password wird installiert."
+sie = "1Password wird installiert."
+
+[programme.1p_anleitung]
+du = "Melde dich in 1Password mit deinem eigenen Konto an. Danach schalte in 1Password unter Einstellungen › Entwickler «Mit 1Password CLI verbinden» ein."
+sie = "Melden Sie sich in 1Password mit Ihrem eigenen Konto an. Danach schalten Sie in 1Password unter Einstellungen › Entwickler «Mit 1Password CLI verbinden» ein."
+
+[programme.1p_warten]
+du = "Sobald das eingeschaltet ist, geht es von selbst weiter."
+sie = "Sobald das eingeschaltet ist, geht es von selbst weiter."
+
+[programme.1p_hello]
+du = "Bestätige mit Windows Hello, damit der Schlüssel in dein 1Password kommt."
+sie = "Bestätigen Sie mit Windows Hello, damit der Schlüssel in Ihr 1Password kommt."
+
+[programme.1p_fertig]
+du = "Dein Schlüssel für Jules Solutions liegt jetzt in deinem 1Password. Er wird nirgends sonst gespeichert."
+sie = "Ihr Schlüssel für Jules Solutions liegt jetzt in Ihrem 1Password. Er wird nirgends sonst gespeichert."
+
+# 5b and 5c: her tools, then the one admin prompt.
+
+[programme.teil_konto]
+du = "Zuerst kommen die Programme für dein Konto. Dafür braucht es keine Erlaubnis."
+sie = "Zuerst kommen die Programme für Ihr Konto. Dafür braucht es keine Erlaubnis."
+
+[programme.uac]
+du = "Jetzt fragt Windows einmal, ob das Programm Änderungen vornehmen darf. Klick auf «Ja». Bist du kein Administrator, gib Name und Passwort des Administrators ein."
+sie = "Jetzt fragt Windows einmal, ob das Programm Änderungen vornehmen darf. Klicken Sie auf «Ja». Sind Sie kein Administrator, geben Sie Name und Passwort des Administrators ein."
+
+[programme.uac_taskleiste]
+du = "Siehst du nichts? Dann blinkt unten in der Taskleiste ein Schild. Klick darauf."
+sie = "Sehen Sie nichts? Dann blinkt unten in der Taskleiste ein Schild. Klicken Sie darauf."
+
+[programme.ohne_admin]
+du = "Ohne Administrator fehlen noch: {liste}. Alles andere richten wir jetzt ein."
+sie = "Ohne Administrator fehlen noch: {liste}. Alles andere richten wir jetzt ein."
+
+[programme.spaeter]
+du = "Später mit Administrator"
+sie = "Später mit Administrator"
+
+[programme.fertig]
+du = "Alle Programme sind da."
+sie = "Alle Programme sind da."
+
+# Program names, one per id the engine reports (step 20, step 45 and the
+# elevated phase). Names are the same in both variants.
+
+[programme.uv.name]
+du = "uv (Python)"
+sie = "uv (Python)"
+
+[programme.claude.name]
+du = "Claude Code"
+sie = "Claude Code"
+
+[programme.pwsh.name]
+du = "PowerShell 7"
+sie = "PowerShell 7"
+
+[programme.terminal.name]
+du = "Windows Terminal"
+sie = "Windows Terminal"
+
+[programme.op.name]
+du = "1Password CLI"
+sie = "1Password CLI"
+
+[programme.1password.name]
+du = "1Password"
+sie = "1Password"
+
+[programme.git.name]
+du = "Git für Windows"
+sie = "Git für Windows"
+
+[programme.gh.name]
+du = "GitHub CLI"
+sie = "GitHub CLI"
+
+[programme.node.name]
+du = "Node.js"
+sie = "Node.js"
+
+[programme.oh-my-posh.name]
+du = "Oh My Posh"
+sie = "Oh My Posh"
+
+[programme.fastfetch.name]
+du = "Fastfetch"
+sie = "Fastfetch"
+
+[programme.glow.name]
+du = "Glow"
+sie = "Glow"
+
+[programme.tailscale.name]
+du = "Tailscale"
+sie = "Tailscale"
+
+[programme.openssh.name]
+du = "OpenSSH-Server"
+sie = "OpenSSH-Server"
+
+[programme.programmordner.name]
+du = "Ordner «Jules Solutions» in den Programmen"
+sie = "Ordner «Jules Solutions» in den Programmen"
+
+[programme.langpfade.name]
+du = "Lange Dateipfade"
+sie = "Lange Dateipfade"
+
+[programme.skriptrichtlinie.name]
+du = "Skripte für dein Konto erlauben"
+sie = "Skripte für Ihr Konto erlauben"
+
+[programme.winget.name]
+du = "Windows-Paketmanager (winget)"
+sie = "Windows-Paketmanager (winget)"
+
+[programme.obsidian.name]
+du = "Obsidian"
+sie = "Obsidian"
+
+[programme.jules-local.name]
+du = "Lokale Werkzeuge von Jules Solutions"
+sie = "Lokale Werkzeuge von Jules Solutions"
+
+# ---------------------------------------------------------------------------
+# 6. jules-local
+
+[jules_local.titel]
+du = "Lokale Werkzeuge"
+sie = "Lokale Werkzeuge"
+
+[jules_local.text]
+du = "Jetzt kommen die lokalen Werkzeuge, mit denen Claude auf deinem Laptop arbeitet."
+sie = "Jetzt kommen die lokalen Werkzeuge, mit denen Claude auf Ihrem Computer arbeitet."
+
+[jules_local.geprueft]
+du = "Download geprüft"
+sie = "Download geprüft"
+
+[jules_local.verbunden]
+du = "Claude ist mit Jules Solutions verbunden."
+sie = "Claude ist mit Jules Solutions verbunden."
+
+# ---------------------------------------------------------------------------
+# 7. Dein Profil
+
+[profil.titel]
+du = "Dein Profil"
+sie = "Ihr Profil"
+
+[profil.github]
+du = "Jetzt öffnet sich GitHub in deinem Browser. Melde dich dort an, damit dein Arbeitsbereich geladen werden kann."
+sie = "Jetzt öffnet sich GitHub in Ihrem Browser. Melden Sie sich dort an, damit Ihr Arbeitsbereich geladen werden kann."
+
+[profil.klon]
+du = "{ordner} wird geladen ({groesse}, das dauert etwas)."
+sie = "{ordner} wird geladen ({groesse}, das dauert etwas)."
+
+[profil.zwei_geraete]
+du = "Dein Arbeitsbereich wurde zuletzt am {datum} von deinem anderen Computer gespeichert. Speichere und sende dort zuerst alles, was du seither geändert hast. Danach geht es hier weiter."
+sie = "Ihr Arbeitsbereich wurde zuletzt am {datum} von Ihrem anderen Computer gespeichert. Speichern und senden Sie dort zuerst alles, was Sie seither geändert haben. Danach geht es hier weiter."
+
+[profil.zwei_geraete_ok]
+du = "Erledigt, weiter"
+sie = "Erledigt, weiter"
+
+[profil.umgebung]
+du = "Die Python-Umgebung und die Pakete in deinem Arbeitsbereich werden neu aufgebaut."
+sie = "Die Python-Umgebung und die Pakete in Ihrem Arbeitsbereich werden neu aufgebaut."
+
+[profil.einrichtung]
+du = "Claude-Einstellungen, Farben und das Startprogramm werden eingerichtet."
+sie = "Claude-Einstellungen, Farben und das Startprogramm werden eingerichtet."
+
+[profil.fertig]
+du = "Dein Arbeitsbereich ist bereit."
+sie = "Ihr Arbeitsbereich ist bereit."
+
+# ---------------------------------------------------------------------------
+# 8. Claude
+
+[claude.titel]
+du = "Claude"
+sie = "Claude"
+
+[claude.anmelden]
+du = "Claude fragt jetzt nach deiner Anmeldung. Melde dich mit deinem Claude-Konto an und bestätige «Diesem Ordner vertrauen»."
+sie = "Claude fragt jetzt nach Ihrer Anmeldung. Melden Sie sich mit Ihrem Claude-Konto an und bestätigen Sie «Diesem Ordner vertrauen»."
+
+[claude.pruefung]
+du = "Die Verbindungen werden geprüft."
+sie = "Die Verbindungen werden geprüft."
+
+[claude.verbunden]
+du = "{server}: verbunden"
+sie = "{server}: verbunden"
+
+[claude.nicht_verbunden]
+du = "{server}: nicht verbunden. Ruf Jules an."
+sie = "{server}: nicht verbunden. Rufen Sie Jules an."
+
+# ---------------------------------------------------------------------------
+# 9. Fernwartung (only if she chose it on page 4)
+
+[fernwartung.titel]
+du = "Fernwartung"
+sie = "Fernwartung"
+
+[fernwartung.tailscale_anmelden]
+du = "Jetzt meldest du dich bei Tailscale an, in deinem Browser und mit deinem eigenen Konto."
+sie = "Jetzt melden Sie sich bei Tailscale an, in Ihrem Browser und mit Ihrem eigenen Konto."
+
+[fernwartung.falsches_netz]
+du = "Du bist im falschen Tailscale-Netz angemeldet. Melde dich ab und wähle dein eigenes Netz."
+sie = "Sie sind im falschen Tailscale-Netz angemeldet. Melden Sie sich ab und wählen Sie Ihr eigenes Netz."
+
+[fernwartung.richtiges_netz]
+du = "Angemeldet in deinem Netz {tailnet}."
+sie = "Angemeldet in Ihrem Netz {tailnet}."
+
+[fernwartung.teilen]
+du = "Auf der Tailscale-Seite, die sich geöffnet hat, klickst du bei deinem Laptop auf «Share» und teilst ihn mit Jules."
+sie = "Auf der Tailscale-Seite, die sich geöffnet hat, klicken Sie bei Ihrem Computer auf «Share» und teilen ihn mit Jules."
+
+[fernwartung.ablauf_aus]
+du = "Dann klickst du im selben Menü auf «Disable key expiry». So bleibt die Verbindung bestehen."
+sie = "Dann klicken Sie im selben Menü auf «Disable key expiry». So bleibt die Verbindung bestehen."
+
+[fernwartung.jules_annehmen]
+du = "Jules nimmt die Freigabe auf seiner Seite an."
+sie = "Jules nimmt die Freigabe auf seiner Seite an."
+
+[fernwartung.test_intro]
+du = "Jetzt probieren wir es einmal zusammen aus, mit Jules am Telefon."
+sie = "Jetzt probieren wir es einmal zusammen aus, mit Jules am Telefon."
+
+[fernwartung.test_1]
+du = "Öffne im Startmenü «Jules Fernwartung» und klick auf «Jules hereinlassen»."
+sie = "Öffnen Sie im Startmenü «Jules Fernwartung» und klicken Sie auf «Jules hereinlassen»."
+
+[fernwartung.test_2]
+du = "Jules verbindet sich. Oben erscheint «Jules ist verbunden seit {zeit}»."
+sie = "Jules verbindet sich. Oben erscheint «Jules ist verbunden seit {zeit}»."
+
+[fernwartung.test_3]
+du = "Jules sagt «fertig». Die Anzeige verschwindet, und es bleibt nichts auf dem Bildschirm."
+sie = "Jules sagt «fertig». Die Anzeige verschwindet, und es bleibt nichts auf dem Bildschirm."
+
+[fernwartung.test_ok]
+du = "Die Probe hat geklappt. Im Verlauf steht eine Verbindung."
+sie = "Die Probe hat geklappt. Im Verlauf steht eine Verbindung."
+
+[fernwartung.entfernen_hinweis]
+du = "Willst du doch keine Fernwartung? Mit «Fernwartung entfernen» ist sie wieder weg. Dafür fragt Windows noch einmal nach dem Administrator."
+sie = "Wollen Sie doch keine Fernwartung? Mit «Fernwartung entfernen» ist sie wieder weg. Dafür fragt Windows noch einmal nach dem Administrator."
+
+[fernwartung.entfernen]
+du = "Fernwartung entfernen"
+sie = "Fernwartung entfernen"
+
+# The gate's error answers (package task t30, gi-gate-1's drafts; the key
+# names are the ErrKey* constants of internal/gate/protocol.go).
+
+[fernwartung.fehler.nicht_erlaubt]
+du = "Mit diesem Konto geht das nicht. Melde dich mit deinem eigenen Konto an."
+sie = "Mit diesem Konto geht das nicht. Melden Sie sich mit Ihrem eigenen Konto an."
+
+[fernwartung.fehler.unbekannter_befehl]
+du = "Die Fernwartung kennt diesen Befehl nicht. Bitte aktualisiere das Programm."
+sie = "Die Fernwartung kennt diesen Befehl nicht. Bitte aktualisieren Sie das Programm."
+
+[fernwartung.fehler.version]
+du = "Die Fernwartung und dieses Fenster passen nicht zusammen. Bitte aktualisiere das Programm."
+sie = "Die Fernwartung und dieses Fenster passen nicht zusammen. Bitte aktualisieren Sie das Programm."
+
+[fernwartung.fehler.unlesbar]
+du = "Die Anfrage war unlesbar. Versuche es noch einmal."
+sie = "Die Anfrage war unlesbar. Versuchen Sie es noch einmal."
+
+[fernwartung.fehler.modus_nicht_angeboten]
+du = "Diese Art der Fernwartung ist für dich nicht vorgesehen."
+sie = "Diese Art der Fernwartung ist für Sie nicht vorgesehen."
+
+[fernwartung.fehler.nicht_eingerichtet]
+du = "Die Fernwartung ist auf diesem Computer nicht eingerichtet."
+sie = "Die Fernwartung ist auf diesem Computer nicht eingerichtet."
+
+[fernwartung.fehler.intern]
+du = "Etwas hat nicht geklappt. Ruf Jules an."
+sie = "Etwas hat nicht geklappt. Bitte rufen Sie Jules an."
+
+# ---------------------------------------------------------------------------
+# 10. Fertig
+
+[fertig.titel]
+du = "Fertig"
+sie = "Fertig"
+
+[fertig.text]
+du = "Alles ist eingerichtet."
+sie = "Alles ist eingerichtet."
+
+[fertig.wo]
+du = "Dein Arbeitsbereich liegt in {ordner}."
+sie = "Ihr Arbeitsbereich liegt in {ordner}."
+
+[fertig.starten]
+du = "Zum Starten klickst du doppelt auf «{verknuepfung}» auf dem Desktop."
+sie = "Zum Starten klicken Sie doppelt auf «{verknuepfung}» auf dem Desktop."
+
+[fertig.hilfe]
+du = "Ruf Jules an. Er bittet dich dann, im Startmenü «Jules Fernwartung» zu öffnen und ihn hereinzulassen."
+sie = "Rufen Sie Jules an. Er bittet Sie dann, im Startmenü «Jules Fernwartung» zu öffnen und ihn hereinzulassen."
+
+[fertig.hilfe_ohne_fernwartung]
+du = "Brauchst du Hilfe, ruf Jules an."
+sie = "Brauchen Sie Hilfe, rufen Sie Jules an."
+
+[fertig.rueckgaengig]
+du = "Mit «Rückgängig machen» entfernst du alles wieder, was dieses Programm eingerichtet hat. Deine eigenen Dateien bleiben."
+sie = "Mit «Rückgängig machen» entfernen Sie alles wieder, was dieses Programm eingerichtet hat. Ihre eigenen Dateien bleiben."
+
+[fertig.loeschen_frage]
+du = "Installer aus «Downloads» löschen?"
+sie = "Installer aus «Downloads» löschen?"
+
+[fertig.loeschen_ja]
+du = "Löschen"
+sie = "Löschen"
+
+[fertig.loeschen_nein]
+du = "Behalten"
+sie = "Behalten"
+
+# ---------------------------------------------------------------------------
+# Engine lines, step 00 (the read-only check, page 3). A row's label is
+# pruefen.zeile.<row id> or programme.<row id>.name; these are its status.
+# Keys and args from gi-engine-1 (t21, feat/gi-engine-protocol f103cdf).
+
+[engine.00.windows]
+du = "{os}"
+sie = "{os}"
+
+[engine.00.windows10]
+du = "{os}. Das Programm läuft, aber Windows 10 bekommt bald keine Updates mehr."
+sie = "{os}. Das Programm läuft, aber Windows 10 bekommt bald keine Updates mehr."
+
+[engine.00.windows_alt]
+du = "{os} ist zu alt für dieses Programm. Ruf Jules an."
+sie = "{os} ist zu alt für dieses Programm. Rufen Sie Jules an."
+
+[engine.00.ram]
+du = "{gb} GB Arbeitsspeicher"
+sie = "{gb} GB Arbeitsspeicher"
+
+[engine.00.admin_ja]
+du = "Du hast Administratorrechte."
+sie = "Sie haben Administratorrechte."
+
+[engine.00.admin_nein]
+du = "Du bist auf diesem Laptop kein Administrator. Für drei Programme braucht es einmal das Passwort eines Administrators. Hast du es nicht, richten wir alles andere ein, und diese drei kommen später."
+sie = "Sie haben auf diesem Computer keine Administratorrechte. Für drei Programme braucht es einmal das Passwort eines Administrators. Haben Sie es nicht, richten wir alles andere ein, und diese drei kommen später."
+
+[engine.00.konto_lokal]
+du = "Lokales Konto"
+sie = "Lokales Konto"
+
+[engine.00.konto_entra]
+du = "Firmenkonto (Entra). Für die Fernwartung muss deine IT einverstanden sein."
+sie = "Firmenkonto (Entra). Für die Fernwartung muss Ihre IT einverstanden sein."
+
+[engine.00.verwaltet]
+du = "Dieser Laptop wird von einer Firma verwaltet. Ihre IT muss mit der Einrichtung einverstanden sein."
+sie = "Dieser Computer wird von einer Firma verwaltet. Ihre IT muss mit der Einrichtung einverstanden sein."
+
+[engine.00.nicht_verwaltet]
+du = "Nicht von einer Firma verwaltet"
+sie = "Nicht von einer Firma verwaltet"
+
+[engine.00.sac_aus]
+du = "Aus"
+sie = "Aus"
+
+[engine.00.sac_auswertung]
+du = "Im Modus «Auswertung». Windows kann sie später selbst einschalten, und dann läuft dieses Programm nicht mehr. Jules sieht das im Bericht."
+sie = "Im Modus «Auswertung». Windows kann sie später selbst einschalten, und dann läuft dieses Programm nicht mehr. Jules sieht das im Bericht."
+
+[engine.00.sac_ein]
+du = "Eingeschaltet. Solange das Programm nicht signiert ist, kann es hier nicht weitermachen. Ruf Jules an."
+sie = "Eingeschaltet. Solange das Programm nicht signiert ist, kann es hier nicht weitermachen. Rufen Sie Jules an."
+
+[engine.00.sac_unbekannt]
+du = "Konnte nicht gelesen werden. Jules sieht das im Bericht."
+sie = "Konnte nicht gelesen werden. Jules sieht das im Bericht."
+
+[engine.00.citool_keine_antwort]
+du = "Konnte nicht gelesen werden ({result})."
+sie = "Konnte nicht gelesen werden ({result})."
+
+[engine.00.fernzugriff_programm]
+du = "{name} gefunden"
+sie = "{name} gefunden"
+
+[engine.00.fernzugriff_rdp]
+du = "Remotedesktop ist eingeschaltet"
+sie = "Remotedesktop ist eingeschaltet"
+
+[engine.00.fernzugriff_port22]
+du = "Eine Firewall-Regel öffnet Port 22 ({rules})"
+sie = "Eine Firewall-Regel öffnet Port 22 ({rules})"
+
+[engine.00.fernzugriff_keiner]
+du = "Keiner gefunden"
+sie = "Keiner gefunden"
+
+[engine.00.firewall_unlesbar]
+du = "Die Firewall-Regeln konnten nicht gelesen werden. Jules sieht das im Bericht."
+sie = "Die Firewall-Regeln konnten nicht gelesen werden. Jules sieht das im Bericht."
+
+[engine.00.programm_vorhanden]
+du = "schon da"
+sie = "schon da"
+
+[engine.00.programm_fehlt]
+du = "kommt neu dazu"
+sie = "kommt neu dazu"
+
+[engine.00.netz_erreichbar]
+du = "{name}: erreichbar"
+sie = "{name}: erreichbar"
+
+[engine.00.netz_nicht_erreichbar]
+du = "{name} ist nicht erreichbar. Prüf dein WLAN und versuch es nochmals."
+sie = "{name} ist nicht erreichbar. Prüfen Sie Ihr WLAN und versuchen Sie es nochmals."
+
+[engine.00.record]
+du = "Prüfbericht gespeichert"
+sie = "Prüfbericht gespeichert"
+
+[engine.00.record_plan]
+du = "Plan gespeichert"
+sie = "Plan gespeichert"
+
+# ---------------------------------------------------------------------------
+# Engine lines, step 20 (the toolchain): the status after a program's name.
+# Keys and args from gi-engine-1 (t21, feat/gi-engine-protocol 2c199c3).
+
+[engine.20.vorhanden]
+du = "war schon da"
+sie = "war schon da"
+
+[engine.20.installieren]
+du = "wird installiert"
+sie = "wird installiert"
+
+[engine.20.installieren_admin]
+du = "kommt mit der Erlaubnis des Administrators"
+sie = "kommt mit der Erlaubnis des Administrators"
+
+[engine.20.wartet_auf_admin]
+du = "wartet auf den Administrator"
+sie = "wartet auf den Administrator"
+
+[engine.20.installiert]
+du = "fertig"
+sie = "fertig"
+
+[engine.20.installiert_ohne_pfad]
+du = "fertig, nutzbar ab dem nächsten Anmelden"
+sie = "fertig, nutzbar ab dem nächsten Anmelden"
+
+[engine.20.nicht_im_pfad]
+du = "{name} ist installiert und wird ab dem nächsten Anmelden gefunden."
+sie = "{name} ist installiert und wird ab dem nächsten Anmelden gefunden."
+
+[engine.20.fehlgeschlagen]
+du = "hat nicht geklappt (Fehler {code})"
+sie = "hat nicht geklappt (Fehler {code})"
+
+[engine.20.version]
+du = "Version {version}"
+sie = "Version {version}"
+
+[engine.20.winget_fehlt]
+du = "Der Windows-Paketmanager «winget» fehlt auf diesem Laptop. Ruf Jules an."
+sie = "Der Windows-Paketmanager «winget» fehlt auf diesem Computer. Rufen Sie Jules an."
+
+[engine.20.machine_ohne_admin]
+du = "Für diesen Teil braucht es einmal einen Administrator."
+sie = "Für diesen Teil braucht es einmal einen Administrator."
+
+[engine.20.user_als_admin]
+du = "Das Programm läuft gerade als Administrator. Starte es bitte normal, ohne «Als Administrator ausführen»."
+sie = "Das Programm läuft gerade als Administrator. Starten Sie es bitte normal, ohne «Als Administrator ausführen»."
+
+[engine.20.extra_unbekannt]
+du = "{name}: unbekannt, wird übersprungen"
+sie = "{name}: unbekannt, wird übersprungen"
+
+[engine.20.deinstallieren]
+du = "wird entfernt"
+sie = "wird entfernt"
+
+[engine.20.deinstalliert]
+du = "entfernt"
+sie = "entfernt"
+
+[engine.20.nicht_deinstalliert]
+du = "konnte nicht entfernt werden"
+sie = "konnte nicht entfernt werden"
+
+# ---------------------------------------------------------------------------
+# Engine lines, steps 10, 45 and 50. Keys and args from gi-engine-1
+# (t21, feat/gi-engine-protocol 5eb4409).
+
+[engine.10.richtlinie_ok]
+du = "erlaubt ({effective})"
+sie = "erlaubt ({effective})"
+
+[engine.10.richtlinie_plan]
+du = "wird für dein Konto erlaubt"
+sie = "wird für Ihr Konto erlaubt"
+
+[engine.10.richtlinie_gesetzt]
+du = "für dein Konto erlaubt"
+sie = "für Ihr Konto erlaubt"
+
+[engine.10.winget_plan]
+du = "wird vorbereitet"
+sie = "wird vorbereitet"
+
+[engine.10.lange_pfade_an]
+du = "schon eingeschaltet"
+sie = "schon eingeschaltet"
+
+[engine.10.lange_pfade_admin]
+du = "kommt mit der Erlaubnis des Administrators"
+sie = "kommt mit der Erlaubnis des Administrators"
+
+[engine.10.lange_pfade_wartet]
+du = "wartet auf den Administrator"
+sie = "wartet auf den Administrator"
+
+[engine.10.lange_pfade_plan]
+du = "wird eingeschaltet"
+sie = "wird eingeschaltet"
+
+[engine.10.lange_pfade_eingeschaltet]
+du = "eingeschaltet"
+sie = "eingeschaltet"
+
+[engine.10.machine_ohne_admin]
+du = "Für diesen Teil braucht es einmal einen Administrator."
+sie = "Für diesen Teil braucht es einmal einen Administrator."
+
+[engine.45.laden_und_installieren]
+du = "wird geladen und installiert"
+sie = "wird geladen und installiert"
+
+[engine.45.geladen]
+du = "geladen"
+sie = "geladen"
+
+[engine.45.laden_fehlgeschlagen]
+du = "konnte nicht geladen werden. Prüf deine Internetverbindung und versuch es nochmals."
+sie = "konnte nicht geladen werden. Prüfen Sie Ihre Internetverbindung und versuchen Sie es nochmals."
+
+[engine.45.paket_ok]
+du = "Download geprüft, Version {version}"
+sie = "Download geprüft, Version {version}"
+
+[engine.45.schon_installiert]
+du = "war schon da, Version {version}"
+sie = "war schon da, Version {version}"
+
+[engine.45.installieren]
+du = "wird installiert, Version {version}"
+sie = "wird installiert, Version {version}"
+
+[engine.45.installiert]
+du = "fertig, Version {version}"
+sie = "fertig, Version {version}"
+
+[engine.45.mcp_antwortet]
+du = "{server} antwortet ({tools} Werkzeuge)"
+sie = "{server} antwortet ({tools} Werkzeuge)"
+
+[engine.45.mcp_fehlgeschlagen]
+du = "Die lokalen Werkzeuge antworten nicht. Ruf Jules an."
+sie = "Die lokalen Werkzeuge antworten nicht. Rufen Sie Jules an."
+
+[engine.45.nur_benutzer]
+du = "nichts zu tun"
+sie = "nichts zu tun"
+
+[engine.50.plattform_erreichbar]
+du = "Jules Solutions ist erreichbar"
+sie = "Jules Solutions ist erreichbar"
+
+[engine.50.plattform_nicht_erreichbar]
+du = "Jules Solutions ist gerade nicht erreichbar. Prüf deine Internetverbindung."
+sie = "Jules Solutions ist gerade nicht erreichbar. Prüfen Sie Ihre Internetverbindung."
+
+[engine.50.mcp_mit_schluessel]
+du = "Claude ist mit Jules Solutions verbunden"
+sie = "Claude ist mit Jules Solutions verbunden"
+
+[engine.50.mcp_schluessel_abgelehnt]
+du = "Der Schlüssel wurde abgelehnt. Ruf Jules an."
+sie = "Der Schlüssel wurde abgelehnt. Rufen Sie Jules an."
+
+[engine.50.nur_benutzer]
+du = "nichts zu tun"
+sie = "nichts zu tun"
+
+# ---------------------------------------------------------------------------
+# Picture captions. The file name of each picture is its key
+# (frontend/bilder/<key>.png); the pictures are taken on the fresh VM.
+
+[bild.edge-behalten]
+du = "Im Browser: «Behalten»"
+sie = "Im Browser: «Behalten»"
+
+[bild.smartscreen-mehr-infos]
+du = "Windows-Warnung: «Weitere Informationen», dann «Trotzdem ausführen»"
+sie = "Windows-Warnung: «Weitere Informationen», dann «Trotzdem ausführen»"
+
+[bild.uac-unbekannt]
+du = "Die gelbe Frage von Windows mit «Herausgeber: Unbekannt»"
+sie = "Die gelbe Frage von Windows mit «Herausgeber: Unbekannt»"
+
+[bild.1password-cli-verbinden]
+du = "1Password: Einstellungen › Entwickler › «Mit 1Password CLI verbinden»"
+sie = "1Password: Einstellungen › Entwickler › «Mit 1Password CLI verbinden»"
+
+[bild.uac-ja]
+du = "Die Frage von Windows: hier auf «Ja» klicken"
+sie = "Die Frage von Windows: hier auf «Ja» klicken"
+
+[bild.uac-taskleiste]
+du = "Das blinkende Schild in der Taskleiste"
+sie = "Das blinkende Schild in der Taskleiste"
+
+[bild.github-anmelden]
+du = "Die Anmeldung bei GitHub im Browser"
+sie = "Die Anmeldung bei GitHub im Browser"
+
+[bild.claude-login]
+du = "Die Anmeldung bei Claude"
+sie = "Die Anmeldung bei Claude"
+
+[bild.tailscale-teilen]
+du = "Tailscale: «Share» beim eigenen Gerät"
+sie = "Tailscale: «Share» beim eigenen Gerät"
+
+[bild.tailscale-ablauf-aus]
+du = "Tailscale: «Disable key expiry»"
+sie = "Tailscale: «Disable key expiry»"
+
+[bild.startmenue-fernwartung]
+du = "Im Startmenü: «Jules Fernwartung»"
+sie = "Im Startmenü: «Jules Fernwartung»"
+
+[bild.fehlt]
+du = "Bild folgt"
+sie = "Bild folgt"

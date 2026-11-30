@@ -1,0 +1,11 @@
+package page
+
+import "fmt"
+
+func title() string { return "Click here to continue" }
+
+var next = "Next"
+
+var key = "willkommen.titel"
+
+func fail() error { return fmt.Errorf("could not load the page: %v", nil) }
