@@ -722,6 +722,10 @@ sie = "Skripte für Ihr Konto erlauben"
 du = "Windows-Paketmanager (winget)"
 sie = "Windows-Paketmanager (winget)"
 
+[programme.vault-alias.name]
+du = "Verweis auf den Arbeitsbereich"
+sie = "Verweis auf den Arbeitsbereich"
+
 [programme.obsidian.name]
 du = "Obsidian"
 sie = "Obsidian"
