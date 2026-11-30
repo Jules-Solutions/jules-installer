@@ -47,6 +47,26 @@ jobs:
           go vet -tags desktop,production ./internal/gui/ ./cmd/gi-preview/
           go build -tags desktop,production -ldflags "-H windowsgui" -o gi-preview.exe ./cmd/gi-preview
 
+  engine-parse:
+    # The Windows engine (engine/windows, moved from jules-setup): every script parses in both editions it runs in,
+    # every file 5.1 reads without a BOM is ASCII, nothing prints in green (engine/windows/tools/Test-Parse.ps1).
+    name: Windows engine parse (PowerShell 5.1 and 7)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test-Parse in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-Parse.ps1
+          exit $LASTEXITCODE
+
+      - name: Test-Parse in PowerShell 7
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-Parse.ps1
+          exit $LASTEXITCODE
+
   cross-compile:
     name: Cross-compile matrix (smoke)
     runs-on: ubuntu-latest
