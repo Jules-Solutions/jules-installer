@@ -1,7 +1,8 @@
-# Test-Parse.ps1 - parses every .ps1 of the repository with the PowerShell parser of the edition it runs in and
-# checks that the files Windows PowerShell 5.1 reads without a BOM are ASCII only. Run it in both editions:
-#   powershell -NoProfile -File tools\Test-Parse.ps1
-#   pwsh       -NoProfile -File tools\Test-Parse.ps1
+# Test-Parse.ps1 - parses every .ps1 of the Windows engine (engine\windows) with the PowerShell parser of the edition
+# it runs in and checks that the files Windows PowerShell 5.1 reads without a BOM are ASCII only. Run it in both
+# editions (CI does, on windows-latest):
+#   powershell -NoProfile -File engine\windows\tools\Test-Parse.ps1
+#   pwsh       -NoProfile -File engine\windows\tools\Test-Parse.ps1
 # Exit 0: every file parses and is ASCII (or carries a BOM). Exit 1: a file failed; the lines above name it.
 
 $root = Split-Path $PSScriptRoot -Parent
@@ -26,8 +27,11 @@ foreach ($f in $files) {
     elseif ($nonAscii -and -not $bom -and $f.Name -notlike '*.tmpl') { $fail++; Write-Host "FAIL  $rel  $nonAscii non-ASCII bytes and no BOM (5.1 would misread it)" -ForegroundColor Red }
     else { Write-Host "OK    $rel" }
 }
-# Data files 5.1 reads (client profiles): non-ASCII needs a BOM too.
-foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $root 'clients') -Filter *.psd1 -File)) {
+# Data files 5.1 reads (client profiles): non-ASCII needs a BOM too. The engine in jules-installer carries no client
+# profiles (they stay in jules-setup), so the check runs where a clients folder exists.
+$clientsDir = Join-Path $root 'clients'
+$profiles = @(); if (Test-Path -LiteralPath $clientsDir) { $profiles = @(Get-ChildItem -LiteralPath $clientsDir -Filter *.psd1 -File) }
+foreach ($f in $profiles) {
     $bytes = [IO.File]::ReadAllBytes($f.FullName)
     $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
     if (@($bytes | Where-Object { $_ -gt 127 }).Count -and -not $bom) { $fail++; Write-Host "FAIL  clients\$($f.Name)  non-ASCII without BOM" -ForegroundColor Red }
