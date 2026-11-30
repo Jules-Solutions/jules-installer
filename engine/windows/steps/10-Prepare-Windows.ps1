@@ -27,6 +27,9 @@ param(
 . (Join-Path $PSScriptRoot '..\lib\Signing.ps1')
 Set-StepContext -Step '10' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
 $machine = Test-MachineScope
+# The signing certificate lives in the account that made it (CurrentUser stores, its key in that profile): only the
+# user scope removes it. In machine scope this step writes no account, so -RemoveSigning is refused there.
+if ($machine -and $RemoveSigning) { Add-Report 'MISS' 'Das Signatur-Zertifikat wird nur im Benutzerbereich entfernt; im Computerbereich ändert dieser Schritt kein Benutzerkonto' -Id 'signatur'; exit 1 }
 $start = $global:JulesSetupReport.Count
 $state = Get-SetupState
 $prev = Get-StateValue $state 'prepare'
@@ -113,9 +116,9 @@ $wg = Get-Command winget -ErrorAction SilentlyContinue
 if (-not $wg) { Add-Report 'MISS' 'winget fehlt: Microsoft Store, "App-Installer" (ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1), dann nochmals ausführen' }
 elseif ($PSCmdlet.ShouldProcess('winget sources', 'refresh and accept the source agreements')) {
     $r = Invoke-Native $wg.Source @('source', 'update', '--disable-interactivity') 180
-    if ($r.Code -eq 0) { Add-Report 'OK' 'winget-Quellen aktualisiert' } else { Add-Report 'NOTE' "Aktualisierung der winget-Quellen mit Code $($r.Code): $(($r.Out -split "`n" | Select-Object -Last 1))" }
+    if ($r.Code -eq 0) { Add-Report 'OK' 'winget-Quellen aktualisiert' -Kind 'change' -Id 'winget-quellen' -Undo 'bleibt' } else { Add-Report 'NOTE' "Aktualisierung der winget-Quellen mit Code $($r.Code): $(($r.Out -split "`n" | Select-Object -Last 1))" }
     $r = Invoke-Native $wg.Source @('list', '--id', 'Microsoft.WindowsTerminal', '--accept-source-agreements', '--disable-interactivity') 120
-    Add-Report 'OK' 'Vereinbarungen der winget-Quellen angenommen'
+    Add-Report 'OK' 'Vereinbarungen der winget-Quellen angenommen' -Kind 'change' -Id 'winget-quellen' -Undo 'bleibt'
 }
 else { Add-Report 'PLAN' 'winget-Quellen aktualisieren und ihre Vereinbarungen annehmen' -Id 'winget-quellen' -TextKey 'engine.10.winget_plan' }
 }

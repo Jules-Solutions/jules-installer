@@ -71,7 +71,7 @@ if ($KeyItem -and -not $Uninstall) {
                 $txt = [regex]::Replace($rf.Text, "(?m)^(\s*PlatformKeyRef\s*=\s*)'[^']*'", { param($m) $m.Groups[1].Value + "'$ref'" })
                 Write-TextFile $p.ProfileFile $txt $rf.Encoding
                 $p.PlatformKeyRef = $ref
-                Add-Report 'OK' "Kundenprofil aktualisiert: PlatformKeyRef (Schritt 70 baut den Launcher damit)"
+                Add-Report 'OK' "Kundenprofil aktualisiert: PlatformKeyRef (Schritt 70 baut den Launcher damit)" -Kind 'change' -Id 'plattform' -Undo 'bleibt'
             } else { Add-Report 'PLAN' "Kundenprofil: PlatformKeyRef = $ref" }
             if ($TestKey -and -not [Environment]::GetEnvironmentVariable($p.PlatformKeyEnv) -and -not $WhatIfPreference) {
                 $val = & $op.Source read $ref 2>$null
@@ -161,7 +161,7 @@ function Install-M365 {
         $tail = (($r.Out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' / '
         Add-Report 'MISS' "npm ci für ms365 fehlgeschlagen (Code $($r.Code), installiert '$got'): $tail"; return $false
     }
-    Add-Report 'OK' "ms365-Server installiert: $m365Package aus der Lock-Datei, ohne Installationsskripte, ohne optionale Pakete ($m365Dir)"
+    Add-Report 'OK' "ms365-Server installiert: $m365Package aus der Lock-Datei, ohne Installationsskripte, ohne optionale Pakete ($m365Dir)" -Kind 'change' -Id 'ms365' -Undo '50-Set-McpConfig.ps1 -Uninstall'
     return $true
 }
 
@@ -196,7 +196,7 @@ function Set-WebFetchAsk {
     else { $s.permissions | Add-Member -NotePropertyName ask -NotePropertyValue @('WebFetch') }
     Write-TextFile $claudeSettings (($s | ConvertTo-Json -Depth 16) + "`n")
     Set-StateValue $state 'webFetchAsk' ([pscustomobject]@{ file = $claudeSettings; backup = $bak; after = (Get-FileSha $claudeSettings); at = [DateTime]::UtcNow.Ticks }); Save-SetupState $state
-    Add-Report 'OK' "settings.json: WebFetch fragt jetzt zuerst, weil Mails lesbar sind (vorher: $bak)"
+    Add-Report 'OK' "settings.json: WebFetch fragt jetzt zuerst, weil Mails lesbar sind (vorher: $bak)" -Kind 'change' -Id 'ms365' -Undo '50-Set-McpConfig.ps1 -Uninstall'
 }
 
 function Undo-WebFetchAsk {
@@ -251,7 +251,7 @@ $mcpExisted = Test-Path $mcpFile   # his own file before this run: back it up be
 $entry = Get-JsMcpEntry
 if (-not (Test-Path $mcpFile)) {
     $text = ([pscustomobject]@{ mcpServers = [pscustomobject]@{ 'JS-MCP' = $entry } } | ConvertTo-Json -Depth 16) + "`n"
-    if ($PSCmdlet.ShouldProcess($mcpFile, 'create with JS-MCP')) { Write-TextFile $mcpFile $text; Set-StateValue $state 'mcpAdded' $true; Save-SetupState $state; Add-Report 'OK' ".mcp.json angelegt mit $name ($($p.PlatformMcpUrl))" }
+    if ($PSCmdlet.ShouldProcess($mcpFile, 'create with JS-MCP')) { Write-TextFile $mcpFile $text; Set-StateValue $state 'mcpAdded' $true; Save-SetupState $state; Add-Report 'OK' ".mcp.json angelegt mit $name ($($p.PlatformMcpUrl))" -Kind 'change' -Id 'js-mcp' -Undo '50-Set-McpConfig.ps1 -Uninstall' }
     else { Add-Report 'PLAN' ".mcp.json mit $name -> $($p.PlatformMcpUrl), Header X-API-Key aus `${$($p.PlatformKeyEnv)}" }
 }
 else {
@@ -269,7 +269,7 @@ else {
             $cfg.mcpServers | Add-Member -NotePropertyName $name -NotePropertyValue $entry
             Write-TextFile $mcpFile (($cfg | ConvertTo-Json -Depth 16) + "`n")
             Set-StateValue $state 'mcpAdded' $true; Save-SetupState $state
-            Add-Report 'OK' "$name in die vorhandene .mcp.json eingetragen (Sicherungskopie $bak)"
+            Add-Report 'OK' "$name in die vorhandene .mcp.json eingetragen (Sicherungskopie $bak)" -Kind 'change' -Id 'js-mcp' -Undo '50-Set-McpConfig.ps1 -Uninstall'
         }
         else { Add-Report 'PLAN' "$name in die vorhandene .mcp.json eintragen" }
     }
@@ -300,7 +300,7 @@ else {
             $cfgJ.mcpServers | Add-Member -NotePropertyName $jlName -NotePropertyValue $entryJ
             Write-TextFile $mcpFile (($cfgJ | ConvertTo-Json -Depth 16) + "`n")
             Set-StateValue $state 'julesLocalAdded' $true; Save-SetupState $state
-            Add-Report 'OK' "$jlName in .mcp.json eingetragen ($($entryJ.command), Rufname $($entryJ.env.JULES_AGENT_NAME), Schlüssel aus `${$($p.PlatformKeyEnv)}$bakNote)"
+            Add-Report 'OK' "$jlName in .mcp.json eingetragen ($($entryJ.command), Rufname $($entryJ.env.JULES_AGENT_NAME), Schlüssel aus `${$($p.PlatformKeyEnv)}$bakNote)" -Kind 'change' -Id 'jules-local' -Undo '50-Set-McpConfig.ps1 -Uninstall'
             Add-JulesLocalSettings $claudeSettings $state
         }
         else { Add-Report 'PLAN' "$jlName in .mcp.json eintragen ($($entryJ.command))"; Add-JulesLocalSettings $claudeSettings $state }
@@ -330,7 +330,7 @@ else {
             $cfgM.mcpServers | Add-Member -NotePropertyName $m365Name -NotePropertyValue (Get-M365Entry)
             Write-TextFile $mcpFile (($cfgM | ConvertTo-Json -Depth 16) + "`n")
             Set-StateValue $state 'm365Added' $true; Save-SetupState $state
-            Add-Report 'OK' "$m365Name in .mcp.json eingetragen ($m365Desc, Tenant $m365Tenant$bakNote)"
+            Add-Report 'OK' "$m365Name in .mcp.json eingetragen ($m365Desc, Tenant $m365Tenant$bakNote)" -Kind 'change' -Id 'ms365' -Undo '50-Set-McpConfig.ps1 -Uninstall'
             if (-not $M365Login) { Add-Report 'NOTE' "Microsoft 365 braucht einmal Ihre Anmeldung: diesen Schritt mit -M365Login nochmals ausführen (Browser, Ihr Konto bei Microsoft 365)" }
         }
         else { Add-Report 'PLAN' "$m365Name in .mcp.json eintragen ($m365Desc)" }

@@ -117,6 +117,9 @@ if ($Channel) {
     if (-not $DownloadDir) { $DownloadDir = Join-Path $env:LOCALAPPDATA 'JulesSolutions\installer\download' }
     if ($WhatIfPreference) {
         Add-Report 'PLAN' "jules-local laden ($Channel, sha256 geprüft) und mit uv tool install pro Benutzer installieren: die Programme nach $($layout.BinDir) (nicht im PATH)" -Id 'jules-local' -TextKey 'engine.45.laden_und_installieren' -Values @{ channel = $Channel; bin = $layout.BinDir }
+        if (-not (Test-Path -LiteralPath $ConfigPath)) { Add-Report 'PLAN' "jules-local-Konfiguration schreiben: $ConfigPath ([local] vault_path = $($p.VaultPath))" -Id 'jules-local' }
+        $gpw = Get-ToolchainPackage 'glow'
+        if (-not (Test-ToolchainPackage $gpw)) { Add-Report 'PLAN' "glow installieren ($($gpw.Id), für jules view)" -Id 'glow' }
         Write-Summary 'jules-local: Zusammenfassung' $start; exit (Get-StepExitCode $start)
     }
     try {
@@ -168,6 +171,8 @@ else {
     }
 }
 
+# -WhatIf: the configuration file is planned where the real run would write it
+if ($WhatIfPreference -and (Get-StepExitCode $start) -eq 0 -and -not (Test-Path -LiteralPath $ConfigPath)) { Add-Report 'PLAN' "jules-local-Konfiguration schreiben: $ConfigPath ([local] vault_path = $($p.VaultPath))" -Id 'jules-local' }
 if (-not $WhatIfPreference -and (Get-StepExitCode $start) -eq 0) {
     Copy-Item -LiteralPath $layout.Manifest -Destination $layout.Build -Force
     $cfgRec = Get-StateValue $state 'julesLocalConfig'
@@ -180,7 +185,7 @@ if (-not $WhatIfPreference -and (Get-StepExitCode $start) -eq 0) {
         New-Item -ItemType Directory -Force -Path (Split-Path $ConfigPath -Parent) | Out-Null
         Write-TextFile $ConfigPath (Get-JulesLocalConfigText $p.VaultPath) (New-Object Text.UTF8Encoding($false))
         Set-StateValue $state 'julesLocalConfig' ([pscustomobject]@{ path = $ConfigPath; sha256 = (Get-FileSha $ConfigPath) }); Save-SetupState $state
-        Add-Report 'OK' "jules-local-Konfiguration geschrieben: $ConfigPath ([local] vault_path = $($p.VaultPath))"
+        Add-Report 'OK' "jules-local-Konfiguration geschrieben: $ConfigPath ([local] vault_path = $($p.VaultPath))" -Kind 'change' -Id 'jules-local' -Undo '45-Install-JulesLocal.ps1 -Uninstall'
     }
     if ($m.PSObject.Properties['branchBuild'] -and $m.branchBuild) {
         Add-Report 'NOTE' "Zweig-Build: jules-local $($m.version) aus $($m.ref) ($("$($m.commit)".Substring(0, 12))), noch nicht im Hauptzweig von jules-local; js status zeigt es an"
@@ -196,7 +201,7 @@ if (-not $WhatIfPreference -and (Get-StepExitCode $start) -eq 0) {
 Write-Step 'glow (für jules view)'
 $gp = Get-ToolchainPackage 'glow'
 if (Test-ToolchainPackage $gp) { Add-Report 'OK' 'glow vorhanden (jules view zeigt Notizen damit)' }
-elseif (-not $PSCmdlet.ShouldProcess($gp.Id, 'winget install')) { Add-Report 'PLAN' "glow installieren ($($gp.Id), für jules view)" }
+elseif (-not $PSCmdlet.ShouldProcess($gp.Id, 'winget install')) { Add-Report 'PLAN' "glow installieren ($($gp.Id), für jules view)" -Id 'glow' }
 else {
     $wg = Get-Command winget -ErrorAction SilentlyContinue
     if (-not $wg) { Add-Report 'MISS' 'winget fehlt, also kein glow: jules view zeigt Notizen erst danach (Schritt 10 nennt die Lösung für winget)' }
@@ -205,8 +210,8 @@ else {
         $g = Install-ToolchainPackage $gp $wg.Source
         if ($g.Status -in 'ok', 'nopath') {
             Set-StateValue $state 'julesLocalGlow' ([pscustomobject]@{ id = $gp.Id; installed = $script:Today }); Save-SetupState $state
-            if ($g.Status -eq 'ok') { Add-Report 'OK' "glow installiert ($($gp.Id), für jules view)" }
-            else { Add-Report 'NOTE' 'glow installiert; in dieser Sitzung noch nicht im PATH (zum Prüfen ein neues Terminal öffnen)' }
+            if ($g.Status -eq 'ok') { Add-Report 'OK' "glow installiert ($($gp.Id), für jules view)" -Kind 'change' -Id 'glow' -Undo '45-Install-JulesLocal.ps1 -Uninstall' }
+            else { Add-Report 'NOTE' 'glow installiert; in dieser Sitzung noch nicht im PATH (zum Prüfen ein neues Terminal öffnen)' -Kind 'change' -Id 'glow' -Undo '45-Install-JulesLocal.ps1 -Uninstall' }
         }
         elseif ($g.Status -eq 'already') { Add-Report 'NOTE' 'glow: winget meldet es als installiert, in dieser Sitzung ist es aber noch nicht zu finden (ein neues Terminal öffnen)' }
         else { Add-Report 'MISS' "glow ($($gp.Id)) nicht installiert, winget-Code $($g.Code): $($g.Tail)" }

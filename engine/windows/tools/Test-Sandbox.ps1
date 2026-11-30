@@ -680,6 +680,73 @@ $elOff = "$(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bRoot 's
 Assert ($elOn -eq "root=$bRoot|client=probe|palette=probe-palette") "permit: a profile step on the engine's library finds its own client and palette ($elOn)"
 Assert ($elOff -eq "root=$(Split-Path $repo -Parent)|client=NOTFOUND|palette=NOTFOUND") "deny: without its bundle root it finds neither ($elOff)"
 
+# ---------------------------------------------------------------- 1f. real runs: every write is a change line
+# Steps 45 and 50 run for real in the sandbox under -Report json (contracts.md section 1: a change line carries its
+# undo, or "bleibt" when the change stays). A stand-in jules-local that is already installed (a C# program answering
+# "jules-local 9.9.9", compiled by Windows PowerShell's Add-Type, with its record and package files) lets step 45 reach
+# its configuration file and glow without installing anything; a stand-in winget installs glow; step 50 writes .mcp.json,
+# JS-MCP and jules-local into a vault of its own. claude is kept off PATH so nothing reads or writes the real Claude
+# configuration. Machine scope refuses -RemoveSigning before it touches anything.
+$rr = Join-Path $sb 'real'
+$rrParent = Join-Path $rr 'home'; $rrVault = Join-Path $rrParent $testVault
+$rrBin = Join-Path $rr 'jl-bin'; $rrVendor = Join-Path $rr 'vendor'; $rrWg = Join-Path $rr 'fake-winget'
+New-Item -ItemType Directory -Force -Path (Join-Path $rrVault '.claude'), $rrBin, $rrVendor, $rrWg | Out-Null
+[IO.File]::WriteAllText((Join-Path $rrVault '.claude\settings.json'), '{"permissions":{"allow":["Read"],"ask":[],"deny":[]}}', (New-Object Text.UTF8Encoding($false)))
+$stubCs = 'public static class P { public static int Main(string[] a) { System.Console.WriteLine("jules-local 9.9.9"); return 0; } }'
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command { param($s, $o) Add-Type -TypeDefinition $s -OutputAssembly $o -OutputType ConsoleApplication } -args $stubCs, (Join-Path $rrBin 'jules.exe') | Out-Null
+Copy-Item -LiteralPath (Join-Path $rrBin 'jules.exe') -Destination (Join-Path $rrBin 'jules-local-mcp.exe')
+Assert ("$(& (Join-Path $rrBin 'jules.exe') --version)" -eq 'jules-local 9.9.9') 'control: the stand-in jules-local answers its version'
+$whl = Join-Path $rrVendor 'jules_local-9.9.9-py3-none-any.whl'; $con = Join-Path $rrVendor 'constraints.txt'
+[IO.File]::WriteAllText($whl, 'stand-in wheel'); [IO.File]::WriteAllText($con, 'x==1')
+$commit = 'a' * 40
+$man = [ordered]@{ package = 'jules-local'; version = '9.9.9'; commit = $commit; wheel = (Split-Path $whl -Leaf); wheelSha256 = (Get-Sha $whl); constraints = 'constraints.txt'; constraintsSha256 = (Get-Sha $con); python = '3.13' }
+[IO.File]::WriteAllText((Join-Path $rrVendor 'manifest.json'), ($man | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+$rrState = Join-Path $rr 'setup-state.json'
+$st = [ordered]@{ version = 1; created = '2026-11-30'; julesLocal = [ordered]@{ version = '9.9.9'; commit = $commit; binDir = $rrBin; toolDir = $null; installed = '2026-11-30' } }
+[IO.File]::WriteAllText($rrState, ($st | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
+$rrClient = Join-Path $rr 'test.psd1'
+[IO.File]::WriteAllText($rrClient, $clientText.Replace("VaultParent       = '$vaultParent'", "VaultParent       = '$rrParent'").Replace("JulesLocalBinDir  = '$jlBin'", "JulesLocalBinDir  = '$rrBin'").Replace("PlatformKeyEnv    = 'JULES_API_KEY'", "PlatformKeyEnv    = 'JULES_SANDBOX_NO_KEY'"), (New-Object Text.UTF8Encoding($true)))
+Assert ((Import-PowerShellDataFile $rrClient).JulesLocalBinDir -eq $rrBin -and (Import-PowerShellDataFile $rrClient).VaultParent -eq $rrParent) 'control: the real-run client points into the sandbox'
+[IO.File]::WriteAllText((Join-Path $rrWg 'winget.cmd'), "@echo %*>> `"$(Join-Path $rr 'winget-args.txt')`"`r`n@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+$rrCfg = Join-Path $rr 'jl-home\.config\jules\config.toml'
+$writeVerb = '(geschrieben|angelegt|eingetragen|installiert|aktualisiert|angenommen|fragt jetzt)'
+$keepWord = '(schon|nicht |bleibt|vorhanden|Pr.fung)'
+$stateSaved = $env:JULES_SETUP_STATE; $pathSaved = $env:Path
+$hideRR = @($pathAll | Where-Object { (Test-Path -LiteralPath (Join-Path $_ 'glow.exe')) -or (Test-Path -LiteralPath (Join-Path $_ 'claude.exe')) -or (Test-Path -LiteralPath (Join-Path $_ 'claude.cmd')) -or (Test-Path -LiteralPath (Join-Path $_ 'claude')) })   # the steps add the registry PATH back (Update-SessionPath), so the exclude list hides them
+try {
+    $env:JULES_SETUP_STATE = $rrState
+    $env:JULES_SETUP_PATH_EXCLUDE = $hideRR -join ';'
+    $env:Path = "$rrWg;$env:Path"
+    $r45 = Invoke-EngineStep '45-Install-JulesLocal.ps1' @('-Client', $rrClient, '-Report', 'json', '-VendorDir', $rrVendor, '-BinDir', $rrBin, '-ConfigPath', $rrCfg, '-VaultParent', $rrParent)
+    $r50 = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClient, '-Report', 'json', '-VaultParent', $rrParent)
+}
+finally { $env:JULES_SETUP_STATE = $stateSaved; $env:Path = $pathSaved; Remove-Item Env:JULES_SETUP_PATH_EXCLUDE -ErrorAction SilentlyContinue }
+foreach ($x in @(@('45', $r45), @('50', $r50))) {
+    $t = Test-ProtocolLines $x[1] $x[0]
+    $writes = @($x[1].Lines | Where-Object { "$($_.text)" -match $writeVerb -and "$($_.text)" -notmatch $keepWord })
+    $notChange = @($writes | Where-Object { $_.kind -ne 'change' -or -not $_.undo })
+    Assert ($t.Ok -and $writes.Count -ge 1 -and $notChange.Count -eq 0) "step $($x[0]) for real: every write is a change line with its undo ($($writes.Count) writes; $($t.Detail)$(if ($notChange.Count) { '; not a change: ' + (@($notChange | ForEach-Object { $_.text }) -join ' / ') }))"
+}
+$c45 = @($r45.Lines | Where-Object { $_.kind -eq 'change' })
+Assert ((Test-Path -LiteralPath $rrCfg) -and @($c45 | Where-Object { $_.id -eq 'jules-local' -and $_.undo -like '45-*-Uninstall' }).Count -eq 1 -and @($c45 | Where-Object { $_.id -eq 'glow' -and $_.undo }).Count -eq 1) "step 45 for real: its configuration file and glow are change lines ($(@($c45 | ForEach-Object { "$($_.id): $($_.text)" }) -join ' / '))"
+$c50 = @($r50.Lines | Where-Object { $_.kind -eq 'change' })
+Assert ((Test-Path -LiteralPath (Join-Path $rrVault '.mcp.json')) -and @($c50 | Where-Object { $_.id -eq 'js-mcp' }).Count -eq 1 -and @($c50 | Where-Object { $_.id -eq 'jules-local' }).Count -eq 2 -and -not @($c50 | Where-Object { $_.undo -ne '50-Set-McpConfig.ps1 -Uninstall' }).Count) "step 50 for real: .mcp.json, its jules-local entry and settings.json are change lines, each undone by -Uninstall ($(@($c50 | ForEach-Object { "$($_.id): $($_.text)" }) -join ' / '))"
+Assert ($r50.Out -notmatch 'claude mcp get') 'control: claude was kept out of the real run, so nothing read or wrote the real Claude configuration'
+# -WhatIf plans what the real run writes: the configuration file, and glow, with and without -Channel
+$w45 = Invoke-EngineStep '45-Install-JulesLocal.ps1' @('-Client', $rrClient, '-Report', 'json', '-WhatIf', '-VendorDir', $rrVendor, '-BinDir', $rrBin, '-ConfigPath', (Join-Path $rr 'none\config.toml'), '-VaultParent', $rrParent)
+$wc45 = Invoke-EngineStep '45-Install-JulesLocal.ps1' @('-Client', $rrClient, '-Report', 'json', '-WhatIf', '-Channel', 'https://api.jules.solutions/api/downloads/jules-local', '-BinDir', $rrBin, '-ConfigPath', (Join-Path $rr 'none\config.toml'), '-VaultParent', $rrParent)
+foreach ($x in @(@('-WhatIf', $w45), @('-Channel -WhatIf', $wc45))) {
+    $plans = @($x[1].Lines | Where-Object { $_.kind -eq 'plan' } | ForEach-Object { $_.id })
+    Assert ($plans -contains 'jules-local' -and @($x[1].Lines | Where-Object { $_.kind -eq 'plan' -and "$($_.text)" -like 'jules-local-Konfiguration schreiben*' }).Count -eq 1) "step 45 $($x[0]): its configuration file is planned ($($plans -join ', '))"
+}
+$glowHere = [bool](Get-Command glow -ErrorAction SilentlyContinue)
+Assert ($glowHere -or @($wc45.Lines | Where-Object { $_.kind -eq 'plan' -and $_.id -eq 'glow' }).Count -eq 1) "step 45 -Channel -WhatIf: glow is planned where it is missing (glow here: $glowHere)"
+# finding 1 of the #10 review: machine scope refuses -RemoveSigning and names no CurrentUser store; user scope does not refuse it
+$rs = Invoke-EngineStep '10-Prepare-Windows.ps1' @('-Report', 'json', '-Scope', 'Machine', '-TargetUserSid', $me, '-TargetProfile', $env:USERPROFILE, '-Uninstall', '-RemoveSigning', '-WhatIf')
+Assert ($rs.Code -eq 1 -and @($rs.Lines | Where-Object { $_.id -eq 'signatur' -and $_.kind -eq 'miss' }).Count -eq 1 -and $rs.Out -notmatch 'CurrentUser') "step 10 -Scope Machine -Uninstall -RemoveSigning: refused, no CurrentUser store named (exit $($rs.Code))"
+$rsU = Invoke-EngineStep '10-Prepare-Windows.ps1' @('-Client', $client, '-Report', 'json', '-Uninstall', '-RemoveSigning', '-WhatIf')
+Assert (-not @($rsU.Lines | Where-Object { $_.id -eq 'signatur' -and $_.kind -eq 'miss' }).Count) "permit: in user scope -RemoveSigning is not refused (exit $($rsU.Code))"
+
 # ---------------------------------------------------------------- 6. the real machine is untouched
 $after = Get-Snapshot
 foreach ($k in $before.Keys) { Assert ("$($before[$k])" -eq "$($after[$k])") "real machine unchanged: $k" }

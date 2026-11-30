@@ -249,7 +249,7 @@ function Add-JulesLocalSettings {
     }
     Write-TextFile $claudeSettings (($s | ConvertTo-Json -Depth 16) + "`n")
     Set-StateValue $state 'julesLocalSettings' ([pscustomobject]@{ file = $claudeSettings; backup = $bak; after = (Get-FileSha $claudeSettings); at = [DateTime]::UtcNow.Ticks; enabled = $add.enabled; allow = $add.allow; deny = $add.deny; created = $created }); Save-SetupState $state
-    Add-Report 'OK' "settings.json: jules-local eingetragen ($($all -join ', '); vorher: $bak)"
+    Add-Report 'OK' "settings.json: jules-local eingetragen ($($all -join ', '); vorher: $bak)" -Kind 'change' -Id 'jules-local' -Undo '50-Set-McpConfig.ps1 -Uninstall'
 }
 
 function Undo-JulesLocalSettings {
