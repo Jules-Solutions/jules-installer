@@ -99,7 +99,7 @@ Passing `--resume` preserves the v0.2.0 behavior of skipping through to the firs
 
 ## Building from Source
 
-Requires Go 1.24+:
+Requires Go 1.26+:
 
 ```sh
 git clone https://github.com/Jules-Solutions/jules-installer.git

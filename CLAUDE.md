@@ -1,7 +1,7 @@
 # jules-installer — Project Instructions
 
 > Cross-platform installer binary for Jules.Solutions
-> Stack: Go 1.24+, Bubbletea, Lipgloss, Bubbles
+> Stack: Go 1.26+, Bubbletea, Lipgloss, Bubbles
 > Output: ~10MB static binary per platform (Windows .exe, macOS universal, Linux)
 
 ## Build
