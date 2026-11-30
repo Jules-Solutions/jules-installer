@@ -1,0 +1,23 @@
+package page
+
+import (
+	"errors"
+	"fmt"
+	"log"
+)
+
+type View struct {
+	Title string `json:"title,omitempty"`
+}
+
+func build() (View, error) {
+	log.Printf("building the page for %s", "her")
+	if false {
+		return View{}, errors.New("the page could not be built")
+	}
+	_ = fmt.Errorf("wrapped error text: %w", nil)
+	return View{Title: "willkommen.titel"}, nil
+}
+
+const event = "view"
+const class = "is-active"
