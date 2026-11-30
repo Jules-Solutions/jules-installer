@@ -1247,6 +1247,16 @@ sie = "Der Schlüssel wurde abgelehnt. Rufen Sie Jules an."
 du = "nichts zu tun"
 sie = "nichts zu tun"
 
+# The vault alias of the elevated phase (contracts r4.2), from Go (internal/elevate, t25).
+
+[engine.vault_alias.eingerichtet]
+du = "Der Ordner {link} führt jetzt zu {target}."
+sie = "Der Ordner {link} führt jetzt zu {target}."
+
+[engine.vault_alias.vorhanden]
+du = "Der Ordner {link} führt schon zu {target}."
+sie = "Der Ordner {link} führt schon zu {target}."
+
 # ---------------------------------------------------------------------------
 # Picture captions. The file name of each picture is its key
 # (frontend/bilder/<key>.png); the pictures are taken on the fresh VM.
