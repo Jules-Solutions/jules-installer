@@ -53,12 +53,21 @@ const (
 	CallerOtherAdmin CallerClass = "other-admin"
 	// CallerSupport: the account jules-support, admin or not.
 	CallerSupport CallerClass = "support"
+	// CallerSystem: LocalSystem, which is the guard task asking whether the gate answers.
+	CallerSystem CallerClass = "system"
 	// CallerOther: anyone else ("Besucher").
 	CallerOther CallerClass = "other"
 )
 
 // AllCallerClasses is every class. Tests take their inputs from it.
-var AllCallerClasses = []CallerClass{CallerOwner, CallerOtherAdmin, CallerSupport, CallerOther}
+var AllCallerClasses = []CallerClass{CallerOwner, CallerOtherAdmin, CallerSupport, CallerSystem, CallerOther}
+
+// LocalSystemSID is the SID of LocalSystem.
+const LocalSystemSID = "S-1-5-18"
+
+// systemCommands: the guard task only asks for the status, every minute,
+// and is not logged as an administrator's action.
+var systemCommands = []Command{CmdStatus}
 
 // Identity names the two accounts the gate knows, written at setup.
 type Identity struct {
@@ -77,6 +86,8 @@ func Classify(id Identity, callerSID string, elevatedAdmin bool) CallerClass {
 		return CallerSupport
 	case callerSID == id.OwnerSID:
 		return CallerOwner
+	case callerSID == LocalSystemSID:
+		return CallerSystem
 	case elevatedAdmin:
 		return CallerOtherAdmin
 	default:
@@ -100,6 +111,8 @@ func Authorize(c CallerClass, cmd Command) Decision {
 		return Decision{Allowed: ok, Logged: ok}
 	case CallerSupport:
 		return Decision{Allowed: contains(supportCommands, cmd)}
+	case CallerSystem:
+		return Decision{Allowed: contains(systemCommands, cmd)}
 	default:
 		return Decision{}
 	}

@@ -192,11 +192,18 @@ func (e *Engine) Command(c Caller, req Request) (Response, func()) {
 		}
 		e.handle(Event{Kind: EvModeSet, At: now, Mode: m})
 	case CmdRepair:
-		if err := e.sys.Repair(e.cfg.Baseline); err != nil {
-			e.sys.Log("repair: " + err.Error())
+		// The record is written back from memory (mode and grant as the gate
+		// knows them), the machine restored to the setup fingerprint with the
+		// rule as the current state wants it, then checked again.
+		if err := e.store.Save(e.core.Rec); err != nil {
+			e.sys.Log("repair, record: " + err.Error())
+		}
+		rerr := e.sys.Repair(e.expected())
+		e.tamperCheck()
+		if rerr != nil {
+			e.sys.Log("repair: " + rerr.Error())
 			return e.response(ErrKeyInternal), nil
 		}
-		e.tamperCheck()
 	case CmdFertig:
 		follow = func() {
 			e.mu.Lock()
@@ -301,6 +308,16 @@ func (e *Engine) apply(acts []Action, mayFault bool) []error {
 	return errs
 }
 
+// expected is the fingerprint the machine should show now: the setup's,
+// with the rule enabled exactly while the gate is not zu, and mode and
+// grant as the gate holds them.
+func (e *Engine) expected() Fingerprint {
+	want := e.cfg.Baseline
+	want.RuleEnabled = e.core.State() != Zu
+	want.ModeAndGrant = ModeAndGrant(e.core.Rec)
+	return want
+}
+
 // tamperCheck compares the machine with the setup fingerprint. The rule is
 // expected enabled exactly while the gate is not zu; mode and grant are
 // expected as the gate last wrote them, read back from the record on disk.
@@ -309,9 +326,7 @@ func (e *Engine) tamperCheck() {
 	if err != nil {
 		e.core.Rec.Drift = []Drift{{Field: "observe", Want: "lesbar", Got: err.Error()}}
 	} else {
-		want := e.cfg.Baseline
-		want.RuleEnabled = e.core.State() != Zu
-		want.ModeAndGrant = ModeAndGrant(e.core.Rec)
+		want := e.expected()
 		if disk, lerr := e.store.Load(); lerr == nil {
 			got.ModeAndGrant = ModeAndGrant(disk)
 		} else {

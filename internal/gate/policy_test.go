@@ -30,6 +30,12 @@ func TestAuthorizeDeny(t *testing.T) {
 	if d := Authorize(CallerOwner, CmdFertig); d.Allowed {
 		t.Error("her account allowed fertig")
 	}
+	// The guard asks for the status only.
+	for _, cmd := range AllCommands {
+		if d := Authorize(CallerSystem, cmd); d.Allowed != (cmd == CmdStatus) || d.Logged {
+			t.Errorf("LocalSystem %s: %+v, want status only and never logged", cmd, d)
+		}
+	}
 }
 
 // The permit side, with inputs from the code's own lists: what each class
@@ -39,6 +45,7 @@ func TestAuthorizePermit(t *testing.T) {
 		CallerOwner:      append(append([]Command{}, windowCommands...), helperCommands...),
 		CallerOtherAdmin: windowCommands,
 		CallerSupport:    supportCommands,
+		CallerSystem:     systemCommands,
 		CallerOther:      nil,
 	}
 	for _, class := range AllCallerClasses {
@@ -78,6 +85,8 @@ func TestClassify(t *testing.T) {
 		{"S-1-5-21-1000-2000-3000-1010", true, CallerOtherAdmin},
 		{"S-1-5-21-1000-2000-3000-1010", false, CallerOther},
 		{"", true, CallerOther},
+		// LocalSystem holds Administrators too; it is the guard, not her IT.
+		{LocalSystemSID, true, CallerSystem},
 	}
 	for _, tc := range cases {
 		if got := Classify(testID, tc.sid, tc.elevated); got != tc.want {

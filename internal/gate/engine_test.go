@@ -21,6 +21,7 @@ type fakeSystem struct {
 	banner      *Banner
 	helperStart []uint32
 	logs        []string
+	repaired    *Fingerprint
 }
 
 func (f *fakeSystem) effect(name string) error {
@@ -63,8 +64,11 @@ func (f *fakeSystem) Observe() (Fingerprint, error) {
 	f.calls = append(f.calls, "observe")
 	return f.observed, nil
 }
-func (f *fakeSystem) Repair(Fingerprint) error { return f.effect("repair") }
-func (f *fakeSystem) Log(msg string)           { f.logs = append(f.logs, msg) }
+func (f *fakeSystem) Repair(want Fingerprint) error {
+	f.repaired = &want
+	return f.effect("repair")
+}
+func (f *fakeSystem) Log(msg string) { f.logs = append(f.logs, msg) }
 
 func (f *fakeSystem) take() []string {
 	c := f.calls
@@ -466,6 +470,26 @@ func TestEngineTamperFindingShown(t *testing.T) {
 	resp, _ = e.Command(owner, Request{Cmd: CmdRepair})
 	if !resp.OK || len(resp.Drift) != 0 {
 		t.Fatalf("after repair: %+v", resp)
+	}
+	// Repair restores the rule as the current state wants it: the gate is
+	// open (a grant), so the rule stays enabled; the setup's own value
+	// (disabled) would have closed her open access behind her back.
+	if sys.repaired == nil || !sys.repaired.RuleEnabled || sys.repaired.SshdConfigSHA256 != setupFingerprint().SshdConfigSHA256 {
+		t.Fatalf("repair asked for %+v", sys.repaired)
+	}
+}
+
+// A repair that fails is answered as an error, and the finding stays.
+func TestEngineRepairFailureKeepsFinding(t *testing.T) {
+	e, sys, _, _ := newTestEngine(t, ModeAufAnfrage, false)
+	sys.observed.DefaultShell = `C:\Users\anna\AppData\Local\pwsh.exe`
+	e.mu.Lock()
+	e.tamperCheck()
+	e.mu.Unlock()
+	sys.fail = map[string]error{"repair": errors.New("access denied")}
+	resp, _ := e.Command(owner, Request{Cmd: CmdRepair})
+	if resp.OK || resp.ErrKey != ErrKeyInternal || len(resp.Drift) != 1 || resp.Drift[0].Field != "default_shell" {
+		t.Fatalf("failed repair: %+v", resp)
 	}
 }
 
