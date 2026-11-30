@@ -1,0 +1,202 @@
+package gui
+
+import (
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/profile"
+)
+
+// PageID names a page of flow.md (design revision 4.1).
+type PageID string
+
+// The pages, in order.
+const (
+	PageWillkommen    PageID = "willkommen"    // 1
+	PageAnmelden      PageID = "anmelden"      // 2: the platform sign-in, key in memory only
+	PagePruefen       PageID = "pruefen"       // 3: read-only check
+	PageEinverstanden PageID = "einverstanden" // 4: the consent
+	PageProgramme     PageID = "programme"     // 5: 1Password, her tools, the one admin prompt
+	PageJulesLocal    PageID = "jules_local"   // 6
+	PageProfil        PageID = "profil"        // 7
+	PageClaude        PageID = "claude"        // 8
+	PageFernwartung   PageID = "fernwartung"   // 9: only if she chose support
+	PageFertig        PageID = "fertig"        // 10
+)
+
+// Pages lists every page in order.
+var Pages = []PageID{
+	PageWillkommen, PageAnmelden, PagePruefen, PageEinverstanden, PageProgramme,
+	PageJulesLocal, PageProfil, PageClaude, PageFernwartung, PageFertig,
+}
+
+// consentIndex is the position of the consent page: no page after it can be
+// reached before her consent is recorded.
+var consentIndex = indexOf(PageEinverstanden)
+
+func indexOf(p PageID) int {
+	for i, q := range Pages {
+		if q == p {
+			return i
+		}
+	}
+	return -1
+}
+
+// Phase is where a page's stage stands.
+type Phase string
+
+// The phases of a page's stage.
+const (
+	PhaseIdle    Phase = ""        // not started
+	PhaseRunning Phase = "running" // the stage runs
+	PhaseWaiting Phase = "waiting" // the stage waits for her (a sign-in, a click)
+	PhaseDone    Phase = "done"    // finished; "Weiter" is open
+	PhaseFailed  Phase = "failed"  // failed; she can try again
+	PhaseStopped Phase = "stopped" // it cannot go on (a blocking policy)
+)
+
+// Support choices on the consent page.
+const (
+	SupportOnRequest = profile.ModeOnRequest // "auf-anfrage", recommended
+	SupportStanding  = profile.ModeStanding  // "staendig", only if her profile offers it
+	SupportNone      = "nicht"               // "nicht einrichten"
+)
+
+// Text is a catalog key with its placeholder values, resolved when the page is drawn.
+type Text struct {
+	Key  i18n.Key
+	Vars map[string]string
+}
+
+// T is shorthand for a Text without placeholders.
+func T(k i18n.Key) Text { return Text{Key: k} }
+
+// CheckRow is one line of the read-only check (page 3).
+type CheckRow struct {
+	Label Text
+	Value Text
+	Tone  Tone
+}
+
+// State is what the window shows. Stage drivers change it through the
+// controller's Update; the pages read it.
+type State struct {
+	Address i18n.Address
+	Name    string // her first name; empty when unknown
+	Profile *profile.Profile
+
+	Phases  map[PageID]Phase
+	Notes   map[PageID]Text // one status sentence per page, set by its stage
+	Consent Consent
+
+	SignIn    SignIn
+	Check     []CheckRow
+	PlanIDs   []string // program ids from the PLAN lines, for the consent page
+	Remote    []string // other remote access found by the check (names)
+	NeedAdmin bool     // the plan holds machine steps (one admin prompt)
+	// VaultAlias is the old path her files name, when the plan makes it a
+	// junction to her clone (contracts r4.2, the vault alias); empty otherwise.
+	VaultAlias string
+
+	Progress map[PageID]*Progress
+
+	Programmes Programmes
+	Profil     ProfilStage
+	Servers    []Server
+	Support    SupportStage
+	Fertig     FertigInfo
+}
+
+// Consent is her answer on page 4.
+type Consent struct {
+	Given    bool
+	Support  string          // SupportOnRequest, SupportStanding or SupportNone
+	Optional map[string]bool // "obsidian", "index"
+}
+
+// SignIn is page 2's sub-state.
+type SignIn struct {
+	Step       string // "browser", "code", "paste", "profile", "done"
+	URL        string // device-code fallback: where to type the code
+	Code       string
+	Error      i18n.Key // one of anmelden.nicht_freigegeben, abgelaufen, gesperrt, zu_viele, schluessel_fehler
+	RetryAfter string   // seconds, for anmelden.zu_viele
+}
+
+// Programmes is page 5's sub-state: 5a 1Password, 5b her tools, 5c the admin prompt.
+type Programmes struct {
+	Part           string // "1p", "user", "admin", "done"
+	OnePassword    string // "installieren", "anleitung", "hello", "fertig"
+	AdminCancelled bool
+	Missing        []string // program ids that wait for an admin
+}
+
+// ProfilStage is page 7's sub-state.
+type ProfilStage struct {
+	Step       string // "zwei_geraete", "github", "klon", "umgebung", "einrichtung", "fertig"
+	OriginDate string // for a two-machine client: the date of origin's last commit
+}
+
+// Server is one MCP server in `claude mcp list` (page 8).
+type Server struct {
+	Name      string
+	Connected bool
+	Checked   bool
+}
+
+// SupportStage is page 9's sub-state.
+type SupportStage struct {
+	Step    string // "tailscale", "falsches_netz", "teilen", "test", "ok"
+	Tailnet string
+	Since   string // the time of the test connection
+}
+
+// FertigInfo is what page 10 names.
+type FertigInfo struct {
+	Folder   string
+	Shortcut string
+	LogPath  string
+}
+
+// NewState is the state at launch: her name and form of address from the
+// Mark of the Web hint, or "Sie" and no name.
+func NewState(addr i18n.Address, name string) *State {
+	if addr != i18n.Du {
+		addr = i18n.Sie
+	}
+	return &State{
+		Address:  addr,
+		Name:     name,
+		Phases:   map[PageID]Phase{},
+		Notes:    map[PageID]Text{},
+		Progress: map[PageID]*Progress{},
+		Consent:  Consent{Support: SupportOnRequest, Optional: map[string]bool{}},
+	}
+}
+
+// ApplyProfile takes her name, form of address and workspace from her profile
+// (page 2 on, design revision 4.1).
+func (s *State) ApplyProfile(p *profile.Profile) {
+	s.Profile = p
+	s.Address = p.Address
+	if p.Name != "" {
+		s.Name = p.Name
+	}
+	if !p.Support.Offer {
+		s.Consent.Support = SupportNone
+	}
+}
+
+// SupportChosen reports whether page 9 is part of her run.
+func (s *State) SupportChosen() bool {
+	return s.Consent.Support == SupportOnRequest || s.Consent.Support == SupportStanding
+}
+
+// progress returns the page's progress list, creating it.
+func (s *State) progress(p PageID) *Progress {
+	pr, ok := s.Progress[p]
+	if !ok {
+		pr = &Progress{}
+		s.Progress[p] = pr
+	}
+	return pr
+}
