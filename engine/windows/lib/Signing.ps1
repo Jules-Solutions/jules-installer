@@ -18,9 +18,10 @@
 $script:JulesSigningName = 'Jules Solutions Setup'
 if ($env:JULES_SIGNING_NAME) { $script:JulesSigningName = $env:JULES_SIGNING_NAME }
 
-function Write-SigningReport([string]$Status, [string]$Text) {
-    # In a setup step: Add-Report (OK, NOTE, MISS, PLAN). In the launcher: Say (OK, HINWEIS, FEHLT, INFO).
-    if (Get-Command Add-Report -ErrorAction SilentlyContinue) { Add-Report $Status $Text; return }
+function Write-SigningReport([string]$Status, [string]$Text, [string]$Id, [string]$TextKey, [hashtable]$Values) {
+    # In a setup step: Add-Report (OK, NOTE, MISS, PLAN), with the protocol line's row, key and fill-ins when given.
+    # In the launcher: Say (OK, HINWEIS, FEHLT, INFO).
+    if (Get-Command Add-Report -ErrorAction SilentlyContinue) { Add-Report $Status $Text -Id $Id -TextKey $TextKey -Values $Values; return }
     $word = @{ OK = 'OK'; NOTE = 'HINWEIS'; MISS = 'FEHLT'; PLAN = 'INFO'; SKIP = 'INFO' }[$Status]
     if (Get-Command Say -ErrorAction SilentlyContinue) { Say $word $Text; return }
     Write-Host ('  {0,-8} {1}' -f $word, $Text)
@@ -488,6 +489,18 @@ function Write-ScriptPolicyReport($Facts) {
         'needs-admin'  = 'Skripte: nur signiert, und eigene Zertifikate gelten nicht. Ein Administrator muss das Zertifikat für den PC eintragen: Fall B.'
         blocked        = 'Skripte: gesperrt. Von uns läuft nichts, bis die IT es freigibt: Runbook, «Wenn nichts läuft».'
     }[$case]
-    Write-SigningReport $(if ($case -in 'open', 'signed') { 'OK' } elseif ($case -eq 'blocked') { 'MISS' } else { 'NOTE' }) $say
+    # The one line page 3 shows (row skripte). The installer runs unsigned scripts (signing is phase p8, design 4.5),
+    # so a policy that wants signed scripts stops it as surely as one that forbids them: both are a MISS here.
+    if ($case -in 'open', 'signed') {
+        $later = @($Facts.Editions | Where-Object { -not $_.Gpo -and "$($_.ProfilePolicy)" -notin 'RemoteSigned', 'Unrestricted', 'Bypass' }).Count
+        if ($case -eq 'open' -and $later) { Write-SigningReport 'OK' $say -Id 'skripte' -TextKey 'engine.00.skripte_wird_erlaubt' }
+        else { Write-SigningReport 'OK' $say -Id 'skripte' -TextKey 'engine.00.skripte_erlaubt' }
+    }
+    else {
+        $grund = @(@($Facts.Editions | Where-Object { $_.Gpo } | ForEach-Object { "$($_.Gpo)" }) +
+            @($Facts.Editions | Where-Object { "$($_.SessionLanguage)" -match 'Constrained' -or $_.Probe -eq 'ConstrainedLanguage' } | ForEach-Object { 'ConstrainedLanguage' }) +
+            @(if ($Facts.ThisLanguage -ne 'FullLanguage') { "$($Facts.ThisLanguage)" })) | Select-Object -First 1
+        Write-SigningReport 'MISS' $say -Id 'skripte' -TextKey 'engine.00.skripte_gesperrt' -Values @{ grund = "$grund" }
+    }
     return $case
 }

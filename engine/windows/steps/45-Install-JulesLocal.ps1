@@ -25,7 +25,11 @@
 # glow only when this step installed it.
 # -VendorDir, -BinDir, -ToolDir, -VaultParent and -ConfigPath point the step at test folders (UV_TOOL_DIR for -ToolDir).
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File setup\steps\45-Install-JulesLocal.ps1 -Client <client> [-WhatIf] [-Uninstall]
+# -Channel <url> fetches the wheel set from the logged-in download instead (lib\JulesLocal.ps1, Save-JulesLocalFromChannel:
+# her key from the environment variable -KeyEnv, default the profile's PlatformKeyEnv; the zip's sha256 against the
+# X-Sha256 header, then each file against manifest.json as before). A per-user step: -Scope Machine changes nothing.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File steps\45-Install-JulesLocal.ps1 -Client <id or .psd1 path> [-Channel <url> [-KeyEnv <name>]] [-Report json] [-WhatIf] [-Uninstall]
 
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -35,11 +39,20 @@ param(
     [string]$ToolDir,
     [string]$VaultParent,
     [string]$ConfigPath,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$Channel,
+    [string]$KeyEnv,
+    [string]$DownloadDir,
+    [string]$Report,
+    [string]$Scope = 'User',
+    [string]$TargetUserSid,
+    [string]$TargetProfile
 )
 . (Join-Path $PSScriptRoot '..\lib\Common.ps1')
 . (Join-Path $PSScriptRoot '..\lib\JulesLocal.ps1')
+Set-StepContext -Step '45' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
 $start = $global:JulesSetupReport.Count
+if (Test-MachineScope) { Add-Report 'SKIP' 'jules-local wird pro Benutzer installiert: im Bereich Machine nichts zu tun' -TextKey 'engine.45.nur_benutzer'; exit 0 }
 $p = Import-ClientProfile $Client
 if ($VaultParent) { $p.VaultParent = $VaultParent; $p.VaultPath = Join-Path $VaultParent $p.VaultName }
 if (-not $ConfigPath) { $ConfigPath = Get-JulesLocalConfigPath }
@@ -98,6 +111,20 @@ if ($Uninstall) {
 }
 
 Write-Step 'jules-local (lokale Laufzeit, MCP-Server)'
+if ($Channel) {
+    # the logged-in download: fetched, its sha256 checked, unpacked; the files are then checked as a bundle's are
+    if (-not $KeyEnv) { $KeyEnv = "$($p.PlatformKeyEnv)"; if (-not $KeyEnv) { $KeyEnv = 'JULES_API_KEY' } }
+    if (-not $DownloadDir) { $DownloadDir = Join-Path $env:LOCALAPPDATA 'JulesSolutions\installer\download' }
+    if ($WhatIfPreference) {
+        Add-Report 'PLAN' "jules-local laden ($Channel, sha256 geprüft) und mit uv tool install pro Benutzer installieren: die Programme nach $($layout.BinDir) (nicht im PATH)" -Id 'jules-local' -TextKey 'engine.45.laden_und_installieren' -Values @{ channel = $Channel; bin = $layout.BinDir }
+        Write-Summary 'jules-local: Zusammenfassung' $start; exit (Get-StepExitCode $start)
+    }
+    try {
+        $fetched = Save-JulesLocalFromChannel -Url $Channel -KeyEnv $KeyEnv -Dest $DownloadDir
+        Add-Report 'OK' "jules-local geladen, sha256 stimmt: $fetched" -Id 'jules-local' -TextKey 'engine.45.geladen' -Values @{ dir = $fetched }
+        $layout = Get-JulesLocalLayout $p $fetched $BinDir $ToolDir
+    } catch { Add-Report 'MISS' "$($_.Exception.Message)" -Id 'jules-local' -TextKey 'engine.45.laden_fehlgeschlagen' -Values @{ channel = $Channel }; Write-Summary 'jules-local: Zusammenfassung' $start; exit 1 }
+}
 $m = $null
 try { $m = Read-JulesLocalManifest $layout.Manifest } catch { Add-Report 'MISS' "$($_.Exception.Message)" }
 if (-not $m -and (Get-StepExitCode $start) -eq 0) { Add-Report 'SKIP' "dieses Paket enthält kein jules-local ($($layout.VendorDir) fehlt); nichts installiert" }
@@ -112,16 +139,16 @@ foreach ($f in @(@($wheel, $m.wheelSha256), @($constraints, $m.constraintsSha256
     elseif ($have -ne "$($f[1])".ToLowerInvariant()) { Add-Report 'MISS' "sha256 weicht vom Manifest ab, nichts installiert: $($f[0]) ($have, Manifest $($f[1]))"; $okFiles = $false }
 }
 if (-not $okFiles) { Write-Summary 'jules-local: Zusammenfassung' $start; exit 1 }
-Add-Report 'OK' "Paket: jules-local $($m.version) aus Commit $("$($m.commit)".Substring(0, [Math]::Min(12, "$($m.commit)".Length))), Paketdatei und Versionsliste stimmen mit dem Manifest überein"
+Add-Report 'OK' "Paket: jules-local $($m.version) aus Commit $("$($m.commit)".Substring(0, [Math]::Min(12, "$($m.commit)".Length))), Paketdatei und Versionsliste stimmen mit dem Manifest überein" -Id 'jules-local' -TextKey 'engine.45.paket_ok' -Values @{ version = "$($m.version)"; commit = "$($m.commit)" }
 
 $rec = Get-StateValue $state 'julesLocal'
 $have = Get-JulesLocalVersion $layout.Jules
 $same = $have -and $have -eq $m.version -and $rec -and $rec.commit -eq $m.commit -and $rec.binDir -eq $layout.BinDir
 $uv = Get-Command uv -ErrorAction SilentlyContinue
-if ($same) { Add-Report 'OK' "jules-local $have schon aus diesem Commit installiert ($($layout.BinDir))" }
+if ($same) { Add-Report 'OK' "jules-local $have schon aus diesem Commit installiert ($($layout.BinDir))" -Id 'jules-local' -TextKey 'engine.45.schon_installiert' -Values @{ version = "$have"; bin = $layout.BinDir } }
 elseif (-not $uv) { Add-MissingToolReport 'uv' 'jules-local installieren (uv tool install)' }
 elseif (-not $PSCmdlet.ShouldProcess($layout.BinDir, "uv tool install jules-local $($m.version) (Python $($m.python), pinned dependencies)")) {
-    Add-Report 'PLAN' "uv tool install $($m.wheel) --constraints $($m.constraints) --python $($m.python): die Programme nach $($layout.BinDir) (nicht im PATH)"
+    Add-Report 'PLAN' "uv tool install $($m.wheel) --constraints $($m.constraints) --python $($m.python): die Programme nach $($layout.BinDir) (nicht im PATH)" -Id 'jules-local' -TextKey 'engine.45.installieren' -Values @{ version = "$($m.version)"; bin = $layout.BinDir }
 }
 else {
     New-Item -ItemType Directory -Force -Path $layout.BinDir | Out-Null
@@ -137,7 +164,7 @@ else {
     }
     else {
         $rec = Get-StateValue $state 'julesLocal'; $rec.installed = $script:Today; Save-SetupState $state
-        Add-Report 'OK' "jules-local $got installiert ($($layout.BinDir), nicht im PATH: sein Programm 'js' würde den Launcher verdecken)"
+        Add-Report 'OK' "jules-local $got installiert ($($layout.BinDir), nicht im PATH: sein Programm 'js' würde den Launcher verdecken)" -Kind 'change' -Id 'jules-local' -TextKey 'engine.45.installiert' -Values @{ version = "$got"; bin = $layout.BinDir } -Undo 'uv tool uninstall jules-local'
     }
 }
 
@@ -160,8 +187,8 @@ if (-not $WhatIfPreference -and (Get-StepExitCode $start) -eq 0) {
     }
     Write-Step 'jules-local: MCP-Server prüfen'
     $t = Test-JulesLocalMcp $layout.McpExe
-    if ($t.Ok) { Add-Report 'OK' "MCP-Server antwortet: $($t.Server) $($t.Version), $($t.Tools.Count) Werkzeuge ($($t.Tools -join ', '))" }
-    else { Add-Report 'MISS' "MCP-Server-Prüfung fehlgeschlagen: $($t.Error)" }
+    if ($t.Ok) { Add-Report 'OK' "MCP-Server antwortet: $($t.Server) $($t.Version), $($t.Tools.Count) Werkzeuge ($($t.Tools -join ', '))" -Id 'jules-local-mcp' -TextKey 'engine.45.mcp_antwortet' -Values @{ server = "$($t.Server)"; version = "$($t.Version)"; tools = "$($t.Tools.Count)" } }
+    else { Add-Report 'MISS' "MCP-Server-Prüfung fehlgeschlagen: $($t.Error)" -Id 'jules-local-mcp' -TextKey 'engine.45.mcp_fehlgeschlagen' -Values @{ error = "$($t.Error)" } }
 }
 
 # glow: `jules view` renders notes with it. Step 20 installs it; a PC set up from a bundle before jules-local has

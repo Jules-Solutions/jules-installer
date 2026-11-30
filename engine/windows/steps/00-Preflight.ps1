@@ -5,7 +5,11 @@
 # download mark, language mode, AppLocker, App Control, signing: in German, from lib\Signing.ps1). Saves the result
 # as JSON for the record (skipped by -WhatIf).
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File setup\steps\00-Preflight.ps1 -Client <client> [-OutFile <path>]
+# Smart App Control and the remote access already on this PC (lib\Preflight.ps1) are read too: the guided installer
+# shows them before the consent. -Scope Machine (the elevated phase only) reads what needs an administrator, CiTool's
+# list of loaded policies, and records it under %ProgramData%; it never writes her profile.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File steps\00-Preflight.ps1 -Client <id or .psd1 path> [-Report json] [-Scope User|Machine -TargetUserSid <sid> -TargetProfile <dir>] [-OutFile <path>]
 #
 # Exit 0: no blocker. Exit 1: a MISS line names a blocker (a later step would fail). NOTE lines decide the call's plan.
 
@@ -13,11 +17,46 @@
 param(
     [string]$Client = '',
     [string]$OutFile,
-    [switch]$SkipNetwork
+    [switch]$SkipNetwork,
+    [string]$Report,
+    [string]$Scope = 'User',
+    [string]$TargetUserSid,
+    [string]$TargetProfile
 )
 . (Join-Path $PSScriptRoot '..\lib\Common.ps1')
 . (Join-Path $PSScriptRoot '..\lib\Signing.ps1')
+. (Join-Path $PSScriptRoot '..\lib\Preflight.ps1')
+Set-StepContext -Step '00' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
 $start = $global:JulesSetupReport.Count
+
+function Write-SmartAppControlReport($Sac) {
+    # One line for page 3; the reading behind it goes into the record.
+    $v = @{ state = $Sac.State; source = $Sac.Source }
+    switch ($Sac.State) {
+        'Off'        { Add-Report 'OK' "Intelligente App-Steuerung (Smart App Control): aus ($($Sac.Source))" -Id 'sac' -TextKey 'engine.00.sac_aus' -Values $v }
+        'Evaluation' { Add-Report 'NOTE' "Intelligente App-Steuerung im Auswertungsmodus: Windows kann sie später selbst einschalten; dann blockiert sie unsere noch nicht signierten Programme. Die Einrichtung geht weiter ($($Sac.Source))" -Id 'sac' -TextKey 'engine.00.sac_auswertung' -Values $v }
+        'On'         { Add-Report 'MISS' "Intelligente App-Steuerung ist eingeschaltet: sie blockiert unsere noch nicht signierten Programme. Diese Version richtet nur Computer ein, auf denen sie aus ist ($($Sac.Source))" -Id 'sac' -TextKey 'engine.00.sac_ein' -Values $v }
+        default      { Add-Report 'NOTE' "Intelligente App-Steuerung: Zustand nicht lesbar ($($Sac.Source)); in Windows-Sicherheit unter App- und Browsersteuerung nachsehen" -Id 'sac' -TextKey 'engine.00.sac_unbekannt' -Values $v }
+    }
+}
+
+function Get-SacRecord($Sac) {
+    return [ordered]@{ state = $Sac.State; source = $Sac.Source; registry = $Sac.Registry; defender = $Sac.Defender; umci = $Sac.Umci; citoolAnswered = $Sac.CiToolAnswered; citoolResult = $Sac.CiToolResult; citoolPolicies = $Sac.CiToolPolicies }
+}
+
+if (Test-MachineScope) {
+    # The elevated phase: only the reading that needs an administrator. Her profile is not touched.
+    Write-Step 'Intelligente App-Steuerung (mit Administratorrechten)'
+    $sac = Get-SmartAppControlFacts
+    if (-not $sac.CiToolAnswered) { Add-Report 'NOTE' "CiTool hat die geladenen Richtlinien nicht gemeldet (Ergebnis $($sac.CiToolResult)); der Zustand stammt aus der Registry" -Id 'sac-citool' -TextKey 'engine.00.citool_keine_antwort' -Values @{ result = "$($sac.CiToolResult)" } }
+    Write-SmartAppControlReport $sac
+    $mfacts = [ordered]@{ when = (Get-Date).ToString('s'); computer = $env:COMPUTERNAME; targetUserSid = $TargetUserSid; smartAppControl = (Get-SacRecord $sac) }
+    if (-not $OutFile) { $OutFile = Join-Path $env:ProgramData ("JulesSolutions\preflight-machine-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+    if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
+    else { Write-TextFile $OutFile ($mfacts | ConvertTo-Json -Depth 6) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
+    exit (Get-StepExitCode $start)
+}
+
 $p = Import-ClientProfile $Client
 $facts = [ordered]@{ client = $p.ClientId; when = (Get-Date).ToString('s'); computer = $env:COMPUTERNAME; user = $env:USERNAME }
 
@@ -27,15 +66,18 @@ $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $build = [int]$os.BuildNumber
 $facts.os = "$($os.Caption) $($os.Version) build $build ($env:PROCESSOR_ARCHITECTURE)"
-if ($build -ge 22000) { Add-Report 'OK' "Windows: $($facts.os)" }
-elseif ($build -ge 17763) { Add-Report 'NOTE' "Windows 10: $($facts.os); unterstützt, die Anleitung geht aber von Windows 11 aus" }
-else { Add-Report 'MISS' "Windows ist zu alt für Claude Code (nötig ist 10 1809 oder neuer): $($facts.os)" }
+if ($build -ge 22000) { Add-Report 'OK' "Windows: $($facts.os)" -Id 'windows' -TextKey 'engine.00.windows' -Values @{ os = $facts.os } }
+elseif ($build -ge 17763) { Add-Report 'NOTE' -Id 'windows' -TextKey 'engine.00.windows10' -Values @{ os = $facts.os } -Text "Windows 10: $($facts.os); unterstützt, die Anleitung geht aber von Windows 11 aus" }
+else { Add-Report 'MISS' -Id 'windows' -TextKey 'engine.00.windows_alt' -Values @{ os = $facts.os } -Text "Windows ist zu alt für Claude Code (nötig ist 10 1809 oder neuer): $($facts.os)" }
 $ramGb = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1); $facts.ramGb = $ramGb
-if ($ramGb -ge 8) { Add-Report 'OK' "RAM $ramGb GB" } elseif ($ramGb -ge 4) { Add-Report 'NOTE' "RAM $ramGb GB (reicht; ab 8 GB ist es angenehm)" } else { Add-Report 'MISS' "RAM $ramGb GB (Claude Code braucht 4 GB)" }
+if ($ramGb -ge 8) { Add-Report 'OK' "RAM $ramGb GB" -Id 'ram' -TextKey 'engine.00.ram' -Values @{ gb = "$ramGb" } } elseif ($ramGb -ge 4) { Add-Report 'NOTE' "RAM $ramGb GB (reicht; ab 8 GB ist es angenehm)" } else { Add-Report 'MISS' "RAM $ramGb GB (Claude Code braucht 4 GB)" }
 $sys = Get-PSDrive -Name ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
 if ($sys) {
     $freeGb = [math]::Round($sys.Free / 1GB, 1); $facts.freeGb = $freeGb
-    if ($freeGb -ge 20) { Add-Report 'OK' "frei auf ${env:SystemDrive}: $freeGb GB" } elseif ($freeGb -ge 8) { Add-Report 'NOTE' "frei auf ${env:SystemDrive}: $freeGb GB (genug für die Installation; knapp für einen wachsenden Arbeitsraum)" } else { Add-Report 'MISS' "frei auf ${env:SystemDrive}: $freeGb GB (die Programme brauchen etwa 3 GB, dazu Reserve)" }
+    $frei = "$freeGb"
+    if ($freeGb -ge 20) { Add-Report 'OK' "frei auf ${env:SystemDrive}: $freeGb GB" -Id 'speicher' -TextKey 'engine.00.speicher_genug' -Values @{ frei = $frei } }
+    elseif ($freeGb -ge 8) { Add-Report 'NOTE' "frei auf ${env:SystemDrive}: $freeGb GB (genug für die Installation; knapp für einen wachsenden Arbeitsraum)" -Id 'speicher' -TextKey 'engine.00.speicher_knapp' -Values @{ frei = $frei } }
+    else { Add-Report 'MISS' "frei auf ${env:SystemDrive}: $freeGb GB (die Programme brauchen etwa 3 GB, dazu Reserve)" -Id 'speicher' -TextKey 'engine.00.speicher_zu_wenig' -Values @{ frei = $frei; noetig = '8' } }
 }
 $facts.culture = (Get-Culture).Name; $facts.uiCulture = (Get-UICulture).Name
 Add-Report 'OK' "Region $($facts.culture), Anzeigesprache $($facts.uiCulture)"
@@ -43,11 +85,11 @@ Add-Report 'OK' "Region $($facts.culture), Anzeigesprache $($facts.uiCulture)"
 # ---------------------------------------------------------------- rights and management
 Write-Step 'Rechte und Geräteverwaltung'
 $facts.elevated = Test-IsElevated; $facts.adminMember = Test-IsAdminMember
-if ($facts.adminMember) { Add-Report 'OK' "Benutzer $env:USERNAME ist lokaler Administrator (jetzt mit Administratorrechten: $(if ($facts.elevated) { 'ja' } else { 'nein' }))" }
-else { Add-Report 'NOTE' "Benutzer $env:USERNAME ist KEIN lokaler Administrator: Tailscale, der OpenSSH-Server, lange Pfade und Installationen für den ganzen Computer brauchen einen Administrator; den Weg pro Benutzer planen" }
+if ($facts.adminMember) { Add-Report 'OK' -Id 'admin' -TextKey 'engine.00.admin_ja' -Values @{ user = $env:USERNAME } -Text "Benutzer $env:USERNAME ist lokaler Administrator (jetzt mit Administratorrechten: $(if ($facts.elevated) { 'ja' } else { 'nein' }))" }
+else { Add-Report 'NOTE' -Id 'admin' -TextKey 'engine.00.admin_nein' -Values @{ user = $env:USERNAME } -Text "Benutzer $env:USERNAME ist KEIN lokaler Administrator: Tailscale, der OpenSSH-Server, lange Pfade und Installationen für den ganzen Computer brauchen einen Administrator; den Weg pro Benutzer planen" }
 $facts.entraUser = Test-EntraUser
-if ($facts.entraUser) { Add-Report 'NOTE' "Benutzer $env:USERDOMAIN\$env:USERNAME ist ein Entra-ID-Konto (M365): Windows OpenSSH lässt dafür keine Anmeldung mit Schlüssel zu (Win32-OpenSSH Issue 1787), die Fernwartung aus Schritt 80 kann sich also nicht mit Ihrem Konto anmelden; vor dem Termin entscheiden: ein lokales Konto für die Fernwartung oder nur TeamViewer" }
-else { Add-Report 'OK' "Benutzer $env:USERNAME ist kein Entra-ID-Konto (Anmeldung mit SSH-Schlüssel ist möglich)" }
+if ($facts.entraUser) { Add-Report 'NOTE' -Id 'konto' -TextKey 'engine.00.konto_entra' -Text "Benutzer $env:USERDOMAIN\$env:USERNAME ist ein Entra-ID-Konto (M365): Windows OpenSSH lässt dafür keine Anmeldung mit Schlüssel zu (Win32-OpenSSH Issue 1787), die Fernwartung aus Schritt 80 kann sich also nicht mit Ihrem Konto anmelden; vor dem Termin entscheiden: ein lokales Konto für die Fernwartung oder nur TeamViewer" }
+else { Add-Report 'OK' -Id 'konto' -TextKey 'engine.00.konto_lokal' -Text "Benutzer $env:USERNAME ist kein Entra-ID-Konto (Anmeldung mit SSH-Schlüssel ist möglich)" }
 $dsreg = ''
 try { $dsreg = (& "$env:SystemRoot\System32\dsregcmd.exe" /status) -join "`n" } catch { }
 foreach ($k in 'AzureAdJoined', 'DomainJoined', 'WorkplaceJoined', 'EnterpriseJoined') {
@@ -57,8 +99,8 @@ $mdm = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Enrollments' -ErrorAction Silen
 $facts.mdm = ($mdm -join ', ')
 function Get-JaNein([string]$Value) { if ($Value -eq 'YES') { return 'ja' }; if ($Value -eq 'NO') { return 'nein' }; if (-not $Value) { return 'unbekannt' }; return $Value }   # dsregcmd says YES or NO
 $managed = ($facts.AzureAdJoined -eq 'YES') -or ($facts.DomainJoined -eq 'YES') -or ($mdm -match 'MS DM Server')
-if ($managed) { Add-Report 'NOTE' "von der Firma verwaltetes Gerät (Entra: $(Get-JaNein $facts.AzureAdJoined), Domäne: $(Get-JaNein $facts.DomainJoined), MDM: $($facts.mdm)): Richtlinien können winget, Skripte oder Dienste sperren; vor Änderungen an Computer-Einstellungen nachfragen" }
-else { Add-Report 'OK' "nicht von einer Firma verwaltet (Entra: $(Get-JaNein $facts.AzureAdJoined), Domäne: $(Get-JaNein $facts.DomainJoined), MDM: keines)" }
+if ($managed) { Add-Report 'NOTE' -Id 'verwaltung' -TextKey 'engine.00.verwaltet' -Text "von der Firma verwaltetes Gerät (Entra: $(Get-JaNein $facts.AzureAdJoined), Domäne: $(Get-JaNein $facts.DomainJoined), MDM: $($facts.mdm)): Richtlinien können winget, Skripte oder Dienste sperren; vor Änderungen an Computer-Einstellungen nachfragen" }
+else { Add-Report 'OK' -Id 'verwaltung' -TextKey 'engine.00.nicht_verwaltet' -Text "nicht von einer Firma verwaltet (Entra: $(Get-JaNein $facts.AzureAdJoined), Domäne: $(Get-JaNein $facts.DomainJoined), MDM: keines)" }
 $pol = Get-ExecutionPolicy -List
 $facts.executionPolicy = (($pol | ForEach-Object { "$($_.Scope)=$($_.ExecutionPolicy)" }) -join ' ')
 $lp =(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
@@ -80,6 +122,24 @@ $facts.scriptPolicy = [ordered]@{
     marked = $sp.Marked.Count; adminMember = $sp.AdminMember; elevated = $sp.Elevated; appLocker = $sp.AppLockerScript; wdac = $sp.Wdac
     userRootsDisabled = $sp.UserRootsDisabled; publisherTrust = $sp.PublisherTrust; cert = $(if ($sp.Cert) { $sp.Cert.Thumbprint } else { $null }); certTrusted = $sp.CertTrusted
 }
+
+# ---------------------------------------------------------------- Smart App Control (lib\Preflight.ps1)
+# Unelevated: the registry and Defender decide; CiTool needs an administrator and runs in the elevated phase.
+Write-Step 'Intelligente App-Steuerung'
+$sac = Get-SmartAppControlFacts -SkipCiTool:(-not (Test-IsElevated))
+$facts.smartAppControl = Get-SacRecord $sac
+Write-SmartAppControlReport $sac
+
+# ---------------------------------------------------------------- remote access already on (lib\Preflight.ps1)
+# The support consent names every other door that is open; nothing here is changed or removed.
+Write-Step 'Fernzugriff, der schon eingerichtet ist'
+$ra = Get-RemoteAccessFacts
+$facts.remoteAccess = [ordered]@{ tools = @($ra.Tools | ForEach-Object { [ordered]@{ name = $_.Name; running = $_.Running; startType = $_.StartType } }); rdpEnabled = $ra.RdpEnabled; sshd = $ra.Sshd; port22Rules = @($ra.Port22Rules); firewall = $ra.Firewall }
+foreach ($t in $ra.Tools) { Add-Report 'NOTE' "$($t.Name) ist installiert$(if ($t.Running) { ' und läuft' }): damit kann jemand von aussen auf diesen Computer zugreifen; die Einrichtung ändert daran nichts" -Id ("fernzugriff-" + $t.Name.ToLowerInvariant().Replace(' ', '-')) -TextKey 'engine.00.fernzugriff_programm' -Values @{ name = $t.Name; running = "$($t.Running)" } }
+if ($ra.RdpEnabled -eq $true) { Add-Report 'NOTE' 'Remotedesktop (RDP) ist eingeschaltet: damit kann sich jemand von aussen an diesem Computer anmelden; die Einrichtung ändert daran nichts' -Id 'fernzugriff-rdp' -TextKey 'engine.00.fernzugriff_rdp' }
+if (@($ra.Port22Rules).Count) { Add-Report 'NOTE' "Firewall-Regeln lassen schon Verbindungen auf Port 22 (SSH) zu: $(@($ra.Port22Rules) -join ', ')" -Id 'fernzugriff-port22' -TextKey 'engine.00.fernzugriff_port22' -Values @{ rules = (@($ra.Port22Rules) -join ', ') } }
+if ($ra.Firewall -ne 'read') { Add-Report 'NOTE' "Firewall-Regeln nicht lesbar: $($ra.Firewall)" -Id 'fernzugriff-firewall' -TextKey 'engine.00.firewall_unlesbar' }
+if (-not @($ra.Tools).Count -and $ra.RdpEnabled -ne $true -and -not @($ra.Port22Rules).Count) { Add-Report 'OK' 'kein anderer Fernzugriff eingerichtet (TeamViewer, AnyDesk, RustDesk, Chrome Remote Desktop, Splashtop, Remotedesktop, Port 22)' -Id 'fernzugriff' -TextKey 'engine.00.fernzugriff_keiner' }
 
 # ---------------------------------------------------------------- folders
 Write-Step 'Ordner'
@@ -136,7 +196,7 @@ foreach ($t in $tools.Keys) {
     $found[$t] = "$v ($($c.Source))"
 }
 $facts.tools = $found
-foreach ($t in $found.Keys) { if ($found[$t]) { Add-Report 'OK' "$t $($found[$t])" } else { Add-Report 'NOTE' "$t nicht installiert" } }
+foreach ($t in $found.Keys) { if ($found[$t]) { Add-Report 'OK' "$t $($found[$t])" -Id $(if ($t -eq 'wt') { 'terminal' } else { $t }) -TextKey 'engine.00.programm_vorhanden' -Values @{ name = $t; found = "$($found[$t])" } } else { Add-Report 'NOTE' "$t nicht installiert" -Id $(if ($t -eq 'wt') { 'terminal' } else { $t }) -TextKey 'engine.00.programm_fehlt' -Values @{ name = $t } } }
 if (-not $found.winget) { Add-Report 'MISS' 'winget fehlt: "App-Installer" aus dem Microsoft Store installieren (ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1), dann nochmals ausführen' }
 $wtPkg = Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction SilentlyContinue
 if ($wtPkg) { Add-Report 'OK' "Windows Terminal, Paket $($wtPkg.Version)" } else { Add-Report 'NOTE' 'Windows Terminal nicht gefunden (Schritt 20 installiert es)' }
@@ -202,7 +262,7 @@ if (-not $SkipNetwork) {
             if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } else { $err = $_.Exception.Message }
         }
         $net[$name] = if ($code) { $code } else { "error: $err" }
-        if ($code) { Add-Report 'OK' "$name erreichbar (HTTP $code)" } else { Add-Report 'MISS' "$name NICHT erreichbar: $err" }
+        if ($code) { Add-Report 'OK' "$name erreichbar (HTTP $code)" -Id ('netz-' + (($name -replace '[^A-Za-z0-9]+', '-').Trim('-').ToLowerInvariant())) -TextKey 'engine.00.netz_erreichbar' -Values @{ name = $name; code = "$code" } } else { Add-Report 'MISS' "$name NICHT erreichbar: $err" -Id ('netz-' + (($name -replace '[^A-Za-z0-9]+', '-').Trim('-').ToLowerInvariant())) -TextKey 'engine.00.netz_nicht_erreichbar' -Values @{ name = $name; error = "$err" } }
     }
     $facts.network = $net
 }
@@ -210,8 +270,8 @@ if (-not $SkipNetwork) {
 # ---------------------------------------------------------------- record
 $exit = Get-StepExitCode $start
 if (-not $OutFile) { $OutFile = Join-Path $env:LOCALAPPDATA ("JulesSolutions\preflight-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }
-if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" }
-else { Write-TextFile $OutFile ($facts | ConvertTo-Json -Depth 8) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" }
+if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
+else { Write-TextFile $OutFile ($facts | ConvertTo-Json -Depth 8) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
 Write-Host ''
 if ($exit) { Write-Host 'Die Vorprüfung hat ein Hindernis gefunden (FEHLT oben). Vor Schritt 10 beheben oder den Plan anpassen.' -ForegroundColor Red }
 else { Write-Host 'Vorprüfung: kein Hindernis. Lesen Sie die HINWEIS-Zeilen: sie bestimmen den Plan für den Termin.' -ForegroundColor White }

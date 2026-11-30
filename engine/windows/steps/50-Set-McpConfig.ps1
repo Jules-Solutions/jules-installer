@@ -33,11 +33,17 @@ param(
     [switch]$TestKey,
     [switch]$M365Login,
     [string]$McpDir,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$Report,
+    [string]$Scope = 'User',
+    [string]$TargetUserSid,
+    [string]$TargetProfile
 )
 . (Join-Path $PSScriptRoot '..\lib\Common.ps1')
 . (Join-Path $PSScriptRoot '..\lib\JulesLocal.ps1')
+Set-StepContext -Step '50' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
 $start = $global:JulesSetupReport.Count
+if (Test-MachineScope) { Add-Report 'SKIP' '.mcp.json gehört zum Arbeitsraum des Benutzers: im Bereich Machine nichts zu tun' -TextKey 'engine.50.nur_benutzer'; exit 0 }
 $p = Import-ClientProfile $Client
 
 if ($KeyItem -and -not $Uninstall) {
@@ -356,8 +362,8 @@ if ($M365Login) {
 Write-Step 'Plattform erreichbar?'
 try {
     $r = Invoke-WebRequest -Uri $p.PlatformHealthUrl -UseBasicParsing -TimeoutSec 10
-    Add-Report 'OK' "Plattform-Zustand $($p.PlatformHealthUrl): HTTP $([int]$r.StatusCode)"
-} catch { Add-Report 'MISS' "Plattform-Zustand $($p.PlatformHealthUrl) nicht erreichbar: $($_.Exception.Message)" }
+    Add-Report 'OK' "Plattform-Zustand $($p.PlatformHealthUrl): HTTP $([int]$r.StatusCode)" -Id 'plattform' -TextKey 'engine.50.plattform_erreichbar' -Values @{ url = "$($p.PlatformHealthUrl)"; code = "$([int]$r.StatusCode)" }
+} catch { Add-Report 'MISS' "Plattform-Zustand $($p.PlatformHealthUrl) nicht erreichbar: $($_.Exception.Message)" -Id 'plattform' -TextKey 'engine.50.plattform_nicht_erreichbar' -Values @{ url = "$($p.PlatformHealthUrl)" } }
 
 $keyVar = $p.PlatformKeyEnv
 $key = [Environment]::GetEnvironmentVariable($keyVar)
@@ -368,10 +374,10 @@ if ($TestKey) {
         try {
             $r = Invoke-WebRequest -Uri $p.PlatformMcpUrl -Method Post -Body $body -ContentType 'application/json' -Headers @{ 'X-API-Key' = $key; 'Accept' = 'application/json, text/event-stream' } -UseBasicParsing -TimeoutSec 20
             $server = ''; if ($r.Content -match '"serverInfo"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"') { $server = $Matches[1] }
-            Add-Report 'OK' "MCP-Initialisierung mit dem Schlüssel: HTTP $([int]$r.StatusCode), Server '$server' (Schlüssel vorhanden, Wert nicht angezeigt)"
+            Add-Report 'OK' "MCP-Initialisierung mit dem Schlüssel: HTTP $([int]$r.StatusCode), Server '$server' (Schlüssel vorhanden, Wert nicht angezeigt)" -Id 'js-mcp' -TextKey 'engine.50.mcp_mit_schluessel' -Values @{ code = "$([int]$r.StatusCode)"; server = "$server" }
         } catch {
             $code = $null; if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-            Add-Report 'MISS' "MCP-Initialisierung mit dem Schlüssel fehlgeschlagen: HTTP $code (401 = Schlüssel falsch oder für einen anderen Benutzer)"
+            Add-Report 'MISS' "MCP-Initialisierung mit dem Schlüssel fehlgeschlagen: HTTP $code (401 = Schlüssel falsch oder für einen anderen Benutzer)" -Id 'js-mcp' -TextKey 'engine.50.mcp_schluessel_abgelehnt' -Values @{ code = "$code" }
         }
     }
 }

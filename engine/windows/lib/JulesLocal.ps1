@@ -29,6 +29,54 @@ function Get-JulesLocalLayout {
     }
 }
 
+function Test-ChannelUrl([string]$Url) {
+    # https only; plain http only to this machine (the test stub on 127.0.0.1).
+    return [bool]("$Url" -match '^https://[^/\s]+/' -or "$Url" -match '^http://127\.0\.0\.1(:\d{1,5})?/')
+}
+
+function Save-JulesLocalFromChannel {
+    # The logged-in download (guided-installer contracts.md section 3, his d3 answer): one zip holding the wheel,
+    # constraints.txt and manifest.json, its sha256 in the response header X-Sha256. Fetched with her platform key
+    # from the environment variable $KeyEnv (never an argument, never a file), saved under $Dest, its sha256 checked
+    # against the header, then unpacked into $Dest\jules-local-<first 12 hex of the sha256>; that folder is returned,
+    # step 45's VendorDir, whose files step 45 checks against manifest.json as before. Any failure throws with the
+    # reason (German, for the step's MISS line) and leaves no zip behind.
+    param([string]$Url, [string]$KeyEnv, [string]$Dest)
+    if (-not (Test-ChannelUrl $Url)) { throw "Download-Adresse nicht zulässig (nur https): $Url" }
+    $key = [Environment]::GetEnvironmentVariable("$KeyEnv")
+    if (-not $key) { throw "kein Plattform-Schlüssel für den Download: die Umgebungsvariable $KeyEnv ist leer" }
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    $zip = Join-Path $Dest ('download-{0}.zip' -f [guid]::NewGuid().ToString('N'))
+    try {
+        try { $r = Invoke-WebRequest -Uri $Url -Headers @{ 'X-API-Key' = $key; 'Accept' = 'application/zip' } -UseBasicParsing -OutFile $zip -PassThru -TimeoutSec 600 -ErrorAction Stop }
+        catch {
+            $code = $null; if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+            throw "Download von jules-local fehlgeschlagen$(if ($code) { " (HTTP $code)" }): $($_.Exception.Message)"
+        }
+        $want = (@($r.Headers['X-Sha256']) -join '').Trim().ToLowerInvariant()
+        if ($want -notmatch '^[0-9a-f]{64}$') { throw "die Antwort trägt keine sha256 (Kopfzeile X-Sha256 fehlt oder ist ungültig: '$want'); nichts entpackt" }
+        $have = Get-FileSha $zip
+        if ($have -ne $want) { throw "sha256 des Downloads weicht ab ($have, angekündigt $want); nichts entpackt" }
+        $out = Join-Path $Dest ('jules-local-' + $have.Substring(0, 12))
+        New-Item -ItemType Directory -Force -Path $out | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $za = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            foreach ($e in $za.Entries) {
+                if (-not $e.Name) { continue }   # a folder entry
+                if ($e.FullName -ne $e.Name -or $e.Name -match '[\\/:]|^\.\.?$') { throw "Eintrag im Download ausserhalb seines Ordners: $($e.FullName); nichts entpackt" }
+            }
+            foreach ($e in $za.Entries) {
+                if (-not $e.Name) { continue }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $out $e.Name), $true)
+            }
+        } finally { $za.Dispose() }
+        if (-not (Test-Path -LiteralPath (Join-Path $out 'manifest.json'))) { throw "der Download enthält kein manifest.json: $Url" }
+        return $out
+    }
+    finally { if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue } }
+}
+
 function Read-JulesLocalManifest([string]$Path) {
     # The bundle's manifest, or $null when the bundle carries no jules-local. Throws when it does not parse.
     if (-not (Test-Path -LiteralPath $Path)) { return $null }

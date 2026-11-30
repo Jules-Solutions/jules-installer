@@ -21,6 +21,7 @@ var wantFiles = []string{
 	"steps/80-Enable-Support.ps1", // the support setup, until the gate's machine setup takes it (t32)
 	"lib/Common.ps1",
 	"lib/JulesLocal.ps1",
+	"lib/Preflight.ps1", // step 00's Smart App Control and remote-access readings (t21)
 	"lib/Signing.ps1",
 	"lib/WtSettings.ps1",
 	"mcp/ms365/package.json",

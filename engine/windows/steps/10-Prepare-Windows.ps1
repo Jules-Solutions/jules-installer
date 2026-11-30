@@ -7,16 +7,26 @@
 #   3. winget: sources refreshed and the source agreements accepted once, so later installs run unattended.
 # Every previous value goes to setup-state.json; -Uninstall restores exactly those values.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File setup\steps\10-Prepare-Windows.ps1 [-WhatIf] [-Uninstall [-RemoveSigning]]
+# Scopes (the engine protocol, lib\Common.ps1): -Scope User (the default) does 1 and 3, as her; long paths (2) are HKLM
+# and wait for the elevated phase, which runs this step with -Scope Machine and does only 2. -Uninstall reverts the
+# scope's own changes; a jules-setup v1 record (both in her record) is reverted from user scope as before.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File steps\10-Prepare-Windows.ps1 [-Report json] [-Scope User|Machine -TargetUserSid <sid> -TargetProfile <dir>] [-WhatIf] [-Uninstall [-RemoveSigning]]
 
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$Client = '',
     [switch]$Uninstall,
-    [switch]$RemoveSigning
+    [switch]$RemoveSigning,
+    [string]$Report,
+    [string]$Scope = 'User',
+    [string]$TargetUserSid,
+    [string]$TargetProfile
 )
 . (Join-Path $PSScriptRoot '..\lib\Common.ps1')
 . (Join-Path $PSScriptRoot '..\lib\Signing.ps1')
+Set-StepContext -Step '10' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
+$machine = Test-MachineScope
 $start = $global:JulesSetupReport.Count
 $state = Get-SetupState
 $prev = Get-StateValue $state 'prepare'
@@ -25,12 +35,13 @@ if (-not $prev) { $prev = [pscustomobject]@{} }
 if ($Uninstall) {
     Write-Step 'Windows vorbereiten: zurückstellen'
     $ep = Get-StateValue $prev 'executionPolicyBefore'
-    if ($ep) {
+    if ($machine) { }   # the execution policy is hers (HKCU): user scope reverts it
+    elseif ($ep) {
         if ($PSCmdlet.ShouldProcess('CurrentUser execution policy', "restore $ep")) {
             try { Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy $ep -Force -ErrorAction Stop; Add-Report 'OK' "Ausführungsrichtlinie CurrentUser zurückgestellt auf $ep" }
             catch { Add-Report 'MISS' "Ausführungsrichtlinie nicht zurückgestellt: $($_.Exception.Message)" }
         } else { Add-Report 'PLAN' "Ausführungsrichtlinie CurrentUser zurückstellen auf $ep" }
-    } else { Add-Report 'OK' 'Ausführungsrichtlinie wurde von jules-setup nicht geändert' }
+    } elseif (-not $machine) { Add-Report 'OK' 'Ausführungsrichtlinie wurde von jules-setup nicht geändert' }
     $lp = Get-StateValue $prev 'longPathsBefore'
     if ($null -ne $lp) {
         if (-not (Test-IsElevated)) { Add-Report 'MISS' 'lange Pfade: das Zurückstellen braucht eine Shell mit Administratorrechten' }
@@ -49,7 +60,8 @@ if ($Uninstall) {
     exit (Get-StepExitCode $start)
 }
 
-# ---------------------------------------------------------------- 1. execution policy
+# ---------------------------------------------------------------- 1. execution policy (user scope: HKCU)
+if (-not $machine) {
 Write-Step 'Ausführungsrichtlinie'
 # Windows PowerShell 5.1's policy as a NEW terminal meets it (lib\Signing.ps1): the first defined of MachinePolicy,
 # UserPolicy, CurrentUser, LocalMachine, else Restricted. The Process scope is left out on purpose: this step runs
@@ -67,31 +79,35 @@ if ($e51.Gpo -eq 'AllSigned') {
 elseif ($e51.Gpo -and $e51.Gpo -notin 'RemoteSigned', 'Unrestricted', 'Bypass') {
     Add-Report 'MISS' "Ausführungsrichtlinie $($e51.Gpo) ist per Gruppenrichtlinie gesetzt ($($e51.GpoScope)); kein Skript von uns läuft, signiert oder nicht: nur die IT des Unternehmens kann das ändern (RUNBOOK, 'Wenn nichts laeuft')"
 }
-elseif ("$eff" -in 'RemoteSigned', 'Unrestricted', 'Bypass') { Add-Report 'OK' "wirksame Ausführungsrichtlinie $eff für ein neues Terminal (CurrentUser $cu$(if ($e51.Gpo) { ", Gruppenrichtlinie $($e51.GpoScope)" }))" }
+elseif ("$eff" -in 'RemoteSigned', 'Unrestricted', 'Bypass') { Add-Report 'OK' -Id 'skriptrichtlinie' -TextKey 'engine.10.richtlinie_ok' -Values @{ effective = "$eff" } -Text "wirksame Ausführungsrichtlinie $eff für ein neues Terminal (CurrentUser $cu$(if ($e51.Gpo) { ", Gruppenrichtlinie $($e51.GpoScope)" }))" }
 elseif ($PSCmdlet.ShouldProcess('CurrentUser execution policy', "set RemoteSigned (was $cu, effective $eff)")) {
     & $ps51 -NoProfile -Command 'Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force' 2>&1 | Out-Null   # warns that Process overrides it: true for this process only
     $after = Get-Policy51
     if ($after.Scopes['CurrentUser'] -eq 'RemoteSigned') {
         Set-StateValue $prev 'executionPolicyBefore' "$cu"
-        Add-Report 'OK' "Ausführungsrichtlinie CurrentUser auf RemoteSigned gesetzt (war $cu); ein neues Terminal trifft jetzt auf $($after.ProfilePolicy)"
+        Add-Report 'OK' "Ausführungsrichtlinie CurrentUser auf RemoteSigned gesetzt (war $cu); ein neues Terminal trifft jetzt auf $($after.ProfilePolicy)" -Kind 'change' -Id 'skriptrichtlinie' -TextKey 'engine.10.richtlinie_gesetzt' -Values @{ before = "$cu" } -Undo "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy $cu"
     } else { Add-Report 'MISS' "Ausführungsrichtlinie nicht gesetzt: CurrentUser ist $($after.Scopes['CurrentUser'])" }
 }
-else { Add-Report 'PLAN' "Ausführungsrichtlinie CurrentUser auf RemoteSigned setzen (jetzt $cu, wirksam für ein neues Terminal: $eff)" }
+else { Add-Report 'PLAN' "Ausführungsrichtlinie CurrentUser auf RemoteSigned setzen (jetzt $cu, wirksam für ein neues Terminal: $eff)" -Id 'skriptrichtlinie' -TextKey 'engine.10.richtlinie_plan' -Values @{ before = "$cu"; effective = "$eff" } }
+}
 
 # ---------------------------------------------------------------- 2. long paths
 Write-Step 'Lange Pfade'
 $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
 $lp = (Get-ItemProperty $key -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
-if ($lp -eq 1) { Add-Report 'OK' 'lange Pfade schon eingeschaltet' }
-elseif (-not (Test-IsElevated)) { Add-Report 'NOTE' 'lange Pfade ausgeschaltet, und diese Shell hat keine Administratorrechte: Schritt 10 als Administrator nochmals ausführen oder auslassen (in einem Notiz-Arbeitsraum selten nötig)' }
+if ($lp -eq 1) { Add-Report 'OK' 'lange Pfade schon eingeschaltet' -Id 'langpfade' -TextKey 'engine.10.lange_pfade_an' }
+elseif (-not $machine -and $WhatIfPreference) { Add-Report 'PLAN' 'lange Pfade einschalten (HKLM LongPathsEnabled=1), mit dem einen Administratorschritt' -Id 'langpfade' -TextKey 'engine.10.lange_pfade_admin' -Values @{ scope = 'Machine' } }
+elseif (-not $machine) { Add-Report 'SKIP' 'lange Pfade ausgeschaltet: kommen mit dem einen Administratorschritt' -Id 'langpfade' -TextKey 'engine.10.lange_pfade_wartet' -Values @{ scope = 'Machine' } }
+elseif (-not (Test-IsElevated)) { Add-Report 'MISS' 'Bereich Machine ohne Administratorrechte: lange Pfade nicht eingeschaltet' -Id 'langpfade' -TextKey 'engine.10.machine_ohne_admin' }
 elseif ($PSCmdlet.ShouldProcess($key, 'set LongPathsEnabled=1')) {
     Set-StateValue $prev 'longPathsBefore' ([int]$lp)
     Set-ItemProperty $key -Name LongPathsEnabled -Value 1 -Type DWord
-    Add-Report 'OK' "lange Pfade eingeschaltet (war $([int]$lp))"
+    Add-Report 'OK' "lange Pfade eingeschaltet (war $([int]$lp))" -Kind 'change' -Id 'langpfade' -TextKey 'engine.10.lange_pfade_eingeschaltet' -Values @{ before = "$([int]$lp)" } -Undo "Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value $([int]$lp) -Type DWord"
 }
-else { Add-Report 'PLAN' 'lange Pfade einschalten (HKLM LongPathsEnabled=1)' }
+else { Add-Report 'PLAN' 'lange Pfade einschalten (HKLM LongPathsEnabled=1)' -Id 'langpfade' -TextKey 'engine.10.lange_pfade_plan' }
 
-# ---------------------------------------------------------------- 3. winget
+# ---------------------------------------------------------------- 3. winget (user scope)
+if (-not $machine) {
 Write-Step 'winget'
 $wg = Get-Command winget -ErrorAction SilentlyContinue
 if (-not $wg) { Add-Report 'MISS' 'winget fehlt: Microsoft Store, "App-Installer" (ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1), dann nochmals ausführen' }
@@ -101,7 +117,8 @@ elseif ($PSCmdlet.ShouldProcess('winget sources', 'refresh and accept the source
     $r = Invoke-Native $wg.Source @('list', '--id', 'Microsoft.WindowsTerminal', '--accept-source-agreements', '--disable-interactivity') 120
     Add-Report 'OK' 'Vereinbarungen der winget-Quellen angenommen'
 }
-else { Add-Report 'PLAN' 'winget-Quellen aktualisieren und ihre Vereinbarungen annehmen' }
+else { Add-Report 'PLAN' 'winget-Quellen aktualisieren und ihre Vereinbarungen annehmen' -Id 'winget-quellen' -TextKey 'engine.10.winget_plan' }
+}
 
 Set-StateValue $state 'prepare' $prev
 Save-SetupState $state
