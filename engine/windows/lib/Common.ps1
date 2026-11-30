@@ -24,8 +24,15 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072   # TLS 1.2
 
-$script:SetupRoot  = Split-Path $PSScriptRoot -Parent                                       # <bundle>\setup (this file: setup\lib)
-$script:BundleRoot = Split-Path $script:SetupRoot -Parent                                   # <bundle>
+$script:SetupRoot  = Split-Path $PSScriptRoot -Parent                                       # the engine folder (this file: lib)
+$script:BundleRoot = Split-Path $script:SetupRoot -Parent                                   # the folder above it
+# The library's one home is the installer's engine (guided-installer contracts.md section 2): a profile step of
+# jules-setup gets -EngineLib <engine lib> and dot-sources this file from there. Its templates, themes and clients\
+# live in its own profile bundle, so it names that folder first:
+#     $JulesProfileBundleRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+#     . (Join-Path $EngineLib 'Common.ps1')
+# Unset (the engine's own steps, every step before t40), the folders are found from this file's place, as before.
+if ($JulesProfileBundleRoot) { $script:BundleRoot = "$JulesProfileBundleRoot" }
 $script:Today      = Get-Date -Format 'yyyy-MM-dd'
 
 if (-not (Get-Variable -Name JulesSetupReport -Scope Global -ErrorAction SilentlyContinue)) {
