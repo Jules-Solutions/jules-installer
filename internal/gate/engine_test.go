@@ -1,0 +1,522 @@
+package gate
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeSystem records every effect in order and plays back readings.
+type fakeSystem struct {
+	calls       []string
+	eventLogOn  bool
+	procs       []Proc
+	procErr     error
+	accepts     []Accepted
+	acceptErr   error
+	fail        map[string]error // effect name -> error
+	observed    Fingerprint
+	banner      *Banner
+	helperStart []uint32
+	logs        []string
+}
+
+func (f *fakeSystem) effect(name string) error {
+	f.calls = append(f.calls, name)
+	return f.fail[name]
+}
+
+func (f *fakeSystem) SshdStart() error { return f.effect(string(ActSshdStart)) }
+func (f *fakeSystem) SshdStop() error  { return f.effect(string(ActSshdStop)) }
+func (f *fakeSystem) EndSupportProcesses() error {
+	return f.effect(string(ActEndSupportProcesses))
+}
+func (f *fakeSystem) RuleEnable(on bool) error {
+	if on {
+		return f.effect(string(ActRuleOn))
+	}
+	return f.effect(string(ActRuleOff))
+}
+func (f *fakeSystem) EventLogRunning() bool { return f.eventLogOn }
+func (f *fakeSystem) Processes() ([]Proc, error) {
+	return append([]Proc(nil), f.procs...), f.procErr
+}
+func (f *fakeSystem) Accepts() ([]Accepted, error) {
+	a := f.accepts
+	f.accepts = nil
+	return a, f.acceptErr
+}
+func (f *fakeSystem) EnsureHelper(s uint32) error {
+	f.helperStart = append(f.helperStart, s)
+	return nil
+}
+func (f *fakeSystem) Banner(b *Banner) error {
+	f.banner = b
+	if b == nil {
+		return f.effect("banner-off")
+	}
+	return f.effect("banner-on")
+}
+func (f *fakeSystem) Observe() (Fingerprint, error) {
+	f.calls = append(f.calls, "observe")
+	return f.observed, nil
+}
+func (f *fakeSystem) Repair(Fingerprint) error { return f.effect("repair") }
+func (f *fakeSystem) Log(msg string)           { f.logs = append(f.logs, msg) }
+
+func (f *fakeSystem) take() []string {
+	c := f.calls
+	f.calls = nil
+	return c
+}
+
+// memStore keeps the record in memory, as JSON would (a deep copy).
+type memStore struct {
+	rec     Record
+	has     bool
+	saveErr error
+	saves   int
+}
+
+func (m *memStore) Load() (Record, error) {
+	if !m.has {
+		return Record{}, ErrNoRecord
+	}
+	return m.rec.clone(), nil
+}
+
+func (m *memStore) Save(r Record) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.saves++
+	m.rec, m.has = r.clone(), true
+	return nil
+}
+
+type clock struct{ t time.Time }
+
+func (c *clock) now() time.Time          { return c.t }
+func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
+
+func names(ks ...ActionKind) []string {
+	out := make([]string, len(ks))
+	for i, k := range ks {
+		out[i] = string(k)
+	}
+	return out
+}
+
+var (
+	closeNames = names(CloseOrder...)
+	openNames  = names(OpenOrder...)
+)
+
+func supportProc(pid uint32, started time.Time) Proc {
+	return Proc{PID: pid, PPID: 100, Image: "sshd.exe", UserSID: testID.SupportSID, Started: started}
+}
+
+// newTestEngine boots an engine with her record, arms and heals the watch,
+// and makes her present. The setup fingerprint matches the fake machine.
+func newTestEngine(t *testing.T, mode Mode, grant bool) (*Engine, *fakeSystem, *memStore, *clock) {
+	t.Helper()
+	sys := &fakeSystem{eventLogOn: true, observed: setupFingerprint()}
+	st := &memStore{rec: Record{V: RecordVersion, Mode: mode, Grant: grant}, has: true}
+	clk := &clock{t: t0}
+	cfg := Config{Identity: testID, Offered: []Mode{ModeAufAnfrage, ModeStaendig}, Baseline: setupFingerprint()}
+	e, err := NewEngine(cfg, sys, st, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(time.Second)
+	if errs := e.Tick(); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	e.SessionChange(1, testID.OwnerSID, true)
+	sys.take()
+	return e, sys, st, clk
+}
+
+var owner = Caller{SID: testID.OwnerSID, Class: CallerOwner}
+var support = Caller{SID: testID.SupportSID, Class: CallerSupport}
+
+// The flow of page 9b, end to end on the fake machine: her click, Jules
+// connects, the banner, "fertig" from his session, closed again.
+func TestEngineFlowAufAnfrage(t *testing.T) {
+	e, sys, st, clk := newTestEngine(t, ModeAufAnfrage, false)
+	if got := e.State().State(); got != Zu {
+		t.Fatalf("start: %s, want zu", got)
+	}
+
+	resp, follow := e.Command(owner, Request{Cmd: CmdOpen})
+	if !resp.OK || follow != nil || resp.State != Offen {
+		t.Fatalf("open: %+v", resp)
+	}
+	if got := sys.take(); !reflect.DeepEqual(got, openNames) {
+		t.Fatalf("open effects %v, want %v", got, openNames)
+	}
+	if !st.rec.Grant {
+		t.Fatal("the grant was not persisted")
+	}
+
+	// Jules connects.
+	clk.advance(time.Second)
+	sys.accepts = []Accepted{{User: SupportUser, Remote: "100.101.102.103", Port: 50000}}
+	sys.procs = []Proc{supportProc(200, clk.t)}
+	e.Tick()
+	if got := sys.take(); !reflect.DeepEqual(got, []string{"banner-on"}) {
+		t.Fatalf("connect effects %v, want [banner-on]", got)
+	}
+	if sys.banner == nil || !sys.banner.Since.Equal(clk.t) || sys.banner.Conns != 1 {
+		t.Fatalf("banner %+v", sys.banner)
+	}
+	resp, _ = e.Command(owner, Request{Cmd: CmdHeartbeat, Args: map[string]string{"banner": "shown"}})
+	if resp.State != Verbunden || resp.Banner == nil {
+		t.Fatalf("heartbeat while connected: %+v", resp)
+	}
+	if v := e.State().Rec.Visit; v == nil || v.Conns[0].Remote != "100.101.102.103" {
+		t.Fatalf("visit %+v, want the remote from the accept line", v)
+	}
+
+	// jules-support may not widen anything.
+	for _, cmd := range []Command{CmdOpen, CmdMode, CmdRepair, CmdRemove} {
+		resp, follow := e.Command(support, Request{Cmd: cmd, Args: map[string]string{"mode": "staendig"}})
+		if resp.OK || resp.ErrKey != ErrKeyNotAllowed || follow != nil {
+			t.Fatalf("jules-support %s: %+v", cmd, resp)
+		}
+	}
+	if got := sys.take(); len(got) != 0 {
+		t.Fatalf("refused commands had effects: %v", got)
+	}
+
+	// "fertig" from his session: answered first, then closed.
+	resp, follow = e.Command(support, Request{Cmd: CmdFertig})
+	if !resp.OK || follow == nil {
+		t.Fatalf("fertig: %+v", resp)
+	}
+	if got := sys.take(); len(got) != 0 {
+		t.Fatalf("fertig acted before its answer was sent: %v", got)
+	}
+	follow()
+	want := append(append([]string{"banner-off"}, closeNames...), "observe")
+	if got := sys.take(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fertig effects %v, want %v", got, want)
+	}
+	c := e.State()
+	if c.State() != Zu || c.Rec.Grant || len(c.Rec.History) != 1 || c.Rec.History[0].EndReason != ReasonFertig {
+		t.Fatalf("after fertig: state %s grant %t history %+v", c.State(), c.Rec.Grant, c.Rec.History)
+	}
+	if len(c.Rec.Drift) != 0 {
+		t.Fatalf("tamper check found drift on an unchanged machine: %+v", c.Rec.Drift)
+	}
+
+	// The session goes away on the machine: nothing more happens.
+	sys.procs = nil
+	clk.advance(time.Second)
+	e.Tick()
+	if got := sys.take(); len(got) != 0 {
+		t.Fatalf("the ended session caused effects: %v", got)
+	}
+}
+
+// The record is persisted before any effect: when it cannot be written,
+// her open does not open the machine, it closes it.
+func TestEngineUnwritableRecordStaysClosed(t *testing.T) {
+	e, sys, st, clk := newTestEngine(t, ModeAufAnfrage, false)
+	st.saveErr = errors.New("disk full")
+	e.Command(owner, Request{Cmd: CmdOpen})
+	got := sys.take()
+	if containsStr(got, string(ActSshdStart)) || containsStr(got, string(ActRuleOn)) {
+		t.Fatalf("opened although the record could not be written: %v", got)
+	}
+	if !reflect.DeepEqual(got, closeNames) {
+		t.Fatalf("effects %v, want the close order %v", got, closeNames)
+	}
+	if e.State().State() != Zu {
+		t.Fatalf("state %s, want zu when the record is unwritable", e.State().State())
+	}
+	// The permit side: with the store back, her open opens.
+	st.saveErr = nil
+	e.Command(owner, Request{Cmd: CmdOpen})
+	if e.State().Rec.Grant != true || !st.rec.Grant {
+		t.Fatal("her open after the store recovered did not persist the grant")
+	}
+	// The gate re-opens only after FaultHold, on a fresh healthy verdict.
+	sys.take()
+	clk.advance(FaultHold - time.Second)
+	e.Tick()
+	if got := sys.take(); len(got) != 0 {
+		t.Fatalf("opened inside the fault hold: %v", got)
+	}
+	clk.advance(time.Second)
+	e.Tick()
+	if got := sys.take(); !reflect.DeepEqual(got, openNames) {
+		t.Fatalf("after the fault hold: %v, want %v", got, openNames)
+	}
+}
+
+// In ständig a broken opening effect is retried at the FaultHold pace, not every tick.
+func TestEngineOpenFailureRetriesSlowlyInStaendig(t *testing.T) {
+	e, sys, _, clk := newTestEngine(t, ModeStaendig, false)
+	sys.take()
+	sys.fail = map[string]error{string(ActRuleOn): errors.New("rule not found")}
+	e.Command(owner, Request{Cmd: CmdLock})
+	e.Command(owner, Request{Cmd: CmdOpen})
+	sys.take()
+	starts := 0
+	for i := 0; i < 90; i++ {
+		clk.advance(time.Second)
+		e.Tick()
+		for _, c := range sys.take() {
+			if c == string(ActSshdStart) {
+				starts++
+			}
+		}
+	}
+	if starts < 2 || starts > 4 {
+		t.Fatalf("%d open attempts in 90 s, want one per %s", starts, FaultHold)
+	}
+}
+
+func containsStr(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// An opening step that fails closes the gate (fail closed).
+func TestEngineOpenFailureCloses(t *testing.T) {
+	e, sys, _, _ := newTestEngine(t, ModeAufAnfrage, false)
+	sys.fail = map[string]error{string(ActRuleOn): errors.New("rule not found")}
+	e.Command(owner, Request{Cmd: CmdOpen})
+	got := sys.take()
+	want := append(append([]string{}, openNames...), closeNames...)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("effects %v, want %v", got, want)
+	}
+	c := e.State()
+	if c.State() != Zu || c.Rec.Grant || c.Rec.LastClose != "open-failed" {
+		t.Fatalf("after a failed open: state %s grant %t last close %q", c.State(), c.Rec.Grant, c.Rec.LastClose)
+	}
+}
+
+// A deaf watch closes within DeafAfter, and a session in that time is ended.
+func TestEngineDeafWatchCloses(t *testing.T) {
+	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
+	sys.take()
+	sys.acceptErr = errors.New("OpenSSH/Operational: access denied")
+	for i := 0; i < 9; i++ {
+		clk.advance(time.Second)
+		e.Tick()
+	}
+	if got := sys.take(); len(got) != 0 {
+		t.Fatalf("closed before DeafAfter: %v", got)
+	}
+	clk.advance(time.Second)
+	e.Tick()
+	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+		t.Fatalf("after DeafAfter: %v, want %v", got, closeNames)
+	}
+	if c := e.State(); c.State() != Zu || c.Rec.Grant || c.Rec.LastClose != ReasonWatchDeaf {
+		t.Fatalf("state %s grant %t last close %q", c.State(), c.Rec.Grant, c.Rec.LastClose)
+	}
+}
+
+// Her helper never acknowledges the banner while Jules is connected: closed
+// after HelperGrace, and the visit is shown to her later.
+func TestEngineHelperUnreachableCloses(t *testing.T) {
+	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
+	clk.advance(time.Second)
+	sys.procs = []Proc{supportProc(200, clk.t)}
+	e.Tick()
+	sys.take()
+	// The grace runs from the first tick that sees the connection.
+	for i := 0; i < 16; i++ {
+		clk.advance(time.Second)
+		e.Command(owner, Request{Cmd: CmdHeartbeat}) // alive, but no banner shown
+		e.Tick()
+	}
+	got := sys.take()
+	if !containsStr(got, string(ActSshdStop)) {
+		t.Fatalf("no close after %s without acknowledgment: %v", HelperGrace, got)
+	}
+	c := e.State()
+	if c.State() != Zu || c.Rec.LastClose != ReasonHelperUnreachable || len(c.Rec.PendingNotices()) != 1 {
+		t.Fatalf("state %s last close %q notices %d", c.State(), c.Rec.LastClose, len(c.Rec.PendingNotices()))
+	}
+}
+
+// Boot with a grant: nothing opens before the watch is healthy, and the
+// watch is armed only once the EventLog service runs.
+func TestEngineBootWaitsForWatch(t *testing.T) {
+	sys := &fakeSystem{eventLogOn: false}
+	st := &memStore{rec: Record{V: RecordVersion, Mode: ModeAufAnfrage, Grant: true}, has: true}
+	clk := &clock{t: t0}
+	e, err := NewEngine(Config{Identity: testID, Offered: []Mode{ModeAufAnfrage}}, sys, st, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sys.take(); len(got) != 0 {
+		t.Fatalf("boot with a grant acted before the watch: %v", got)
+	}
+	for i := 0; i < 30; i++ {
+		clk.advance(time.Second)
+		e.Tick()
+	}
+	if got := sys.take(); len(got) != 0 {
+		t.Fatalf("acted while the EventLog service was not running: %v", got)
+	}
+	sys.eventLogOn = true
+	clk.advance(time.Second)
+	e.Tick()
+	if got := sys.take(); !reflect.DeepEqual(got, openNames) {
+		t.Fatalf("watch healthy: %v, want %v", got, openNames)
+	}
+}
+
+// Boot without a grant re-asserts zu; a missing record keeps the gate closed.
+func TestEngineBootClosed(t *testing.T) {
+	sys := &fakeSystem{eventLogOn: true}
+	_, err := NewEngine(Config{Identity: testID}, sys, &memStore{}, (&clock{t: t0}).now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+		t.Fatalf("boot without a record: %v, want %v", got, closeNames)
+	}
+
+	bad := &badStore{}
+	sys = &fakeSystem{eventLogOn: true}
+	e, _ := NewEngine(Config{Identity: testID}, sys, bad, (&clock{t: t0}).now)
+	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+		t.Fatalf("boot with an unreadable record: %v, want %v", got, closeNames)
+	}
+	if c := e.State(); c.Open() || len(c.Rec.Drift) == 0 {
+		t.Fatalf("unreadable record: open %t drift %+v, want closed with a finding", c.Open(), c.Rec.Drift)
+	}
+}
+
+type badStore struct{ memStore }
+
+func (b *badStore) Load() (Record, error) {
+	return Record{}, errors.New("record unreadable: invalid character")
+}
+
+func TestEngineModeAndOffer(t *testing.T) {
+	e, _, _, _ := newTestEngine(t, ModeAufAnfrage, false)
+	e.cfg.Offered = []Mode{ModeAufAnfrage}
+	resp, _ := e.Command(owner, Request{Cmd: CmdMode, Args: map[string]string{"mode": "staendig"}})
+	if resp.OK || resp.ErrKey != ErrKeyModeNotOffered {
+		t.Fatalf("ständig not offered: %+v", resp)
+	}
+	e.cfg.Offered = []Mode{ModeAufAnfrage, ModeStaendig}
+	resp, _ = e.Command(owner, Request{Cmd: CmdMode, Args: map[string]string{"mode": "staendig"}})
+	if !resp.OK || resp.Mode != ModeStaendig || resp.State != Offen {
+		t.Fatalf("ständig offered: %+v", resp)
+	}
+}
+
+func TestEngineOtherAdminLogged(t *testing.T) {
+	e, _, st, _ := newTestEngine(t, ModeAufAnfrage, false)
+	it := Caller{SID: "S-1-5-21-1000-2000-3000-1010", Class: CallerOtherAdmin}
+	resp, _ := e.Command(it, Request{Cmd: CmdOpen})
+	if !resp.OK {
+		t.Fatalf("her IT's open: %+v", resp)
+	}
+	a := st.rec.AdminActions
+	if len(a) != 1 || a[0].SID != it.SID || a[0].Cmd != CmdOpen {
+		t.Fatalf("admin actions %+v, want her IT's open logged", a)
+	}
+	// Her own commands are not logged as admin actions.
+	e.Command(owner, Request{Cmd: CmdLock})
+	if len(st.rec.AdminActions) != 1 {
+		t.Fatalf("her own command was logged: %+v", st.rec.AdminActions)
+	}
+	// A visitor gets nothing, and nothing is logged.
+	resp, _ = e.Command(Caller{SID: "S-1-5-21-1000-2000-3000-1011", Class: CallerOther}, Request{Cmd: CmdStatus})
+	if resp.OK || resp.ErrKey != ErrKeyNotAllowed {
+		t.Fatalf("visitor status: %+v", resp)
+	}
+}
+
+// After a visit the tamper check runs: a planted drift is shown to her.
+func TestEngineTamperFindingShown(t *testing.T) {
+	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
+	sys.observed = setupFingerprint()
+	sys.observed.RuleEnabled = true // the gate is open: expected
+	sys.observed.ModeAndGrant = "ignored: the engine reads it from the record"
+	sys.observed.AdminMembers = append(sys.observed.AdminMembers, "S-1-5-21-9-9-9-1099")
+	clk.advance(time.Second)
+	sys.procs = []Proc{supportProc(200, clk.t)}
+	e.Tick()
+	clk.advance(time.Second)
+	sys.procs = nil
+	e.Tick()
+	resp, _ := e.Command(owner, Request{Cmd: CmdStatus})
+	if len(resp.Drift) != 1 || resp.Drift[0].Field != "admin_members" {
+		t.Fatalf("drift %+v, want one finding on admin_members", resp.Drift)
+	}
+	// Repair, then the check is clean.
+	sys.observed.AdminMembers = setupFingerprint().AdminMembers
+	resp, _ = e.Command(owner, Request{Cmd: CmdRepair})
+	if !resp.OK || len(resp.Drift) != 0 {
+		t.Fatalf("after repair: %+v", resp)
+	}
+}
+
+// The record on disk changed outside her pipe commands: shown.
+func TestEngineTamperRecordChangedOutside(t *testing.T) {
+	e, sys, st, _ := newTestEngine(t, ModeAufAnfrage, false)
+	sys.observed = setupFingerprint()
+	st.rec.Mode = ModeStaendig // written by someone else, behind the gate's back
+	e.mu.Lock()
+	e.tamperCheck()
+	e.mu.Unlock()
+	d := e.State().Rec.Drift
+	if len(d) != 1 || d[0].Field != "mode_and_grant" {
+		t.Fatalf("drift %+v, want mode_and_grant", d)
+	}
+}
+
+func TestEngineShutdownKeepsGrant(t *testing.T) {
+	e, sys, st, _ := newTestEngine(t, ModeAufAnfrage, true)
+	sys.take()
+	e.Shutdown()
+	if got := sys.take(); !reflect.DeepEqual(got, closeNames) {
+		t.Fatalf("shutdown effects %v, want %v", got, closeNames)
+	}
+	if !st.rec.Grant {
+		t.Fatal("shutdown dropped the grant; it survives the reboot")
+	}
+}
+
+func TestEngineSessionChange(t *testing.T) {
+	e, sys, _, _ := newTestEngine(t, ModeAufAnfrage, false)
+	sys.helperStart = nil
+	// Another user's session never makes her present or starts her helper.
+	e.SessionChange(2, "S-1-5-21-1000-2000-3000-1011", true)
+	if len(sys.helperStart) != 0 {
+		t.Fatal("helper started in another user's session")
+	}
+	e.SessionChange(1, testID.OwnerSID, false)
+	if e.State().Present {
+		t.Fatal("her lock left her present")
+	}
+	e.SessionChange(3, testID.OwnerSID, true)
+	if !e.State().Present || !reflect.DeepEqual(sys.helperStart, []uint32{3}) {
+		t.Fatalf("her unlock: present %t helper %v", e.State().Present, sys.helperStart)
+	}
+}
+
+func TestEngineResponseNeverHoldsGerman(t *testing.T) {
+	e, _, _, _ := newTestEngine(t, ModeAufAnfrage, false)
+	resp, _ := e.Command(Caller{Class: CallerOther}, Request{Cmd: CmdOpen})
+	if !strings.HasPrefix(resp.ErrKey, "fernwartung.fehler.") {
+		t.Fatalf("error %q is not a catalog key", resp.ErrKey)
+	}
+}
