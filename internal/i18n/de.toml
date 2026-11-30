@@ -1117,6 +1117,32 @@ sie = "entfernt"
 du = "konnte nicht entfernt werden"
 sie = "konnte nicht entfernt werden"
 
+# Step 00, script policy and disk space (gi-engine-1, t21 PR #10). {frei} and {noetig} are GB.
+
+[engine.00.skripte_erlaubt]
+du = "Erlaubt"
+sie = "Erlaubt"
+
+[engine.00.skripte_wird_erlaubt]
+du = "Blockiert. Wenn du einverstanden bist, erlaubt das Programm sie nur für dein Konto."
+sie = "Blockiert. Wenn Sie einverstanden sind, erlaubt das Programm sie nur für Ihr Konto."
+
+[engine.00.skripte_gesperrt]
+du = "Gesperrt durch eine Richtlinie ({grund}). Ändern kann das nur, wer diesen Laptop verwaltet."
+sie = "Gesperrt durch eine Richtlinie ({grund}). Ändern kann das nur, wer diesen Computer verwaltet."
+
+[engine.00.speicher_genug]
+du = "{frei} GB frei"
+sie = "{frei} GB frei"
+
+[engine.00.speicher_knapp]
+du = "{frei} GB frei. Das reicht, wird aber mit der Zeit knapp."
+sie = "{frei} GB frei. Das reicht, wird aber mit der Zeit knapp."
+
+[engine.00.speicher_zu_wenig]
+du = "Nur {frei} GB frei. Es braucht mindestens {noetig} GB. Mach zuerst Platz, dann geht es weiter."
+sie = "Nur {frei} GB frei. Es braucht mindestens {noetig} GB. Bitte schaffen Sie zuerst Platz, dann geht es weiter."
+
 # ---------------------------------------------------------------------------
 # Engine lines, steps 10, 45 and 50. Keys and args from gi-engine-1
 # (t21, feat/gi-engine-protocol 5eb4409).
