@@ -37,11 +37,15 @@ func main() {
 	// --yes runs the installer non-interactively. Requires --tier. Auth key
 	// must already be in config.toml or supplied via JULES_API_KEY env var.
 	yesFlag := flag.Bool("yes", false, "Non-interactive mode: skip all prompts. Requires --tier and a pre-existing API key.")
+	engineExtractFlag := flag.Bool("engine-extract", false, `Diagnostics: write the Windows engine to %LOCALAPPDATA%\JulesSolutions\installer\engine\<version>, verify it and print where`)
 	flag.Parse()
 
 	if *versionFlag || *vFlag {
 		fmt.Println("jules-setup", version.String())
 		os.Exit(0)
+	}
+	if *engineExtractFlag {
+		os.Exit(runEngineExtract(os.Stdout, os.Stderr))
 	}
 
 	// Resolve --tier flag → canonical config.Tier value.
