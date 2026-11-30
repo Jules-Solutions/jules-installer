@@ -36,6 +36,17 @@ jobs:
         # -short skips any test that does network work (runner upgrade test).
         run: go test -short ./...
 
+      - name: go vet + build, the window (Wails tags)
+        # The window compiles only with -tags desktop,production: without them
+        # Wails shows an English message box, so it is never built without.
+        # CGO stays off: Wails' Windows backend is pure Go.
+        if: runner.os == 'Windows'
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go vet -tags desktop,production ./internal/gui/ ./cmd/gi-preview/
+          go build -tags desktop,production -ldflags "-H windowsgui" -o gi-preview.exe ./cmd/gi-preview
+
   cross-compile:
     name: Cross-compile matrix (smoke)
     runs-on: ubuntu-latest
@@ -61,5 +72,16 @@ jobs:
             echo "--- Building $OS/$ARCH ---"
             env CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" \
               go build -ldflags="-s -w" -o "$OUT" ./cmd/jules-setup
+            ls -la "$OUT"
+          done
+
+      - name: Build the window for Windows from Linux (no CGO)
+        # The guided installer's window (Wails v2, WebView2) cross-compiles
+        # with CGO off, so the release can stay on ubuntu (package task t28).
+        run: |
+          set -euo pipefail
+          for ARCH in amd64 arm64; do
+            OUT="dist-ci/gi-preview_windows_${ARCH}.exe"
+            env CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH"               go build -tags desktop,production -ldflags="-s -w -H windowsgui" -o "$OUT" ./cmd/gi-preview
             ls -la "$OUT"
           done

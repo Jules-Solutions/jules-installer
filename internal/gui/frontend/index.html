@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title></title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Every text on this page comes from the view model the Go side builds
+       from the catalog (internal/i18n/de.toml). This file holds no text. -->
+  <div id="busy" class="busy" hidden></div>
+  <div class="frame">
+    <nav id="rail" class="rail"></nav>
+    <main class="main">
+      <header class="head">
+        <p id="eyebrow" class="eyebrow"></p>
+        <h1 id="title" class="title"></h1>
+      </header>
+      <section id="blocks" class="blocks"></section>
+    </main>
+  </div>
+  <footer id="actions" class="actions"></footer>
+  <div id="dialog" class="dialog" hidden>
+    <div class="dialog-box">
+      <div id="dialog-body"></div>
+      <div id="dialog-actions" class="dialog-actions"></div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

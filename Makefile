@@ -1,4 +1,4 @@
-.PHONY: build run test lint clean
+.PHONY: build run test lint clean preview window
 
 VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
@@ -22,3 +22,13 @@ lint:
 
 clean:
 	rm -rf bin/
+
+# The guided installer's window, without the engine (internal/guidemo replays a run).
+# preview: the page in a browser at http://127.0.0.1:8471/?scene=<page>&a=du|sie
+preview:
+	go run ./cmd/gi-preview -serve 127.0.0.1:8471
+
+# window: the real WebView2 window (Windows); the manifest is embedded first.
+window:
+	go run ./tools/winres -manifest build/windows/jules-installer.exe.manifest cmd/gi-preview
+	CGO_ENABLED=0 go build -tags desktop,production -ldflags "-H windowsgui" -o bin/gi-preview.exe ./cmd/gi-preview
