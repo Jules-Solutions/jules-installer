@@ -28,22 +28,20 @@ func (b *asideStore) MoveAside(time.Time) (string, error) {
 	return "state.json.unreadable-test", nil
 }
 
-// Finding 1: a firewall call that hangs never stops the watch, her Sperren
-// or the rest of the close. The rule step times out, the next close steps
-// still run, and sshd ends stopped within the bound.
+// Finding 1 and r5: a firewall call that hangs never stops the watch, her
+// Sperren or the rest of the close. The hung block step holds the next step
+// back only for its head start, never for its deadline; sshd still stops.
 func TestEngineBlockedRuleKeepsWatchAndLock(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
 	clk.advance(time.Second)
-	sys.mu.Lock()
-	sys.procs = []Proc{supportProc(200, clk.t)}
-	sys.mu.Unlock()
+	sys.setSessions(200)
 	e.Tick()
 	settle(e, sys)
 
 	release := make(chan struct{})
 	defer close(release)
 	sys.mu.Lock()
-	sys.block = map[string]chan struct{}{string(ActRuleOff): release}
+	sys.block = map[string]chan struct{}{string(ActBlockOn): release}
 	sys.mu.Unlock()
 
 	start := time.Now()
@@ -64,16 +62,32 @@ func TestEngineBlockedRuleKeepsWatchAndLock(t *testing.T) {
 			t.Fatalf("a tick and a status took %s while an effect hung", d)
 		}
 	}
-	got := settle(e, sys)
-	want := []string{"banner-off", string(ActRuleOff), string(ActEndSupportProcesses), string(ActSshdStop), "observe"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("effects %v, want %v (the hung rule step timed out, the rest ran)", got, want)
+	if !e.Drain(5 * time.Second) {
+		t.Fatal("the effect worker did not settle")
 	}
-	sys.mu.Lock()
-	logged := strings.Join(sys.logs, "\n")
-	sys.mu.Unlock()
-	if !strings.Contains(logged, string(ActRuleOff)+" failed") || !strings.Contains(logged, ErrTimeout.Error()) {
-		t.Fatalf("the timeout was not logged: %q", logged)
+	// The hung block step held the process end back only for its head
+	// start (50 ms here), not for its deadline (200 ms).
+	if gap := sys.gapBetween(string(ActBlockOn), string(ActEndSupportProcesses)); gap > 150*time.Millisecond {
+		t.Fatalf("the process end waited %s for the hung block step", gap)
+	}
+	got := sys.take()
+	want := append(append([]string{"banner-off"}, closeNames...), "observe")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("effects %v, want %v (the hung block step left behind, the rest ran)", got, want)
+	}
+	logged := func() string {
+		sys.mu.Lock()
+		defer sys.mu.Unlock()
+		return strings.Join(sys.logs, "\n")
+	}
+	if !strings.Contains(logged(), string(ActBlockOn)+" still running after") {
+		t.Fatalf("the hung step was not logged: %q", logged())
+	}
+	// Its deadline still ends it, and the failure is logged late.
+	for deadline := time.Now().Add(2 * time.Second); !strings.Contains(logged(), string(ActBlockOn)+" failed"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hung step's timeout was never logged: %q", logged())
+		}
 	}
 }
 
@@ -105,7 +119,7 @@ func TestEngineDeafWhileObserveHangs(t *testing.T) {
 // read bound for it.
 func TestEngineHungReadCountsAsDeaf(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
-	hang := &hangingProcs{fakeSystem: sys, release: make(chan struct{})}
+	hang := &hangingConns{fakeSystem: sys, release: make(chan struct{})}
 	defer close(hang.release)
 	e.sys = hang
 	for i := 0; i < 11; i++ {
@@ -113,7 +127,7 @@ func TestEngineHungReadCountsAsDeaf(t *testing.T) {
 		start := time.Now()
 		e.Tick()
 		if d := time.Since(start); d > testTimeouts.Read+150*time.Millisecond {
-			t.Fatalf("a tick took %s with a hung process read", d)
+			t.Fatalf("a tick took %s with a hung TCP table read", d)
 		}
 	}
 	if c := e.State(); c.State() != Zu || c.Rec.LastClose != ReasonWatchDeaf {
@@ -122,12 +136,12 @@ func TestEngineHungReadCountsAsDeaf(t *testing.T) {
 	settle(e, sys)
 }
 
-type hangingProcs struct {
+type hangingConns struct {
 	*fakeSystem
 	release chan struct{}
 }
 
-func (h *hangingProcs) Processes() ([]Proc, error) {
+func (h *hangingConns) Conns() ([]TCPConn, error) {
 	<-h.release
 	return nil, nil
 }
@@ -189,14 +203,10 @@ func TestEngineHistoryPaging(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
 	for i := 0; i < 25; i++ {
 		clk.advance(time.Second)
-		sys.mu.Lock()
-		sys.procs = []Proc{supportProc(uint32(300+i), clk.t)}
-		sys.mu.Unlock()
+		sys.setSessions(300 + i)
 		e.Tick()
 		clk.advance(time.Second)
-		sys.mu.Lock()
-		sys.procs = nil
-		sys.mu.Unlock()
+		sys.setSessions()
 		e.Tick()
 	}
 	settle(e, sys)
@@ -222,14 +232,10 @@ func TestEngineAbsenceAckByCount(t *testing.T) {
 	e.SessionChange(1, testID.OwnerSID, false)
 	for i := 0; i < 3; i++ {
 		clk.advance(time.Second)
-		sys.mu.Lock()
-		sys.procs = []Proc{supportProc(uint32(400+i), clk.t)}
-		sys.mu.Unlock()
+		sys.setSessions(400 + i)
 		e.Tick()
 		clk.advance(time.Second)
-		sys.mu.Lock()
-		sys.procs = nil
-		sys.mu.Unlock()
+		sys.setSessions()
 		e.Tick()
 	}
 	settle(e, sys)
@@ -296,9 +302,7 @@ func TestEngineCorruptRecordKeptAndShown(t *testing.T) {
 func TestEngineTrennenRunsTamperCheck(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
 	clk.advance(time.Second)
-	sys.mu.Lock()
-	sys.procs = []Proc{supportProc(200, clk.t)}
-	sys.mu.Unlock()
+	sys.setSessions(200)
 	e.Tick()
 	settle(e, sys)
 	e.Command(owner, Request{Cmd: CmdLock, Args: map[string]string{"reason": ReasonTrennen}})
@@ -348,11 +352,84 @@ func TestEngineLockOvertakesHungOpen(t *testing.T) {
 	e.Command(owner, Request{Cmd: CmdLock})
 	got := settle(e, sys)
 	for _, c := range got {
-		if c == string(ActRuleOn) {
+		if c == string(ActBlockOff) {
 			t.Fatalf("effects %v: the rule was enabled after her Sperren", got)
 		}
 	}
 	if want := append([]string{string(ActSshdStart)}, closeNames...); !reflect.DeepEqual(got, want) {
 		t.Fatalf("effects %v, want %v", got, want)
+	}
+}
+
+// r5 (P7): a connection without an accept line (a port probe, a refused
+// key) opens no visit and raises no banner; it becomes a session once its
+// accept line arrives.
+func TestEngineProbeIsNoSession(t *testing.T) {
+	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
+	sys.mu.Lock()
+	sys.tcp = []TCPConn{{Remote: testRemote, Port: 50100}}
+	sys.mu.Unlock()
+	clk.advance(time.Second)
+	e.Tick()
+	if c := e.State(); c.State() != Offen || c.Rec.Visit != nil {
+		t.Fatalf("a probe: state %s visit %+v, want offen and no visit", c.State(), c.Rec.Visit)
+	}
+	sys.mu.Lock()
+	sys.accepts = []Accepted{{User: SupportUser, Remote: testRemote, Port: 50100}}
+	sys.mu.Unlock()
+	clk.advance(time.Second)
+	e.Tick()
+	if c := e.State(); c.State() != Verbunden || c.Rec.Visit == nil || c.Rec.Visit.Conns[0].Remote != testRemote {
+		t.Fatalf("after its accept line: state %s visit %+v, want verbunden", c.State(), c.Rec.Visit)
+	}
+	// Another account's accept line confirms nothing.
+	sys.mu.Lock()
+	sys.tcp = append(sys.tcp, TCPConn{Remote: testRemote, Port: 50101})
+	sys.accepts = []Accepted{{User: "anna", Remote: testRemote, Port: 50101}}
+	sys.mu.Unlock()
+	clk.advance(time.Second)
+	e.Tick()
+	if n := e.State().Rec.Visit.activeCount(); n != 1 {
+		t.Fatalf("%d active connections, want 1 (anna's login is not Jules's)", n)
+	}
+	settle(e, sys)
+}
+
+// r5: a session ends with its TCP connection, and when no connection to
+// port 22 is left, jules-support's processes are swept (a shell outlives
+// its sshd); while one is left, nothing is swept.
+func TestEngineSweepWhenLastConnectionEnds(t *testing.T) {
+	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
+	count := func(calls []string, name string) int {
+		n := 0
+		for _, c := range calls {
+			if c == name {
+				n++
+			}
+		}
+		return n
+	}
+	clk.advance(time.Second)
+	sys.setSessions(200, 201)
+	e.Tick()
+	settle(e, sys)
+	clk.advance(time.Second)
+	sys.setSessions(201)
+	e.Tick()
+	if got := settle(e, sys); count(got, string(ActEndSupportProcesses)) != 0 {
+		t.Fatalf("swept with a connection left: %v", got)
+	}
+	if n := e.State().Rec.Visit.activeCount(); n != 1 {
+		t.Fatalf("%d active connections after one ended, want 1", n)
+	}
+	clk.advance(time.Second)
+	sys.setSessions()
+	e.Tick()
+	got := settle(e, sys)
+	if count(got, string(ActEndSupportProcesses)) != 1 {
+		t.Fatalf("effects %v, want one sweep when the last connection ended", got)
+	}
+	if c := e.State(); c.State() != Offen || c.Rec.Visit != nil {
+		t.Fatalf("state %s visit %+v, want offen with the visit closed", c.State(), c.Rec.Visit)
 	}
 }

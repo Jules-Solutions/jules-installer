@@ -44,9 +44,10 @@ func TestProcessesReadsSelf(t *testing.T) {
 	t.Fatalf("this process (%d) is not in the list of %d processes", self, len(procs))
 }
 
-// The session watch's read asks for the token user only of sshd images.
-func TestProcessesWatchReadsOnlySessionImages(t *testing.T) {
-	procs, err := processes(IsSessionImage) // the selector Processes uses; its user check is SessionUsersRead, tested on every OS
+// The sweep's read asks for the token user only of the images it selects.
+func TestProcessesReadsOnlySelected(t *testing.T) {
+	sel := func(image string) bool { return strings.EqualFold(image, "svchost.exe") }
+	procs, err := processes(sel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,10 +55,25 @@ func TestProcessesWatchReadsOnlySessionImages(t *testing.T) {
 		t.Fatalf("only %d processes read", len(procs))
 	}
 	for _, p := range procs {
-		if p.UserSID != "" && !contains(SessionImages, strings.ToLower(p.Image)) {
-			t.Fatalf("%s (%d) read its user although it is not a session image", p.Image, p.PID)
+		if p.UserSID != "" && !sel(p.Image) {
+			t.Fatalf("%s (%d) read its user although it was not selected", p.Image, p.PID)
 		}
 	}
+}
+
+// The TCP table read works without elevation and returns only established
+// connections to port 22 (on a dev machine usually none).
+func TestConnsRead(t *testing.T) {
+	conns, err := (&winSystem{}).Conns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range conns {
+		if c.Remote == "" || c.Port < 1 || c.Port > 65535 {
+			t.Fatalf("connection read as %+v", c)
+		}
+	}
+	t.Logf("%d established connections to port 22", len(conns))
 }
 
 // EventLog runs on every Windows; the least-rights status read sees it.
@@ -73,16 +89,16 @@ func TestEventLogRunningRead(t *testing.T) {
 // PowerShell 5.1 writes a one-element array as a bare value.
 func TestParseRuleReading(t *testing.T) {
 	cases := map[string]ruleReading{
-		`{"enabled":false,"remote":"100.64.0.0/10","others":[]}`:                                             {Enabled: false, Remote: []string{"100.64.0.0/10"}},
-		`{"enabled":true,"remote":["100.64.0.0/10","fd7a:115c:a1e0::/48"],"others":"OpenSSH-Server-In-TCP"}`: {Enabled: true, Remote: []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}, Others: []string{"OpenSSH-Server-In-TCP"}},
-		`{"enabled":false,"remote":null,"others":null}`:                                                      {},
+		`{"enabled":false,"remote":"100.64.0.0/10","others":[]}`:                                                                            {Enabled: false, Remote: []string{"100.64.0.0/10"}},
+		`{"enabled":true,"shape":"Inbound Block TCP 22","remote":["100.64.0.0/10","fd7a:115c:a1e0::/48"],"others":"OpenSSH-Server-In-TCP"}`: {Enabled: true, Shape: "Inbound Block TCP 22", Remote: []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}, Others: []string{"OpenSSH-Server-In-TCP"}},
+		`{"enabled":false,"remote":null,"others":null}`:                                                                                     {},
 	}
 	for in, want := range cases {
 		got, err := parseRuleReading(in)
 		if err != nil {
 			t.Fatalf("%s: %v", in, err)
 		}
-		if got.Enabled != want.Enabled || strings.Join(got.Remote, ",") != strings.Join(want.Remote, ",") || strings.Join(got.Others, ",") != strings.Join(want.Others, ",") {
+		if got.Enabled != want.Enabled || got.Shape != want.Shape || strings.Join(got.Remote, ",") != strings.Join(want.Remote, ",") || strings.Join(got.Others, ",") != strings.Join(want.Others, ",") {
 			t.Errorf("%s: %+v, want %+v", in, got, want)
 		}
 	}

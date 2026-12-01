@@ -94,10 +94,17 @@ type Event struct {
 type ActionKind string
 
 const (
-	ActSshdStart           ActionKind = "sshd-start"
-	ActSshdStop            ActionKind = "sshd-stop"
-	ActRuleOn              ActionKind = "rule-on"
-	ActRuleOff             ActionKind = "rule-off"
+	ActSshdStart ActionKind = "sshd-start"
+	ActSshdStop  ActionKind = "sshd-stop"
+	// The firewall rule is a BLOCK rule (support-gate.md r5, setup item 6):
+	// "Jules Fernwartung (SSH) sperren" ON means closed. tailscaled keeps its
+	// own "Tailscale-In" allow rule, so an allow rule of ours would gate nothing.
+	ActBlockOn  ActionKind = "block-on"
+	ActBlockOff ActionKind = "block-off"
+	// ActSweep ends jules-support's processes a second time: the last close
+	// step, and whenever no connection to port 22 is left (a session's shell
+	// outlives its sshd).
+	ActSweep               ActionKind = "sweep"
 	ActEndSupportProcesses ActionKind = "end-support-processes"
 	ActBannerOn            ActionKind = "banner-on"
 	ActBannerOff           ActionKind = "banner-off"

@@ -10,16 +10,17 @@ import (
 )
 
 // testTimeouts are short bounds for the engine under test.
-var testTimeouts = Timeouts{Effect: 200 * time.Millisecond, Observe: 500 * time.Millisecond, Read: 200 * time.Millisecond, Shutdown: 3 * time.Second}
+var testTimeouts = Timeouts{Effect: 200 * time.Millisecond, Observe: 500 * time.Millisecond, Read: 200 * time.Millisecond, Shutdown: 3 * time.Second, HeadStart: 50 * time.Millisecond}
 
 // fakeSystem records every effect in order and plays back readings. The
 // effect worker calls it from its own goroutine, so it locks.
 type fakeSystem struct {
 	mu          sync.Mutex
 	calls       []string
+	callAt      []time.Time
 	eventLogOn  bool
-	procs       []Proc
-	procErr     error
+	tcp         []TCPConn
+	tcpErr      error
 	accepts     []Accepted
 	acceptErr   error
 	fail        map[string]error         // effect name -> error
@@ -34,6 +35,7 @@ type fakeSystem struct {
 func (f *fakeSystem) effect(name string) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, name)
+	f.callAt = append(f.callAt, time.Now())
 	b := f.block[name]
 	err := f.fail[name]
 	f.mu.Unlock()
@@ -48,21 +50,58 @@ func (f *fakeSystem) SshdStop() error  { return f.effect(string(ActSshdStop)) }
 func (f *fakeSystem) EndSupportProcesses() error {
 	return f.effect(string(ActEndSupportProcesses))
 }
-func (f *fakeSystem) RuleEnable(on bool) error {
+func (f *fakeSystem) Block(on bool) error {
 	if on {
-		return f.effect(string(ActRuleOn))
+		return f.effect(string(ActBlockOn))
 	}
-	return f.effect(string(ActRuleOff))
+	return f.effect(string(ActBlockOff))
 }
 func (f *fakeSystem) EventLogRunning() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.eventLogOn
 }
-func (f *fakeSystem) Processes() ([]Proc, error) {
+func (f *fakeSystem) Conns() ([]TCPConn, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]Proc(nil), f.procs...), f.procErr
+	return append([]TCPConn(nil), f.tcp...), f.tcpErr
+}
+
+// testRemote is the tailnet address the fake sessions come from.
+const testRemote = "100.101.102.103"
+
+// setSessions makes the given source ports the established connections to
+// port 22, each new one with its accept line, as Jules's logins would.
+func (f *fakeSystem) setSessions(ports ...int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	had := map[int]bool{}
+	for _, c := range f.tcp {
+		had[c.Port] = true
+	}
+	f.tcp = nil
+	for _, p := range ports {
+		f.tcp = append(f.tcp, TCPConn{Remote: testRemote, Port: p})
+		if !had[p] {
+			f.accepts = append(f.accepts, Accepted{User: SupportUser, Remote: testRemote, Port: p})
+		}
+	}
+}
+
+// gapBetween is the time from the first call of a to the first call of b.
+func (f *fakeSystem) gapBetween(a, b string) time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ta, tb time.Time
+	for i, c := range f.calls {
+		if c == a && ta.IsZero() {
+			ta = f.callAt[i]
+		}
+		if c == b && tb.IsZero() {
+			tb = f.callAt[i]
+		}
+	}
+	return tb.Sub(ta)
 }
 func (f *fakeSystem) Accepts() ([]Accepted, error) {
 	f.mu.Lock()
@@ -113,7 +152,7 @@ func (f *fakeSystem) take() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := f.calls
-	f.calls = nil
+	f.calls, f.callAt = nil, nil
 	return c
 }
 
@@ -154,10 +193,15 @@ type clock struct{ t time.Time }
 func (c *clock) now() time.Time          { return c.t }
 func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
+// names maps effects to the fake's call names; the sweep is a second
+// EndSupportProcesses on the machine.
 func names(ks ...ActionKind) []string {
 	out := make([]string, len(ks))
 	for i, k := range ks {
 		out[i] = string(k)
+		if k == ActSweep {
+			out[i] = string(ActEndSupportProcesses)
+		}
 	}
 	return out
 }
@@ -166,10 +210,6 @@ var (
 	closeNames = names(CloseOrder...)
 	openNames  = names(OpenOrder...)
 )
-
-func supportProc(pid uint32, started time.Time) Proc {
-	return Proc{PID: pid, PPID: 100, Image: "sshd.exe", UserSID: testID.SupportSID, Started: started}
-}
 
 // newTestEngine boots an engine with her record, arms and heals the watch,
 // and makes her present. The setup fingerprint matches the fake machine.
@@ -217,7 +257,7 @@ func TestEngineFlowAufAnfrage(t *testing.T) {
 	// Jules connects.
 	clk.advance(time.Second)
 	sys.accepts = []Accepted{{User: SupportUser, Remote: "100.101.102.103", Port: 50000}}
-	sys.procs = []Proc{supportProc(200, clk.t)}
+	sys.setSessions(200)
 	e.Tick()
 	if got := settle(e, sys); !reflect.DeepEqual(got, []string{"banner-on"}) {
 		t.Fatalf("connect effects %v, want [banner-on]", got)
@@ -265,12 +305,13 @@ func TestEngineFlowAufAnfrage(t *testing.T) {
 		t.Fatalf("tamper check found drift on an unchanged machine: %+v", c.Rec.Drift)
 	}
 
-	// The session goes away on the machine: nothing more happens.
-	sys.procs = nil
+	// The session's connection goes away on the machine: no state change,
+	// only the sweep of what is left of jules-support (support-gate.md r5).
+	sys.setSessions()
 	clk.advance(time.Second)
 	e.Tick()
-	if got := settle(e, sys); len(got) != 0 {
-		t.Fatalf("the ended session caused effects: %v", got)
+	if got := settle(e, sys); !reflect.DeepEqual(got, []string{string(ActEndSupportProcesses)}) {
+		t.Fatalf("the ended connection caused effects %v, want only the sweep", got)
 	}
 }
 
@@ -281,7 +322,7 @@ func TestEngineUnwritableRecordStaysClosed(t *testing.T) {
 	st.saveErr = errors.New("disk full")
 	e.Command(owner, Request{Cmd: CmdOpen})
 	got := settle(e, sys)
-	if containsStr(got, string(ActSshdStart)) || containsStr(got, string(ActRuleOn)) {
+	if containsStr(got, string(ActSshdStart)) || containsStr(got, string(ActBlockOff)) {
 		t.Fatalf("opened although the record could not be written: %v", got)
 	}
 	if !reflect.DeepEqual(got, closeNames) {
@@ -314,7 +355,7 @@ func TestEngineUnwritableRecordStaysClosed(t *testing.T) {
 func TestEngineOpenFailureRetriesSlowlyInStaendig(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeStaendig, false)
 	settle(e, sys)
-	sys.fail = map[string]error{string(ActRuleOn): errors.New("rule not found")}
+	sys.fail = map[string]error{string(ActBlockOff): errors.New("rule not found")}
 	e.Command(owner, Request{Cmd: CmdLock})
 	e.Command(owner, Request{Cmd: CmdOpen})
 	settle(e, sys)
@@ -345,7 +386,7 @@ func containsStr(xs []string, s string) bool {
 // An opening step that fails closes the gate (fail closed).
 func TestEngineOpenFailureCloses(t *testing.T) {
 	e, sys, _, _ := newTestEngine(t, ModeAufAnfrage, false)
-	sys.fail = map[string]error{string(ActRuleOn): errors.New("rule not found")}
+	sys.fail = map[string]error{string(ActBlockOff): errors.New("rule not found")}
 	e.Command(owner, Request{Cmd: CmdOpen})
 	got := settle(e, sys)
 	want := append(append([]string{}, openNames...), closeNames...)
@@ -385,7 +426,7 @@ func TestEngineDeafWatchCloses(t *testing.T) {
 func TestEngineHelperUnreachableCloses(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
 	clk.advance(time.Second)
-	sys.procs = []Proc{supportProc(200, clk.t)}
+	sys.setSessions(200)
 	e.Tick()
 	settle(e, sys)
 	// The grace runs from the first tick that sees the connection.
@@ -501,14 +542,14 @@ func TestEngineOtherAdminLogged(t *testing.T) {
 func TestEngineTamperFindingShown(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
 	sys.observed = setupFingerprint()
-	sys.observed.RuleEnabled = true // the gate is open: expected
+	sys.observed.BlockEnabled = false // the gate is open: the block rule off, as expected
 	sys.observed.ModeAndGrant = "ignored: the engine reads it from the record"
 	sys.observed.AdminMembers = append(sys.observed.AdminMembers, "S-1-5-21-9-9-9-1099")
 	clk.advance(time.Second)
-	sys.procs = []Proc{supportProc(200, clk.t)}
+	sys.setSessions(200)
 	e.Tick()
 	clk.advance(time.Second)
-	sys.procs = nil
+	sys.setSessions()
 	e.Tick()
 	settle(e, sys) // the visit's tamper check runs in the effect worker
 	resp, _ := e.Command(owner, Request{Cmd: CmdStatus})
@@ -527,9 +568,9 @@ func TestEngineTamperFindingShown(t *testing.T) {
 		t.Fatalf("after repair: %+v", resp)
 	}
 	// Repair restores the rule as the current state wants it: the gate is
-	// open (a grant), so the rule stays enabled; the setup's own value
-	// (disabled) would have closed her open access behind her back.
-	if sys.repaired == nil || !sys.repaired.RuleEnabled || sys.repaired.SshdConfigSHA256 != setupFingerprint().SshdConfigSHA256 {
+	// open (a grant), so the block rule stays off; the setup's own value
+	// (on) would have closed her open access behind her back.
+	if sys.repaired == nil || sys.repaired.BlockEnabled || sys.repaired.SshdConfigSHA256 != setupFingerprint().SshdConfigSHA256 {
 		t.Fatalf("repair asked for %+v", sys.repaired)
 	}
 }

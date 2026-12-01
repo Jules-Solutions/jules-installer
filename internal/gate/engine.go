@@ -56,9 +56,10 @@ type Engine struct {
 	tmo        Timeouts
 	core       Core
 	watch      Watch
-	sessions   []Conn // the last reading of jules-support's sessions
-	remote     string // the remote address of the latest accept line, for the next session
-	herSession uint32 // her session id while she is known present, for sign-out events without a user
+	sessions   []Conn               // the last reading of jules-support's sessions
+	confirmed  map[string]time.Time // accept lines of jules-support by remote address and port, when read
+	lastConns  int                  // connections to port 22 at the last reading
+	herSession uint32               // her session id while she is known present, for sign-out events without a user
 	herKnown   bool
 
 	qmu     sync.Mutex
@@ -67,7 +68,7 @@ type Engine struct {
 	stopped bool
 	wake    chan struct{}
 
-	procBusy, acceptBusy, evlogBusy atomic.Bool // a read still running from an earlier tick
+	connBusy, acceptBusy, evlogBusy atomic.Bool // a read still running from an earlier tick
 }
 
 // NewEngine loads the record, starts the effect worker and handles the
@@ -78,7 +79,7 @@ func NewEngine(cfg Config, sys System, store RecordStore, now func() time.Time, 
 	if now == nil {
 		now = time.Now
 	}
-	e := &Engine{cfg: cfg, sys: sys, store: store, now: now, tmo: DefaultTimeouts, wake: make(chan struct{}, 1)}
+	e := &Engine{cfg: cfg, sys: sys, store: store, now: now, tmo: DefaultTimeouts, wake: make(chan struct{}, 1), confirmed: map[string]time.Time{}}
 	if len(tmo) > 0 {
 		e.tmo = tmo[0]
 	}
@@ -141,14 +142,20 @@ func read[T any](busy *atomic.Bool, d time.Duration, f func() (T, error)) (T, er
 	}
 }
 
+// ConfirmKeep is how long an accept line waits for its TCP connection to
+// show in the table (the accept event comes about 1 s after the connect, P7).
+const ConfirmKeep = 30 * time.Second
+
 // Tick reads the machine once, outside the lock and within the read bound:
-// EventLog's state (to arm the watch), the process list and the event
-// source. Then, under the lock, it feeds the watch's verdict and the
-// sessions that appeared or ended. The service calls it every second.
+// EventLog's state (to arm the watch), the TCP connections to port 22 and
+// the accept lines. Then, under the lock, it feeds the watch's verdict and
+// the sessions that appeared or ended (a connection confirmed by an accept
+// line, support-gate.md r5), and sweeps jules-support's processes when the
+// last connection to port 22 is gone. The service calls it every second.
 func (e *Engine) Tick() error {
 	now := e.now()
 	evlog, eerr := read(&e.evlogBusy, e.tmo.Read, func() (bool, error) { return e.sys.EventLogRunning(), nil })
-	procs, perr := read(&e.procBusy, e.tmo.Read, e.sys.Processes)
+	conns, cerr := read(&e.connBusy, e.tmo.Read, e.sys.Conns)
 	accepts, aerr := read(&e.acceptBusy, e.tmo.Read, e.sys.Accepts)
 
 	e.mu.Lock()
@@ -157,29 +164,42 @@ func (e *Engine) Tick() error {
 	if !e.watch.Armed() && eerr == nil && evlog {
 		e.watch.Arm(now)
 	}
-	e.watch.ProcRead(perr == nil, now)
+	e.watch.ConnRead(cerr == nil, now)
 	e.watch.SourceRead(aerr == nil, now)
 	for _, a := range accepts {
 		if a.User == SupportUser {
-			e.remote = a.Remote
+			e.confirmed[connKey(a.Remote, a.Port)] = now
 		}
 	}
 	for _, k := range e.watch.Evaluate(now, e.core.State() == Verbunden, e.core.Present) {
 		errs = append(errs, e.handle(Event{Kind: k, At: now}))
 	}
-	if perr == nil {
-		cur := SupportSessions(procs, e.cfg.SupportSID)
+	if cerr == nil {
+		cur := Sessions(conns, e.confirmed)
 		started, ended := DiffSessions(e.sessions, cur)
 		e.sessions = cur
 		for _, c := range started {
-			if c.Remote == "" {
-				c.Remote = e.remote
-			}
 			errs = append(errs, e.handle(Event{Kind: EvSessionStarted, At: now, Conn: c}))
 		}
 		for _, c := range ended {
+			delete(e.confirmed, c.ID) // a new connection needs its own accept line
 			errs = append(errs, e.handle(Event{Kind: EvSessionEnded, At: now, Conn: c}))
 		}
+		live := make(map[string]bool, len(conns))
+		for _, c := range conns {
+			live[c.Key()] = true
+		}
+		for k, at := range e.confirmed {
+			if !live[k] && now.Sub(at) > ConfirmKeep {
+				delete(e.confirmed, k)
+			}
+		}
+		// "Whenever no TCP connection is left, the gate sweeps every
+		// remaining jules-support process": a session's shell outlives its sshd.
+		if len(conns) == 0 && e.lastConns > 0 {
+			e.enqueue([]Action{{Kind: ActSweep}})
+		}
+		e.lastConns = len(conns)
 	}
 	return errors.Join(errs...)
 }
@@ -397,16 +417,16 @@ func (e *Engine) handle(ev Event) error {
 
 // enqueue queues effects in Step's order. A close overtakes every opening
 // step not yet started: after a failed sshd start, or her Sperren while an
-// opening step hangs, the rule is never enabled behind the close.
+// opening step hangs, the block rule is never turned off behind the close.
 func (e *Engine) enqueue(acts []Action) {
 	if len(acts) == 0 {
 		return
 	}
 	e.qmu.Lock()
-	if hasAction(acts, ActRuleOff) || hasAction(acts, ActSshdStop) {
+	if hasAction(acts, ActBlockOn) || hasAction(acts, ActSshdStop) {
 		kept := e.queue[:0]
 		for _, a := range e.queue {
-			if a.Kind != ActSshdStart && a.Kind != ActRuleOn {
+			if !isOpenStep(a.Kind) {
 				kept = append(kept, a)
 			}
 		}
@@ -467,21 +487,21 @@ func (e *Engine) Drain(d time.Duration) bool {
 	}
 }
 
-// run applies one effect within its bound. A failed close step is logged
-// and the queue goes on with the next one; a failed opening step closes.
+// run applies one effect. A close step runs within its own deadline and the
+// queue goes on after at most HeadStart, so a hung step never holds the next
+// one back (support-gate.md r5); its late failure is logged. An opening step
+// runs within its bound, and its failure closes.
 func (e *Engine) run(a Action) {
+	if isCloseStep(a.Kind) {
+		e.closeStep(a)
+		return
+	}
 	var err error
 	switch a.Kind {
 	case ActSshdStart:
 		err = boundedErr(e.tmo.Effect, e.sys.SshdStart)
-	case ActSshdStop:
-		err = boundedErr(e.tmo.Effect, e.sys.SshdStop)
-	case ActRuleOn:
-		err = boundedErr(e.tmo.Effect, func() error { return e.sys.RuleEnable(true) })
-	case ActRuleOff:
-		err = boundedErr(e.tmo.Effect, func() error { return e.sys.RuleEnable(false) })
-	case ActEndSupportProcesses:
-		err = boundedErr(e.tmo.Effect, e.sys.EndSupportProcesses)
+	case ActBlockOff:
+		err = boundedErr(e.tmo.Effect, func() error { return e.sys.Block(false) })
 	case ActBannerOn, ActBannerOff:
 		var b *Banner
 		if a.Kind == ActBannerOn {
@@ -499,8 +519,41 @@ func (e *Engine) run(a Action) {
 		return
 	}
 	e.sys.Log(fmt.Sprintf("%s failed: %v", a.Kind, err))
-	if a.Kind == ActSshdStart || a.Kind == ActRuleOn {
+	if isOpenStep(a.Kind) {
 		e.fault("open-failed")
+	}
+}
+
+// closeStep runs one close step within its deadline, waiting for it at most
+// HeadStart before the queue goes on.
+func (e *Engine) closeStep(a Action) {
+	var f func() error
+	switch a.Kind {
+	case ActBlockOn:
+		f = func() error { return e.sys.Block(true) }
+	case ActEndSupportProcesses, ActSweep:
+		f = e.sys.EndSupportProcesses
+	case ActSshdStop:
+		f = e.sys.SshdStop
+	default:
+		return
+	}
+	done := make(chan error, 1)
+	go func() { done <- boundedErr(e.tmo.Effect, f) }()
+	t := time.NewTimer(e.tmo.HeadStart)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			e.sys.Log(fmt.Sprintf("%s failed: %v", a.Kind, err))
+		}
+	case <-t.C:
+		e.sys.Log(fmt.Sprintf("%s still running after %s; the next close step starts", a.Kind, e.tmo.HeadStart))
+		go func() {
+			if err := <-done; err != nil {
+				e.sys.Log(fmt.Sprintf("%s failed: %v", a.Kind, err))
+			}
+		}()
 	}
 }
 
@@ -524,18 +577,18 @@ func (e *Engine) fault(reason string) {
 }
 
 // expected is the fingerprint the machine should show now: the setup's,
-// with the rule enabled exactly while the gate is not zu, and mode and
+// with the block rule enabled exactly while the gate is zu, and mode and
 // grant as the gate holds them. Called under the lock.
 func (e *Engine) expected() Fingerprint {
 	want := e.cfg.Baseline
-	want.RuleEnabled = e.core.State() != Zu
+	want.BlockEnabled = e.core.State() == Zu
 	want.ModeAndGrant = ModeAndGrant(e.core.Rec)
 	return want
 }
 
 // tamperCheck observes the machine outside the lock, within the observe
-// bound, then compares under the lock: the rule expected enabled exactly
-// while the gate is not zu; mode and grant expected as the gate last wrote
+// bound, then compares under the lock: the block rule expected enabled
+// exactly while the gate is zu; mode and grant expected as the gate last wrote
 // them, read back from the record on disk.
 func (e *Engine) tamperCheck() {
 	got, err := bounded(e.tmo.Observe, e.sys.Observe)

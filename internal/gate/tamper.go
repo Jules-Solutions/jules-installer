@@ -18,9 +18,10 @@ type Fingerprint struct {
 	SupportKeysSHA256 string   `json:"support_keys_sha256"` // %ProgramData%\ssh\jules_support_authorized_keys
 	AdminKeysSHA256   string   `json:"admin_keys_sha256"`   // %ProgramData%\ssh\administrators_authorized_keys; "" when absent
 	AdminMembers      []string `json:"admin_members"`       // SIDs of the Administrators group
-	RuleEnabled       bool     `json:"rule_enabled"`        // expected: enabled exactly while the gate is not zu
-	RuleRemote        []string `json:"rule_remote"`         // the rule's remote addresses
-	OtherPort22Rules  []string `json:"other_port22_rules"`  // other enabled inbound rules for TCP 22; expected none
+	BlockEnabled      bool     `json:"block_enabled"`       // the block rule; expected: enabled exactly while the gate is zu
+	RuleShape         string   `json:"rule_shape"`          // the block rule's direction, action and port: "Inbound Block TCP 22"
+	RuleRemote        []string `json:"rule_remote"`         // the block rule's remote addresses: 100.64.0.0/10 and fd7a:115c:a1e0::/48 (until P16)
+	OtherPort22Rules  []string `json:"other_port22_rules"`  // other enabled inbound ALLOW rules for TCP 22, Tailscale-In never counted; expected none
 	DefaultShell      string   `json:"default_shell"`       // HKLM\SOFTWARE\OpenSSH DefaultShell
 	GuardTaskSHA256   string   `json:"guard_task_sha256"`   // the guard task's XML; "" when absent
 	ModeAndGrant      string   `json:"mode_and_grant"`      // the record's mode and grant, as the gate last wrote them

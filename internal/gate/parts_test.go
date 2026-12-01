@@ -3,20 +3,22 @@ package gate
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The spoke's order (States, "Trennen"): rule off, jules-support's
-// processes ended, sshd stopped. P8 changes CloseOrder and this test together.
+// The order P8 measured (support-gate.md r5, States, "Trennen"): block rule
+// on, jules-support's processes ended, sshd stopped, a second sweep.
 func TestCloseOrderPinned(t *testing.T) {
-	want := []ActionKind{ActRuleOff, ActEndSupportProcesses, ActSshdStop}
+	want := []ActionKind{ActBlockOn, ActEndSupportProcesses, ActSshdStop, ActSweep}
 	if !reflect.DeepEqual(CloseOrder, want) {
 		t.Fatalf("CloseOrder %v, want %v", CloseOrder, want)
 	}
-	if !reflect.DeepEqual(OpenOrder, []ActionKind{ActSshdStart, ActRuleOn}) {
+	if !reflect.DeepEqual(OpenOrder, []ActionKind{ActSshdStart, ActBlockOff}) {
 		t.Fatalf("OpenOrder %v", OpenOrder)
 	}
 }
@@ -26,7 +28,7 @@ func TestGuardDecide(t *testing.T) {
 		running, answered bool
 		want              GuardVerdict
 	}{
-		{true, false, GuardVerdict{StopSshd: true, RuleOff: true, Record: true}},
+		{true, false, GuardVerdict{StopSshd: true, BlockOn: true, Record: true}},
 		{true, true, GuardVerdict{}},
 		{false, false, GuardVerdict{}},
 		{false, true, GuardVerdict{}},
@@ -75,33 +77,79 @@ func TestParseAccepted(t *testing.T) {
 	}
 }
 
-func TestSupportSessions(t *testing.T) {
-	support := testID.SupportSID
-	start := time.Date(2026, 11, 30, 14, 0, 0, 0, time.UTC)
-	procs := []Proc{
-		{PID: 100, PPID: 4, Image: "sshd.exe", UserSID: "S-1-5-18", Started: start},                             // the service's sshd
-		{PID: 200, PPID: 100, Image: "sshd.exe", UserSID: support, Started: start.Add(time.Second)},             // session 1 root
-		{PID: 201, PPID: 200, Image: "sshd.exe", UserSID: support, Started: start.Add(time.Second)},             // its child
-		{PID: 202, PPID: 201, Image: "pwsh.exe", UserSID: support, Started: start.Add(time.Second)},             // its shell
-		{PID: 300, PPID: 100, Image: "SSHD-SESSION.EXE", UserSID: support, Started: start.Add(2 * time.Second)}, // session 2 root (newer OpenSSH)
-		{PID: 400, PPID: 100, Image: "sshd.exe", UserSID: testID.OwnerSID, Started: start},                      // another user's session: not his
-		{PID: 500, PPID: 1, Image: "notepad.exe", UserSID: support, Started: start},                             // his other process: not a session
+// A session is a connection to port 22 confirmed by an accept line for that
+// address and source port (support-gate.md r5, P7): a probe or a refused key
+// (TCP without an accept) is not one, and addresses match across forms.
+func TestSessions(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	conns := []TCPConn{
+		{Remote: "100.101.102.103", Port: 50001},      // confirmed
+		{Remote: "100.101.102.103", Port: 50002},      // a probe: no accept line
+		{Remote: "fd7a:115c:a1e0::1", Port: 50003},    // confirmed, IPv6
+		{Remote: "::ffff:100.101.102.104", Port: 501}, // confirmed, IPv4-mapped
 	}
-	got := SupportSessions(procs, support)
-	if len(got) != 2 {
-		t.Fatalf("sessions %+v, want 2", got)
+	confirmed := map[string]time.Time{
+		connKey("100.101.102.103", 50001):          at,
+		connKey("fd7a:115c:a1e0:0:0:0:0:1", 50003): at,
+		connKey("100.101.102.104", 501):            at,
+		connKey("100.101.102.103", 50009):          at, // accept without a connection
 	}
-	ids := []string{got[0].ID, got[1].ID}
-	if !strings.HasPrefix(ids[0], "200@") || !strings.HasPrefix(ids[1], "300@") {
-		t.Fatalf("session ids %v, want roots 200 and 300", ids)
+	got := Sessions(conns, confirmed)
+	var ids []string
+	for _, c := range got {
+		ids = append(ids, c.ID)
+		if !c.From.Equal(at) {
+			t.Errorf("%s: from %v, want the accept time", c.ID, c.From)
+		}
 	}
-	if s := SupportSessions(procs, ""); len(s) != 0 {
-		t.Fatalf("no support SID: %+v, want none", s)
+	want := []string{"100.101.102.103:50001", "100.101.102.104:501", "[fd7a:115c:a1e0::1]:50003"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("sessions %v, want %v", ids, want)
 	}
-	// A reused process id with another start time is another session.
-	again := []Proc{{PID: 200, PPID: 100, Image: "sshd.exe", UserSID: support, Started: start.Add(time.Hour)}}
-	if s := SupportSessions(again, support); s[0].ID == ids[0] {
-		t.Fatal("a reused pid kept the old session id")
+	if s := Sessions(conns, nil); len(s) != 0 {
+		t.Fatalf("without accept lines: %v, want none", s)
+	}
+}
+
+// The TCP table parsers, on tables laid out as iphlpapi writes them.
+func TestParseTCPTables(t *testing.T) {
+	le := binary.LittleEndian
+	port := func(p int) []byte { return []byte{byte(p >> 8), byte(p), 0, 0} } // network order in a DWORD
+	row4 := func(state uint32, lport int, remote [4]byte, rport int) []byte {
+		r := make([]byte, tcp4RowSize)
+		le.PutUint32(r[0:], state)
+		copy(r[4:], []byte{100, 64, 0, 1})
+		copy(r[8:], port(lport))
+		copy(r[12:], remote[:])
+		copy(r[16:], port(rport))
+		le.PutUint32(r[20:], 1234)
+		return r
+	}
+	t4 := make([]byte, 4)
+	le.PutUint32(t4, 3)
+	t4 = append(t4, row4(tcpStateEstablished, 22, [4]byte{100, 101, 102, 103}, 50001)...)
+	t4 = append(t4, row4(2 /* listen */, 22, [4]byte{}, 0)...)
+	t4 = append(t4, row4(tcpStateEstablished, 443, [4]byte{1, 2, 3, 4}, 50002)...)
+	got4, err := ParseTCP4Table(t4)
+	if err != nil || !reflect.DeepEqual(got4, []TCPConn{{Remote: "100.101.102.103", Port: 50001}}) {
+		t.Fatalf("IPv4: %v %v", got4, err)
+	}
+	row6 := make([]byte, tcp6RowSize)
+	copy(row6[20:], port(22))
+	copy(row6[24:], net.ParseIP("fd7a:115c:a1e0::5"))
+	copy(row6[44:], port(50003))
+	le.PutUint32(row6[48:], tcpStateEstablished)
+	t6 := append([]byte{1, 0, 0, 0}, row6...)
+	got6, err := ParseTCP6Table(t6)
+	if err != nil || !reflect.DeepEqual(got6, []TCPConn{{Remote: "fd7a:115c:a1e0::5", Port: 50003}}) {
+		t.Fatalf("IPv6: %v %v", got6, err)
+	}
+	// A table shorter than its count is an error, never a short list.
+	if _, err := ParseTCP4Table(t4[:len(t4)-1]); err == nil {
+		t.Fatal("a truncated IPv4 table parsed")
+	}
+	if _, err := ParseTCP6Table(t6[:10]); err == nil {
+		t.Fatal("a truncated IPv6 table parsed")
 	}
 }
 

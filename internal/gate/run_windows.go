@@ -43,7 +43,7 @@ func runService(stderr io.Writer) int {
 	if err := checkGateTree(dir); err != nil {
 		bare, serr := newWinSystem(Identity{}, "")
 		if serr == nil {
-			GuardClose(bare, EffectTimeout)
+			GuardClose(bare, CloseHeadStart, EffectTimeout)
 		}
 		fmt.Fprintln(stderr, "gate run: refusing to start:", err)
 		return ExitUnavailable
@@ -93,7 +93,7 @@ func runGuard(stderr io.Writer) int {
 		fmt.Fprintln(stderr, "gate guard:", err)
 		return ExitUnavailable
 	}
-	r := GuardRun(winGuard{sys}, EffectTimeout)
+	r := GuardRun(winGuard{sys}, CloseHeadStart, EffectTimeout)
 	switch {
 	case !r.Closed:
 		return ExitOK

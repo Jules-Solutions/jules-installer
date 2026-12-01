@@ -6,7 +6,7 @@ import "time"
 // closed"). Prototype row P7 measures the banner's latency on the VM; these
 // are the design's bounds, which that measurement must meet.
 const (
-	// DeafAfter: the event source or the process list unreadable this long closes.
+	// DeafAfter: the event source or the TCP table unreadable this long closes.
 	DeafAfter = 10 * time.Second
 	// HelperGrace: a connection active, she present, and no banner
 	// acknowledgment this long closes.
@@ -24,13 +24,13 @@ const (
 )
 
 // Watch tracks whether the gate can see: the OpenSSH/Operational event
-// source, the process list, and her helper. It is pure: the engine feeds it
+// source, the TCP table of port 22, and her helper. It is pure: the engine feeds it
 // readings with their times and asks it for events.
 type Watch struct {
 	armed     bool
 	armedAt   time.Time
 	sourceOK  time.Time // last successful read of the event source
-	procOK    time.Time // last successful read of the process list
+	connOK    time.Time // last successful read of the TCP table
 	ack       time.Time // last heartbeat that carried the banner-visible acknowledgment
 	needSince time.Time // since when a banner is needed; zero when none is
 	helperBad bool      // HelperGrace passed without an acknowledgment, until her helper beats again or she leaves
@@ -79,10 +79,11 @@ func (w *Watch) SourceRead(ok bool, now time.Time) {
 	}
 }
 
-// ProcRead records a read of the process list.
-func (w *Watch) ProcRead(ok bool, now time.Time) {
+// ConnRead records a read of the TCP table of port 22 (support-gate.md r5:
+// the session witness with the accept lines).
+func (w *Watch) ConnRead(ok bool, now time.Time) {
 	if ok {
-		w.procOK = now
+		w.connOK = now
 	}
 }
 
@@ -111,8 +112,8 @@ func (w *Watch) Evaluate(now time.Time, connected, present bool) []EventKind {
 		}
 		return t
 	}
-	deaf := now.Sub(since(w.sourceOK)) >= DeafAfter || now.Sub(since(w.procOK)) >= DeafAfter
-	read := !w.sourceOK.Before(w.armedAt) && !w.procOK.Before(w.armedAt) && !deaf
+	deaf := now.Sub(since(w.sourceOK)) >= DeafAfter || now.Sub(since(w.connOK)) >= DeafAfter
+	read := !w.sourceOK.Before(w.armedAt) && !w.connOK.Before(w.armedAt) && !deaf
 
 	if !present {
 		w.helperBad = false

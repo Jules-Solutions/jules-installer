@@ -4,15 +4,23 @@ package gate
 // Sperren or Trennen, a deaf watch, an unreachable helper and at every
 // re-assert of "zu".
 //
-// The spoke's order (support-gate.md, States, "Trennen"): rule off,
-// jules-support's processes ended, sshd stopped. Prototype row P8 measures
-// which step ends a running session soonest; its answer changes only this
-// line and the test that pins it.
-var CloseOrder = []ActionKind{ActRuleOff, ActEndSupportProcesses, ActSshdStop}
+// Measured in prototype row P8 (support-gate.md r5, States, "Trennen"):
+// the block rule ON cuts live sessions and refuses new ones within about
+// 2 s; ending jules-support's processes takes about 1 s and also takes
+// orphans; then sshd stopped; then a second sweep of the processes. Stopping
+// sshd alone ends nothing. Each step has its own deadline, and a hung step
+// never holds the next one back (the engine's closeStep, GuardClose).
+var CloseOrder = []ActionKind{ActBlockOn, ActEndSupportProcesses, ActSshdStop, ActSweep}
 
 // OpenOrder is the order in which the gate opens access: sshd first, so the
-// port answers by the time the rule lets Jules reach it.
-var OpenOrder = []ActionKind{ActSshdStart, ActRuleOn}
+// port answers by the time the block rule lets Jules reach it.
+var OpenOrder = []ActionKind{ActSshdStart, ActBlockOff}
+
+// isCloseStep reports whether an effect is one of CloseOrder's steps.
+func isCloseStep(k ActionKind) bool { return contains(CloseOrder, k) }
+
+// isOpenStep reports whether an effect is one of OpenOrder's steps.
+func isOpenStep(k ActionKind) bool { return contains(OpenOrder, k) }
 
 func closeActions() []Action { return kinds(CloseOrder) }
 

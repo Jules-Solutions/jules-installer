@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"fmt"
 	"net"
 	"regexp"
 	"sort"
@@ -43,12 +42,7 @@ func ParseAccepted(line string) (Accepted, bool) {
 	return Accepted{User: m[1], Remote: m[2], Port: port}, true
 }
 
-// SessionImages are the process images of a session's sshd. Windows' inbox
-// OpenSSH 9.5 runs sessions in sshd.exe; OpenSSH 9.8 and later split them
-// into sshd-session.exe. Prototype row P7 records what the VM runs.
-var SessionImages = []string{"sshd.exe", "sshd-session.exe"}
-
-// Proc is one process from the process list.
+// Proc is one process from the process list (the close's sweep reads it).
 type Proc struct {
 	PID     uint32
 	PPID    uint32
@@ -57,36 +51,50 @@ type Proc struct {
 	Started time.Time
 }
 
-// SupportSessions finds the sessions of jules-support in a process list. A
-// session's root is an sshd process running as jules-support whose parent
-// is not one (the parent is the service's sshd, running as SYSTEM). Per
-// session there is one root, with children: more sshd, conhost, the shell.
-func SupportSessions(procs []Proc, supportSID string) []Conn {
-	byPID := make(map[uint32]Proc, len(procs))
-	for _, p := range procs {
-		byPID[p.PID] = p
+// SSHPort is sshd's port.
+const SSHPort = 22
+
+// TCPConn is one established inbound TCP connection to SSHPort.
+type TCPConn struct {
+	Remote string // the remote address, normalized (NormalizeIP)
+	Port   int    // the remote (source) port
+}
+
+// Key identifies a connection by its remote address and source port.
+func (c TCPConn) Key() string { return connKey(c.Remote, c.Port) }
+
+func connKey(ip string, port int) string {
+	return net.JoinHostPort(NormalizeIP(ip), strconv.Itoa(port))
+}
+
+// NormalizeIP writes an address the same way whichever source it comes
+// from: IPv4 (also IPv4-mapped IPv6) dotted, IPv6 in its canonical form.
+func NormalizeIP(s string) string {
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return s
 	}
-	isSessionSshd := func(p Proc) bool {
-		return p.UserSID == supportSID && supportSID != "" && contains(SessionImages, strings.ToLower(p.Image))
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
 	}
+	return ip.String()
+}
+
+// Sessions finds jules-support's sessions (support-gate.md r5, States,
+// "verbunden", from prototype rows P7 and P8): an established connection to
+// port 22, confirmed by an accept line for jules-support from that address
+// and source port. A connection without one (a port probe, a refused key,
+// the second before authentication) is not a session. A session's start is
+// the time its accept line was read; it ends when its connection ends.
+func Sessions(conns []TCPConn, confirmed map[string]time.Time) []Conn {
 	var out []Conn
-	for _, p := range procs {
-		if !isSessionSshd(p) {
-			continue
+	for _, c := range conns {
+		if at, ok := confirmed[c.Key()]; ok {
+			out = append(out, Conn{ID: c.Key(), Remote: NormalizeIP(c.Remote), From: at})
 		}
-		if parent, ok := byPID[p.PPID]; ok && isSessionSshd(parent) {
-			continue
-		}
-		out = append(out, Conn{ID: sessionID(p), From: p.Started})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
-}
-
-// sessionID identifies a session by its root process id and start time, so
-// a reused process id is a new session.
-func sessionID(p Proc) string {
-	return strconv.FormatUint(uint64(p.PID), 10) + "@" + strconv.FormatInt(p.Started.UnixNano(), 10)
 }
 
 // DiffSessions compares two readings: the sessions that appeared and the
@@ -111,21 +119,4 @@ func DiffSessions(prev, cur []Conn) (started, ended []Conn) {
 		}
 	}
 	return started, ended
-}
-
-// IsSessionImage reports whether a process image is one the session watch
-// attributes by its token user.
-func IsSessionImage(image string) bool { return contains(SessionImages, strings.ToLower(image)) }
-
-// SessionUsersRead fails when a session image still running has no user: a
-// session the gate cannot attribute is a session it cannot see, so the read
-// counts as unreadable and the watch counts it toward DeafAfter. A process
-// that ended between the snapshot and the token read is no blind spot.
-func SessionUsersRead(procs []Proc, alive func(pid uint32) bool) error {
-	for _, p := range procs {
-		if IsSessionImage(p.Image) && p.UserSID == "" && alive(p.PID) {
-			return fmt.Errorf("the user of %s (%d) is unreadable", p.Image, p.PID)
-		}
-	}
-	return nil
 }

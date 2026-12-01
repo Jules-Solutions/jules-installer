@@ -1,25 +1,26 @@
 package gate
 
 // System is every effect and every reading the gate needs from the machine.
-// The Windows implementation (M2) uses the service manager for sshd, the
-// firewall's NetSecurity cmdlets for the rule, the process list with token
-// users, OpenSSH/Operational through wevtapi, and WTS for her session. Tests
-// use a fake.
+// The Windows implementation uses the service manager for sshd, the
+// firewall's NetSecurity cmdlets for the block rule, the TCP table for the
+// connections to port 22, OpenSSH/Operational through wevtapi for the accept
+// lines, and WTS for her session. Tests use a fake.
 type System interface {
 	// SshdStart starts sshd (start type Manual, depending on the gate).
 	SshdStart() error
 	// SshdStop stops sshd.
 	SshdStop() error
-	// RuleEnable enables or disables the firewall rule "Jules Fernwartung (SSH)".
-	RuleEnable(on bool) error
+	// Block switches the block rule "Jules Fernwartung (SSH) sperren": on
+	// closes port 22 to the tailnet, off opens it.
+	Block(on bool) error
 	// EndSupportProcesses ends every process running as jules-support.
 	EndSupportProcesses() error
 
 	// EventLogRunning reports whether the EventLog service runs; the watch
 	// arms only then.
 	EventLogRunning() bool
-	// Processes reads the process list with each process's token user.
-	Processes() ([]Proc, error)
+	// Conns reads the established inbound TCP connections to port 22.
+	Conns() ([]TCPConn, error)
 	// Accepts reads the accept lines of OpenSSH/Operational since the last
 	// call. An error means the event source is unreadable.
 	Accepts() ([]Accepted, error)
@@ -35,6 +36,6 @@ type System interface {
 	// Repair restores the machine to the setup fingerprint.
 	Repair(want Fingerprint) error
 
-	// Log writes one line to the gate's log (the Windows event log in production).
+	// Log writes one line to the gate's log.
 	Log(msg string)
 }

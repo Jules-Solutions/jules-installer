@@ -2,7 +2,6 @@ package gate
 
 import (
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -13,7 +12,7 @@ const GuardPipeTimeout = 5 * time.Second
 // GuardVerdict is what the guard task does on one run.
 type GuardVerdict struct {
 	StopSshd bool
-	RuleOff  bool
+	BlockOn  bool
 	Record   bool // write the event: the guard closed because the gate did not answer
 }
 
@@ -24,17 +23,16 @@ type GuardVerdict struct {
 // is in charge.
 func GuardDecide(sshdRunning, gateAnswered bool) GuardVerdict {
 	if sshdRunning && !gateAnswered {
-		return GuardVerdict{StopSshd: true, RuleOff: true, Record: true}
+		return GuardVerdict{StopSshd: true, BlockOn: true, Record: true}
 	}
 	return GuardVerdict{}
 }
 
 // GuardMachine is what the guard task reads and changes.
 type GuardMachine interface {
+	Closer
 	SshdRunning() (bool, error)
 	GateAnswers(timeout time.Duration) bool
-	SshdStop() error
-	RuleEnable(on bool) error
 	Log(msg string)
 }
 
@@ -47,10 +45,8 @@ type GuardResult struct {
 
 // GuardRun is one run of the guard task. An sshd whose state cannot be read
 // counts as running: a guard that cannot see does not leave the door as it
-// is. It closes in the spec's order for the guard (support-gate.md, Parts,
-// "stops sshd, disables the rule"): sshd first, then the rule, each within
-// effect so a hung firewall never keeps sshd running.
-func GuardRun(m GuardMachine, effect time.Duration) GuardResult {
+// is. It closes in CloseOrder (support-gate.md r5, Parts, "Guard task").
+func GuardRun(m GuardMachine, headStart, effect time.Duration) GuardResult {
 	running, err := m.SshdRunning()
 	answered := false
 	if err == nil && running {
@@ -65,7 +61,7 @@ func GuardRun(m GuardMachine, effect time.Duration) GuardResult {
 		r.Why = "sshd's state unreadable: " + err.Error()
 	}
 	m.Log("guard: closing, " + r.Why)
-	r.Errs = GuardClose(m, effect)
+	r.Errs = GuardClose(m, headStart, effect)
 	if len(r.Errs) > 0 {
 		m.Log("guard: " + errors.Join(r.Errs...).Error())
 	}
@@ -75,19 +71,25 @@ func GuardRun(m GuardMachine, effect time.Duration) GuardResult {
 // Closer is what a close without the engine needs: the guard's run, and a
 // service that refuses to start.
 type Closer interface {
+	Block(on bool) error
+	EndSupportProcesses() error
 	SshdStop() error
-	RuleEnable(on bool) error
 }
 
-// GuardClose closes without the engine: sshd first, then the rule, each
-// within effect, so a hung firewall never keeps sshd running.
-func GuardClose(m Closer, effect time.Duration) []error {
-	var errs []error
-	if err := boundedErr(effect, m.SshdStop); err != nil {
-		errs = append(errs, fmt.Errorf("sshd-stop: %w", err))
+// GuardClose closes without the engine, in CloseOrder: the block rule on,
+// jules-support's processes ended, sshd stopped, a second sweep. Each step
+// starts when the one before has finished or had headStart, and each is
+// bounded by effect, so a hung firewall never keeps sshd running.
+func GuardClose(m Closer, headStart, effect time.Duration) []error {
+	byKind := map[ActionKind]func() error{
+		ActBlockOn:             func() error { return m.Block(true) },
+		ActEndSupportProcesses: m.EndSupportProcesses,
+		ActSshdStop:            m.SshdStop,
+		ActSweep:               m.EndSupportProcesses,
 	}
-	if err := boundedErr(effect, func() error { return m.RuleEnable(false) }); err != nil {
-		errs = append(errs, fmt.Errorf("rule-off: %w", err))
+	steps := make([]NamedStep, 0, len(CloseOrder))
+	for _, k := range CloseOrder {
+		steps = append(steps, NamedStep{Name: string(k), Run: byKind[k]})
 	}
-	return errs
+	return RunInOrder(steps, headStart, effect)
 }

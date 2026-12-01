@@ -2,6 +2,7 @@ package gate
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -10,18 +11,20 @@ import (
 
 // fakeGuard is the guard's machine for the composition tests.
 type fakeGuard struct {
-	mu        sync.Mutex
-	running   bool
-	readErr   error
-	answers   bool
-	ruleBlock chan struct{}
-	calls     []string
-	logs      []string
+	mu         sync.Mutex
+	running    bool
+	readErr    error
+	answers    bool
+	blockBlock chan struct{} // the block step hangs until closed
+	calls      []string
+	at         []time.Time
+	logs       []string
 }
 
 func (g *fakeGuard) record(s string) {
 	g.mu.Lock()
 	g.calls = append(g.calls, s)
+	g.at = append(g.at, time.Now())
 	g.mu.Unlock()
 }
 func (g *fakeGuard) SshdRunning() (bool, error) { return g.running, g.readErr }
@@ -29,11 +32,15 @@ func (g *fakeGuard) GateAnswers(time.Duration) bool {
 	g.record("status")
 	return g.answers
 }
-func (g *fakeGuard) SshdStop() error { g.record("sshd-stop"); return nil }
-func (g *fakeGuard) RuleEnable(on bool) error {
-	g.record("rule-off")
-	if g.ruleBlock != nil {
-		<-g.ruleBlock
+func (g *fakeGuard) SshdStop() error { g.record(string(ActSshdStop)); return nil }
+func (g *fakeGuard) EndSupportProcesses() error {
+	g.record(string(ActEndSupportProcesses))
+	return nil
+}
+func (g *fakeGuard) Block(on bool) error {
+	g.record(string(ActBlockOn))
+	if g.blockBlock != nil {
+		<-g.blockBlock
 	}
 	return nil
 }
@@ -48,37 +55,50 @@ func (g *fakeGuard) taken() []string {
 	return append([]string(nil), g.calls...)
 }
 
-// Finding 1: the guard stops sshd first, as the spec orders it, and a hung
-// firewall never keeps sshd running nor the guard from returning.
-func TestGuardRunStopsSshdFirstAndIsBounded(t *testing.T) {
-	g := &fakeGuard{running: true, answers: false, ruleBlock: make(chan struct{})}
-	defer close(g.ruleBlock)
+// guardCloseCalls is GuardClose's calls in CloseOrder; the sweep is a
+// second EndSupportProcesses.
+func guardCloseCalls() []string {
+	return []string{string(ActBlockOn), string(ActEndSupportProcesses), string(ActSshdStop), string(ActEndSupportProcesses)}
+}
+
+// Finding 1 and r5: the guard closes in CloseOrder (block rule on first),
+// and a hung block step holds the next one back only for its head start,
+// never for its deadline; the guard still returns within the deadline.
+func TestGuardRunOrderAndHeadStart(t *testing.T) {
+	g := &fakeGuard{running: true, answers: false, blockBlock: make(chan struct{})}
+	defer close(g.blockBlock)
 	start := time.Now()
-	r := GuardRun(g, 100*time.Millisecond)
+	r := GuardRun(g, 30*time.Millisecond, 300*time.Millisecond)
 	if d := time.Since(start); d > time.Second {
-		t.Fatalf("the guard took %s with a hung rule step", d)
+		t.Fatalf("the guard took %s with a hung block step", d)
 	}
-	if got := strings.Join(g.taken(), ","); got != "status,sshd-stop,rule-off" {
-		t.Fatalf("guard calls %s, want status,sshd-stop,rule-off", got)
+	if got, want := g.taken(), append([]string{"status"}, guardCloseCalls()...); !reflect.DeepEqual(got, want) {
+		t.Fatalf("guard calls %v, want %v", got, want)
 	}
-	if !r.Closed || len(r.Errs) != 1 || !errors.Is(r.Errs[0], ErrTimeout) {
-		t.Fatalf("result %+v, want closed with the rule step timed out", r)
+	g.mu.Lock()
+	gap := g.at[2].Sub(g.at[1]) // the block step to the process end
+	g.mu.Unlock()
+	if gap > 200*time.Millisecond {
+		t.Fatalf("the process end waited %s for the hung block step; the head start is 30ms", gap)
+	}
+	if !r.Closed || len(r.Errs) != 1 || !errors.Is(r.Errs[0], ErrTimeout) || !strings.HasPrefix(r.Errs[0].Error(), string(ActBlockOn)) {
+		t.Fatalf("result %+v, want closed with the block step timed out", r)
 	}
 }
 
 // An sshd whose state cannot be read counts as running: the guard closes.
 func TestGuardRunClosesWhenBlind(t *testing.T) {
 	g := &fakeGuard{readErr: errors.New("access denied")}
-	r := GuardRun(g, time.Second)
-	if got := strings.Join(g.taken(), ","); !r.Closed || got != "sshd-stop,rule-off" {
-		t.Fatalf("blind guard: closed %t calls %s, want sshd-stop,rule-off without asking the gate", r.Closed, got)
+	r := GuardRun(g, time.Second, time.Second)
+	if got := g.taken(); !r.Closed || !reflect.DeepEqual(got, guardCloseCalls()) {
+		t.Fatalf("blind guard: closed %t calls %v, want %v without asking the gate", r.Closed, got, guardCloseCalls())
 	}
 }
 
 // The permit side: a gate that answers, or a stopped sshd, is left alone.
 func TestGuardRunLeavesWorkingGate(t *testing.T) {
 	for _, g := range []*fakeGuard{{running: true, answers: true}, {running: false}} {
-		if r := GuardRun(g, time.Second); r.Closed {
+		if r := GuardRun(g, time.Second, time.Second); r.Closed {
 			t.Fatalf("guard closed with running=%t answers=%t", g.running, g.answers)
 		}
 		for _, c := range g.taken() {
@@ -174,21 +194,3 @@ func TestClipKeepsUTF8(t *testing.T) {
 }
 
 func utf8Valid(s string) bool { return strings.ToValidUTF8(s, "\uFFFD") == s }
-
-// Finding 6: a session image whose user is unreadable makes the read fail,
-// unless the process is gone; other images never need a user.
-func TestSessionUsersRead(t *testing.T) {
-	alive := func(uint32) bool { return true }
-	gone := func(uint32) bool { return false }
-	readable := []Proc{{PID: 1, Image: "sshd-session.exe", UserSID: testID.SupportSID}, {PID: 2, Image: "explorer.exe"}}
-	if err := SessionUsersRead(readable, alive); err != nil {
-		t.Fatalf("readable list refused: %v", err)
-	}
-	blind := append(readable, Proc{PID: 3, Image: "SSHD-SESSION.EXE"})
-	if err := SessionUsersRead(blind, alive); err == nil {
-		t.Fatal("a running session image without a user passed")
-	}
-	if err := SessionUsersRead(blind, gone); err != nil {
-		t.Fatalf("a session image that already ended failed the read: %v", err)
-	}
-}

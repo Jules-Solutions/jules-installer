@@ -9,7 +9,7 @@ import (
 // feed reads both sources successfully at now.
 func feed(w *Watch, now time.Time) {
 	w.SourceRead(true, now)
-	w.ProcRead(true, now)
+	w.ConnRead(true, now)
 }
 
 func evals(w *Watch, now time.Time, connected, present bool) []EventKind {
@@ -65,11 +65,11 @@ func TestWatchDeafAfter(t *testing.T) {
 		feed(&w, at(1))
 		for s := 2; s <= 11; s++ {
 			if which == "source" {
-				w.ProcRead(true, at(s))
+				w.ConnRead(true, at(s))
 				w.SourceRead(false, at(s))
 			} else {
 				w.SourceRead(true, at(s))
-				w.ProcRead(false, at(s))
+				w.ConnRead(false, at(s))
 			}
 		}
 		if got := evals(&w, at(1).Add(DeafAfter-100*time.Millisecond), false, false); got != nil {

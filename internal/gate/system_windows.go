@@ -23,9 +23,10 @@ import (
 const (
 	SshdService     = "sshd"
 	EventLogService = "EventLog"
-	// RuleName is the firewall rule's Name, which never changes with the
-	// language; its DisplayName is "Jules Fernwartung (SSH)".
-	RuleName = "JulesFernwartungSSH"
+	// BlockRuleName is the block rule's Name, which never changes with the
+	// language; its DisplayName is "Jules Fernwartung (SSH) sperren" (setup
+	// item 6, support-gate.md r5). Enabled means closed.
+	BlockRuleName = "JulesFernwartungSSHSperren"
 	// sshdStopWait bounds the wait for sshd to stop.
 	sshdStopWait = 10 * time.Second
 )
@@ -142,17 +143,18 @@ func (w *winSystem) EventLogRunning() bool {
 	return err == nil && ok
 }
 
-// --- the firewall rule ----------------------------------------------------
+// --- the block rule --------------------------------------------------------
 
-// RuleEnable switches the rule through the NetSecurity cmdlets, addressed
+// Block switches the block rule through the NetSecurity cmdlets, addressed
 // by its Name, so the German display name and the system's language never
-// matter.
-func (w *winSystem) RuleEnable(on bool) error {
+// matter: on closes port 22 to the tailnet. The gate never touches
+// Tailscale-In.
+func (w *winSystem) Block(on bool) error {
 	state := "False"
 	if on {
 		state = "True"
 	}
-	_, err := w.ps(psEffectTimeout, fmt.Sprintf("Set-NetFirewallRule -Name '%s' -Enabled %s -ErrorAction Stop", RuleName, state))
+	_, err := w.ps(psEffectTimeout, fmt.Sprintf("Set-NetFirewallRule -Name '%s' -Enabled %s -ErrorAction Stop", BlockRuleName, state))
 	return err
 }
 
@@ -186,37 +188,6 @@ func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
 }
 
 // --- processes ------------------------------------------------------------
-
-// Processes reads the process list. The token user is read only for the
-// session images, which is all the session watch needs. A session image
-// whose user cannot be read makes the whole read fail: a session the gate
-// cannot attribute is a session it cannot see, and the watch counts it
-// toward DeafAfter.
-func (w *winSystem) Processes() ([]Proc, error) {
-	procs, err := processes(IsSessionImage)
-	if err != nil {
-		return nil, err
-	}
-	if err := SessionUsersRead(procs, processAlive); err != nil {
-		return nil, err
-	}
-	return procs, nil
-}
-
-// processAlive reports whether a process still exists (a process that ended
-// between the snapshot and the token read is not a blind spot).
-func processAlive(pid uint32) bool {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-	if err != nil {
-		return !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
-	}
-	defer windows.CloseHandle(h)
-	var code uint32
-	if windows.GetExitCodeProcess(h, &code) != nil {
-		return true
-	}
-	return code == stillActive
-}
 
 // processes snapshots the process list and reads the token user and start
 // time of the processes withUser selects.

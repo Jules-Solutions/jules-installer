@@ -13,8 +13,9 @@ func setupFingerprint() Fingerprint {
 		SupportKeysSHA256: "bb22",
 		AdminKeysSHA256:   "",
 		AdminMembers:      []string{"S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1005"},
-		RuleEnabled:       false,
-		RuleRemote:        []string{"100.64.0.0/10"},
+		BlockEnabled:      true, // created enabled: closed from the start (setup item 6, r5)
+		RuleShape:         "Inbound Block TCP 22",
+		RuleRemote:        []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"},
 		OtherPort22Rules:  nil,
 		DefaultShell:      `C:\Program Files\PowerShell\7\pwsh.exe`,
 		GuardTaskSHA256:   "cc33",

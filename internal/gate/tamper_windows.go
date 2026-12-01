@@ -81,7 +81,7 @@ func (w *winSystem) Observe() (Fingerprint, error) {
 	if err != nil {
 		return Fingerprint{}, fmt.Errorf("firewall: %w", err)
 	}
-	f.RuleEnabled, f.RuleRemote, f.OtherPort22Rules = rule.Enabled, rule.Remote, rule.Others
+	f.BlockEnabled, f.RuleShape, f.RuleRemote, f.OtherPort22Rules = rule.Enabled, rule.Shape, rule.Remote, rule.Others
 	if f.DefaultShell, err = defaultShell(); err != nil {
 		return Fingerprint{}, fmt.Errorf("DefaultShell: %w", err)
 	}
@@ -127,6 +127,7 @@ func fileSHA256(path string) (string, error) {
 // ruleReading is what the firewall read returns.
 type ruleReading struct {
 	Enabled bool     `json:"enabled"`
+	Shape   string   `json:"shape"`
 	Remote  []string `json:"remote"`
 	Others  []string `json:"others"`
 }
@@ -137,13 +138,14 @@ type ruleReading struct {
 const ruleScript = `$ErrorActionPreference = 'Stop'
 $r = Get-NetFirewallRule -Name '%s'
 $a = $r | Get-NetFirewallAddressFilter
+$p = $r | Get-NetFirewallPortFilter
 $o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' -and $_.DisplayName -ne 'Tailscale-In' } |
   ForEach-Object { $_.Name })
-[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
+[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ('{0} {1} {2} {3}' -f $r.Direction, $r.Action, $p.Protocol, (@($p.LocalPort) -join ',')); remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
 
 func (w *winSystem) ruleState() (ruleReading, error) {
-	out, err := w.ps(psObserveTimeout, fmt.Sprintf(ruleScript, RuleName, RuleName))
+	out, err := w.ps(psObserveTimeout, fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
 	if err != nil {
 		return ruleReading{}, err
 	}
@@ -155,6 +157,7 @@ func (w *winSystem) ruleState() (ruleReading, error) {
 func parseRuleReading(s string) (ruleReading, error) {
 	var raw struct {
 		Enabled bool            `json:"enabled"`
+		Shape   string          `json:"shape"`
 		Remote  json.RawMessage `json:"remote"`
 		Others  json.RawMessage `json:"others"`
 	}
@@ -169,7 +172,7 @@ func parseRuleReading(s string) (ruleReading, error) {
 	if err != nil {
 		return ruleReading{}, err
 	}
-	return ruleReading{Enabled: raw.Enabled, Remote: remote, Others: others}, nil
+	return ruleReading{Enabled: raw.Enabled, Shape: raw.Shape, Remote: remote, Others: others}, nil
 }
 
 func stringOrList(b json.RawMessage) ([]string, error) {
@@ -325,14 +328,17 @@ func (w *winSystem) repairRule(want Fingerprint) error {
 		}
 	}
 	enabled := "False"
-	if want.RuleEnabled {
+	if want.BlockEnabled {
 		enabled = "True"
 	}
+	// The block rule gets its shape back (Inbound, Block, TCP 22) with the
+	// setup's addresses; other allow rules for 22 are disabled; Tailscale-In
+	// is never touched.
 	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
-Set-NetFirewallRule -Name '%s' -RemoteAddress @(%s) -Enabled %s
+Set-NetFirewallRule -Name '%s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%s) -Enabled %s
 Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
-  Disable-NetFirewallRule`, RuleName, remote, enabled, RuleName)
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' -and $_.DisplayName -ne 'Tailscale-In' } |
+  Disable-NetFirewallRule`, BlockRuleName, remote, enabled, BlockRuleName)
 	_, err := w.ps(psObserveTimeout, script)
 	return err
 }
