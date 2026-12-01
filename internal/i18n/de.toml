@@ -722,6 +722,10 @@ sie = "Skripte für Ihr Konto erlauben"
 du = "Windows-Paketmanager (winget)"
 sie = "Windows-Paketmanager (winget)"
 
+[programme.vault-alias.name]
+du = "Verweis auf den Arbeitsbereich"
+sie = "Verweis auf den Arbeitsbereich"
+
 [programme.obsidian.name]
 du = "Obsidian"
 sie = "Obsidian"
@@ -1117,6 +1121,32 @@ sie = "entfernt"
 du = "konnte nicht entfernt werden"
 sie = "konnte nicht entfernt werden"
 
+# Step 00, script policy and disk space (gi-engine-1, t21 PR #10). {frei} and {noetig} are GB.
+
+[engine.00.skripte_erlaubt]
+du = "Erlaubt"
+sie = "Erlaubt"
+
+[engine.00.skripte_wird_erlaubt]
+du = "Blockiert. Wenn du einverstanden bist, erlaubt das Programm sie nur für dein Konto."
+sie = "Blockiert. Wenn Sie einverstanden sind, erlaubt das Programm sie nur für Ihr Konto."
+
+[engine.00.skripte_gesperrt]
+du = "Gesperrt durch eine Richtlinie ({grund}). Ändern kann das nur, wer diesen Laptop verwaltet."
+sie = "Gesperrt durch eine Richtlinie ({grund}). Ändern kann das nur, wer diesen Computer verwaltet."
+
+[engine.00.speicher_genug]
+du = "{frei} GB frei"
+sie = "{frei} GB frei"
+
+[engine.00.speicher_knapp]
+du = "{frei} GB frei. Das reicht, wird aber mit der Zeit knapp."
+sie = "{frei} GB frei. Das reicht, wird aber mit der Zeit knapp."
+
+[engine.00.speicher_zu_wenig]
+du = "Nur {frei} GB frei. Es braucht mindestens {noetig} GB. Mach zuerst Platz, dann geht es weiter."
+sie = "Nur {frei} GB frei. Es braucht mindestens {noetig} GB. Bitte schaffen Sie zuerst Platz, dann geht es weiter."
+
 # ---------------------------------------------------------------------------
 # Engine lines, steps 10, 45 and 50. Keys and args from gi-engine-1
 # (t21, feat/gi-engine-protocol 5eb4409).
@@ -1220,6 +1250,16 @@ sie = "Der Schlüssel wurde abgelehnt. Rufen Sie Jules an."
 [engine.50.nur_benutzer]
 du = "nichts zu tun"
 sie = "nichts zu tun"
+
+# The vault alias of the elevated phase (contracts r4.2), from Go (internal/elevate, t25).
+
+[engine.vault_alias.eingerichtet]
+du = "Der Ordner {link} führt jetzt zu {target}."
+sie = "Der Ordner {link} führt jetzt zu {target}."
+
+[engine.vault_alias.vorhanden]
+du = "Der Ordner {link} führt schon zu {target}."
+sie = "Der Ordner {link} führt schon zu {target}."
 
 # ---------------------------------------------------------------------------
 # Picture captions. The file name of each picture is its key
