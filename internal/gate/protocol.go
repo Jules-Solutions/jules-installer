@@ -43,7 +43,8 @@ type Response struct {
 	State   State   `json:"state"`
 	Mode    Mode    `json:"mode"`
 	Offered []Mode  `json:"offered,omitempty"`
-	Granted bool    `json:"granted"` // access granted by the record, even if the watch is not healthy yet
+	Address string  `json:"address,omitempty"` // her form of address (du|sie), for her helper's texts
+	Granted bool    `json:"granted"`           // access granted by the record, even if the watch is not healthy yet
 	Banner  *Banner `json:"banner,omitempty"`
 	// Notices: the oldest NoticePage pending notices for her "Jules war
 	// verbunden" window; NoticesTotal counts all. absence-ack count=<n>

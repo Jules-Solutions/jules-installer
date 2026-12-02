@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -26,5 +27,18 @@ func TestDispatchSubcommandLeavesFlags(t *testing.T) {
 		if out.Len()+errb.Len() != 0 {
 			t.Errorf("dispatchSubcommand(%v) printed output", args)
 		}
+	}
+}
+
+// "gate helper" goes to her helper, which exists on Windows only; on
+// Windows it would start her banner's windows, so this runs elsewhere.
+func TestDispatchSubcommandHelper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("on Windows the helper starts its windows: internal/gate/helper tests them")
+	}
+	var out, errb bytes.Buffer
+	code, handled := dispatchSubcommand([]string{"gate", "helper"}, &out, &errb)
+	if !handled || code != gate.ExitUnavailable || !strings.Contains(errb.String(), "gate helper") {
+		t.Fatalf("gate helper: handled %t code %d stderr %q", handled, code, errb.String())
 	}
 }

@@ -1,0 +1,261 @@
+# The texts of her Start-menu window «Jules Fernwartung» (t31), drafted by
+# gi-gate-1 for gi-ui-1's catalog internal/i18n/de.toml. The last block holds
+# texts the window reuses as they stand there (common.*, fernwartung.fehler.*)
+# and the helper's gate.notiz lines. Jules reads the drafts at t52.
+
+[gate.fenster.titel]
+du = "Jules Fernwartung"
+sie = "Jules Fernwartung"
+
+[gate.fenster.zu]
+du = "Der Zugang ist **zu**. Jules kann sich nicht verbinden."
+sie = "Der Zugang ist **zu**. Jules kann sich nicht verbinden."
+
+[gate.fenster.wird_geoeffnet]
+du = "Der Zugang ist **freigegeben** und wird gerade geöffnet."
+sie = "Der Zugang ist **freigegeben** und wird gerade geöffnet."
+
+[gate.fenster.offen]
+du = "Der Zugang ist **offen**. Jules kann sich verbinden, bis er sagt, dass die Arbeit fertig ist, oder bis du **Sperren** klickst."
+sie = "Der Zugang ist **offen**. Jules kann sich verbinden, bis er sagt, dass die Arbeit fertig ist, oder bis Sie **Sperren** klicken."
+
+[gate.fenster.offen_staendig]
+du = "Der Zugang ist **ständig offen**. Jules kann sich jederzeit verbinden, bis du **Sperren** klickst."
+sie = "Der Zugang ist **ständig offen**. Jules kann sich jederzeit verbinden, bis Sie **Sperren** klicken."
+
+[gate.fenster.verbunden]
+du = "Jules ist **verbunden** seit {zeit}."
+sie = "Jules ist **verbunden** seit {zeit}."
+
+[gate.fenster.hereinlassen]
+du = "Jules hereinlassen"
+sie = "Jules hereinlassen"
+
+[gate.fenster.sperren]
+du = "Sperren"
+sie = "Sperren"
+
+[gate.fenster.modus]
+du = "Wann darf Jules herein?"
+sie = "Wann darf Jules herein?"
+
+[gate.fenster.modus_auf_anfrage]
+du = "Nur wenn ich ihn hereinlasse"
+sie = "Nur wenn ich ihn hereinlasse"
+
+[gate.fenster.modus_staendig]
+du = "Jederzeit (ständiger Zugang)"
+sie = "Jederzeit (ständiger Zugang)"
+
+[gate.fenster.verlauf]
+du = "Verlauf"
+sie = "Verlauf"
+
+[gate.fenster.entfernen]
+du = "Fernwartung entfernen"
+sie = "Fernwartung entfernen"
+
+[gate.fenster.entfernen_frage]
+du = "Fernwartung ganz entfernen? Jules kann sich danach nicht mehr verbinden. Windows fragt dich dafür einmal um Erlaubnis."
+sie = "Fernwartung ganz entfernen? Jules kann sich danach nicht mehr verbinden. Windows fragt Sie dafür einmal um Erlaubnis."
+
+[gate.fenster.entfernen_ja]
+du = "Entfernen"
+sie = "Entfernen"
+
+[gate.fenster.achtung]
+du = "**Achtung:** Die Fernwartung wurde verändert. Mit **Reparieren** stellst du sie wieder so her, wie sie eingerichtet wurde. Geändert hat sich:"
+sie = "**Achtung:** Die Fernwartung wurde verändert. Mit **Reparieren** stellen Sie sie wieder so her, wie sie eingerichtet wurde. Geändert hat sich:"
+
+[gate.fenster.reparieren]
+du = "Reparieren"
+sie = "Reparieren"
+
+# One label per field of the tamper check (gate.Fingerprint's json names),
+# plus the record and the check itself.
+[gate.feld.sshd_start_type]
+du = "Startart des SSH-Dienstes"
+sie = "Startart des SSH-Dienstes"
+
+[gate.feld.sshd_depends_on_gate]
+du = "Abhängigkeit des SSH-Dienstes von der Fernwartung"
+sie = "Abhängigkeit des SSH-Dienstes von der Fernwartung"
+
+[gate.feld.sshd_config_sha256]
+du = "Einstellungen des SSH-Dienstes"
+sie = "Einstellungen des SSH-Dienstes"
+
+[gate.feld.support_keys_sha256]
+du = "Schlüssel von Jules"
+sie = "Schlüssel von Jules"
+
+[gate.feld.admin_keys_sha256]
+du = "Schlüssel für Administratoren"
+sie = "Schlüssel für Administratoren"
+
+[gate.feld.admin_members]
+du = "Mitglieder der Gruppe Administratoren"
+sie = "Mitglieder der Gruppe Administratoren"
+
+[gate.feld.block_enabled]
+du = "Sperrregel der Firewall"
+sie = "Sperrregel der Firewall"
+
+[gate.feld.rule_shape]
+du = "Form der Sperrregel"
+sie = "Form der Sperrregel"
+
+[gate.feld.rule_remote]
+du = "Adressen der Sperrregel"
+sie = "Adressen der Sperrregel"
+
+[gate.feld.other_port22_rules]
+du = "Weitere Firewall-Regeln für SSH"
+sie = "Weitere Firewall-Regeln für SSH"
+
+[gate.feld.default_shell]
+du = "Befehlszeile für SSH"
+sie = "Befehlszeile für SSH"
+
+[gate.feld.event_channel_enabled]
+du = "Protokoll der SSH-Anmeldungen"
+sie = "Protokoll der SSH-Anmeldungen"
+
+[gate.feld.guard_task_sha256]
+du = "Aufgabe «Jules Fernwartung Wächter»"
+sie = "Aufgabe «Jules Fernwartung Wächter»"
+
+[gate.feld.mode_and_grant]
+du = "Modus und Freigabe"
+sie = "Modus und Freigabe"
+
+[gate.feld.gate_binary_sha256]
+du = "Programmdatei der Fernwartung"
+sie = "Programmdatei der Fernwartung"
+
+[gate.feld.record]
+du = "Verlauf der Fernwartung (nicht lesbar)"
+sie = "Verlauf der Fernwartung (nicht lesbar)"
+
+[gate.feld.observe]
+du = "Prüfung (nicht möglich)"
+sie = "Prüfung (nicht möglich)"
+
+[gate.verlauf.leer]
+du = "Jules war noch nie verbunden."
+sie = "Jules war noch nie verbunden."
+
+[gate.verlauf.aelter]
+du = "Ältere"
+sie = "Ältere"
+
+[gate.verlauf.neuer]
+du = "Neuere"
+sie = "Neuere"
+
+[gate.verlauf.admins]
+du = "Was andere Administratoren geändert haben"
+sie = "Was andere Administratoren geändert haben"
+
+[gate.verlauf.ohne_anmeldung]
+du = "Anmeldung nicht im Protokoll"
+sie = "Anmeldung nicht im Protokoll"
+
+# Why a visit ended (gate.Reason*, with - as _).
+[gate.ende.fertig]
+du = "Jules hat die Arbeit beendet"
+sie = "Jules hat die Arbeit beendet"
+
+[gate.ende.sperren]
+du = "Du hast gesperrt"
+sie = "Sie haben gesperrt"
+
+[gate.ende.trennen]
+du = "Du hast getrennt"
+sie = "Sie haben getrennt"
+
+[gate.ende.entfernen]
+du = "Fernwartung entfernt"
+sie = "Fernwartung entfernt"
+
+[gate.ende.modus]
+du = "Modus geändert"
+sie = "Modus geändert"
+
+[gate.ende.ende]
+du = "Verbindung beendet"
+sie = "Verbindung beendet"
+
+[gate.ende.neustart]
+du = "Neustart des Computers"
+sie = "Neustart des Computers"
+
+[gate.ende.watch_deaf]
+du = "Sicherheitshalber geschlossen: Anmeldungen nicht lesbar"
+sie = "Sicherheitshalber geschlossen: Anmeldungen nicht lesbar"
+
+[gate.ende.helper_unreachable]
+du = "Sicherheitshalber geschlossen: Anzeige nicht erreichbar"
+sie = "Sicherheitshalber geschlossen: Anzeige nicht erreichbar"
+
+[gate.ende.fault]
+du = "Sicherheitshalber geschlossen: Fehler"
+sie = "Sicherheitshalber geschlossen: Fehler"
+
+[gate.ende.unerwartet]
+du = "Unerwartete Verbindung, sofort geschlossen"
+sie = "Unerwartete Verbindung, sofort geschlossen"
+
+[gate.ende.unbekannt]
+du = "beendet"
+sie = "beendet"
+
+# What another administrator did through the window (logged commands).
+[gate.befehl.status]
+du = "angesehen"
+sie = "angesehen"
+
+[gate.befehl.open]
+du = "hereingelassen"
+sie = "hereingelassen"
+
+[gate.befehl.lock]
+du = "gesperrt"
+sie = "gesperrt"
+
+[gate.befehl.history]
+du = "Verlauf angesehen"
+sie = "Verlauf angesehen"
+
+[gate.befehl.mode]
+du = "Modus geändert"
+sie = "Modus geändert"
+
+[gate.befehl.repair]
+du = "repariert"
+sie = "repariert"
+
+[gate.befehl.remove]
+du = "Entfernen gestartet"
+sie = "Entfernen gestartet"
+
+# Reused as they stand (catalog or the helper's draft).
+[gate.notiz.zeile]
+du = "{von} bis {bis}"
+sie = "{von} bis {bis}"
+
+[gate.notiz.zeile_laeuft]
+du = "seit {von}, noch verbunden"
+sie = "seit {von}, noch verbunden"
+
+[common.abbrechen]
+du = "Abbrechen"
+sie = "Abbrechen"
+
+[common.zurueck]
+du = "Zurück"
+sie = "Zurück"
+
+[fernwartung.fehler.modus_nicht_angeboten]
+du = "Diese Art der Fernwartung ist für dich nicht vorgesehen."
+sie = "Diese Art der Fernwartung ist für Sie nicht vorgesehen."

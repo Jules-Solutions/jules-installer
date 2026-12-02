@@ -17,6 +17,10 @@ type Config struct {
 	Identity
 	Offered  []Mode      `json:"offered"`
 	Baseline Fingerprint `json:"baseline"`
+	// Address is her form of address from her profile (du or sie), which
+	// setup writes (t32). Her helper cannot read this file, so the gate
+	// passes it on in every response for the helper's texts (t31).
+	Address string `json:"address,omitempty"`
 }
 
 // RecordStore loads and saves the record.
@@ -383,6 +387,7 @@ func (e *Engine) response(errKey string) Response {
 		State:        e.core.State(),
 		Mode:         e.core.Rec.Mode,
 		Offered:      append([]Mode(nil), e.cfg.Offered...),
+		Address:      e.cfg.Address,
 		Granted:      e.core.Open(),
 		Banner:       e.banner(),
 		NoticesTotal: len(pending),

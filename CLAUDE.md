@@ -18,12 +18,16 @@ goreleaser build --snapshot --clean              # cross-compile all platforms
 ```
 cmd/jules-setup/main.go  →  parses flags (--tier, --local-tools-mcp, --yes, --resume),
                             dispatches to runner.Run (headless) or TUI (interactive)
-cmd/jules-setup/gate.go  →  routes `jules-setup gate status|fertig|run|guard` to internal/gate,
-                            before the installer's flags are parsed
+cmd/jules-setup/gate.go  →  routes `jules-setup gate status|fertig|run|guard` to internal/gate and
+                            `gate helper` to internal/gate/helper, before the installer's flags are parsed
 internal/gate/           →  the support gate (platform repo docs/units/guided-installer/support-gate.md):
                             the pure state machine, watch, pipe policy and protocol, record,
                             tamper compare and guard decision, tested on every OS; the Windows
                             service, named pipe, system layer and tamper reads (*_windows.go)
+internal/gate/helper/    →  her session's helper: the banner "Jules ist verbunden" and the
+                            "Jules war verbunden" window; portable decisions and loop, Win32 windows
+internal/gate/window/    →  her Start-menu window «Jules Fernwartung» as a gui.ViewModel and its
+                            clicks as gate requests (hosted by internal/gui)
 internal/tui/            →  Bubbletea model, styles, screens, components
                             (welcome, tier pick, rerun menu, auth, audit, setup, download, config, done)
 internal/runner/         →  non-interactive install flow used by --yes. Same logical
