@@ -26,6 +26,11 @@ const (
 
 var knownKinds = map[string]bool{KindChange: true, KindCheck: true, KindPlan: true, KindNote: true, KindMiss: true}
 
+// idRequired: change, check and plan lines name their row; note and miss
+// lines may come without an id and are then status-only rows (contracts
+// section 1, gate review of #7, finding 7).
+var idRequired = map[string]bool{KindChange: true, KindCheck: true, KindPlan: true}
+
 // EngineEvent is one ##JS line.
 type EngineEvent struct {
 	V       int               `json:"v"`
@@ -40,7 +45,8 @@ type EngineEvent struct {
 // ParseLine reads one line of engine output. ok is false for a line that is
 // not a ##JS line (the labelled OK, HINWEIS, FEHLT, INFO and PLAN lines and
 // anything else go to the log). A ##JS line that is malformed, of another
-// format version or of an unknown kind is an error.
+// format version, of an unknown kind, without a step, or a change, check or
+// plan line without an id is an error.
 func ParseLine(line string) (ev EngineEvent, ok bool, err error) {
 	line = strings.TrimRight(line, "\r\n")
 	if !strings.HasPrefix(line, jsPrefix) {
@@ -62,8 +68,11 @@ func ParseLine(line string) (ev EngineEvent, ok bool, err error) {
 	if !knownKinds[ev.Kind] {
 		return EngineEvent{}, true, fmt.Errorf("engine line: unknown kind %q", ev.Kind)
 	}
-	if ev.Step == "" || ev.ID == "" {
-		return EngineEvent{}, true, fmt.Errorf("engine line: step and id are required")
+	if ev.Step == "" {
+		return EngineEvent{}, true, fmt.Errorf("engine line: step is required")
+	}
+	if ev.ID == "" && idRequired[ev.Kind] {
+		return EngineEvent{}, true, fmt.Errorf("engine line: id is required on %s lines", ev.Kind)
 	}
 	if len(raw.Args) > 0 {
 		ev.Args = make(map[string]string, len(raw.Args))
@@ -82,8 +91,13 @@ type Progress struct {
 }
 
 // Apply records an engine event: a later line for the same step and id
-// replaces the earlier one (plan, then change).
+// replaces the earlier one (plan, then change). A line without an id is a
+// status-only row of its own.
 func (p *Progress) Apply(ev EngineEvent) {
+	if ev.ID == "" {
+		p.rows = append(p.rows, ev)
+		return
+	}
 	if p.index == nil {
 		p.index = map[string]int{}
 	}
@@ -127,17 +141,19 @@ func toneOf(ev EngineEvent) Tone {
 	}
 }
 
-// Rows resolves the rows through the catalog in v's form of address. A
-// text_key the catalog cannot show is reported in unknown (it goes to the
-// log; the contract test catches it before a release), and its row shows the
-// program's id with the status of its kind.
+// Rows resolves the rows through the catalog in v's form of address. A line
+// whose text_key is missing or unknown still shows (contracts section 1):
+// args.label, else the row's catalog label, else its id; args.text, else the
+// status of its kind. An unknown key is reported in unknown (it goes to the
+// log; the contract test catches it before a release).
 func (p *Progress) Rows(v i18n.View) (rows []Row, unknown []string) {
 	for _, ev := range p.rows {
 		line, err := v.EngineText(ev.ID, i18n.Key(ev.TextKey), ev.Args)
-		if err != nil {
-			unknown = append(unknown, ev.TextKey)
-			status, _ := v.T(fallbackStatus(ev.Kind), nil)
-			rows = append(rows, Row{Label: ev.ID, Value: []Span{{Text: status}}, Tone: toneOf(ev)})
+		if err != nil || ev.TextKey == "" {
+			if ev.TextKey != "" {
+				unknown = append(unknown, ev.TextKey)
+			}
+			rows = append(rows, fallbackRow(v, ev))
 			continue
 		}
 		row := Row{Label: line.Label, Tone: toneOf(ev)}
@@ -147,6 +163,30 @@ func (p *Progress) Rows(v i18n.View) (rows []Row, unknown []string) {
 		rows = append(rows, row)
 	}
 	return rows, unknown
+}
+
+// fallbackRow is the row of a line the catalog cannot show by its key.
+func fallbackRow(v i18n.View, ev EngineEvent) Row {
+	label := ev.Args["label"]
+	if label == "" {
+		if l, ok := v.RowLabel(ev.ID); ok {
+			label = l
+		} else {
+			label = ev.ID
+		}
+	}
+	status := ev.Args["text"]
+	if status == "" {
+		status, _ = v.T(fallbackStatus(ev.Kind), nil)
+	}
+	if label == "" { // a status-only row: the status is the line
+		label, status = status, ""
+	}
+	row := Row{Label: label, Tone: toneOf(ev)}
+	if status != "" {
+		row.Value = []Span{{Text: status}}
+	}
+	return row
 }
 
 func fallbackStatus(kind string) i18n.Key {
