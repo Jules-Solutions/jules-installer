@@ -43,7 +43,7 @@ $selected = @($chosen | Where-Object { (Get-PackageScope $_) -eq $script:Protoco
 $elsewhere = @($chosen | Where-Object { (Get-PackageScope $_) -ne $script:Protocol.Scope }) # the other scope's
 $state = Get-SetupState
 $installed = @(); $rec = Get-StateValue $state 'toolchainInstalled'; if ($rec) { $installed = @($rec) }
-$wg = Get-Command winget -ErrorAction SilentlyContinue
+$wg = Get-WingetCommand   # in the elevated phase from its admin-only folder, never from a user's PATH
 
 if ($Uninstall) {
     Write-Step 'Programme: entfernen, was jules-setup installiert hat'
