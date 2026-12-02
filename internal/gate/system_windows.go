@@ -27,6 +27,8 @@ const (
 	// language; its DisplayName is "Jules Fernwartung (SSH) sperren" (setup
 	// item 6, support-gate.md r5). Enabled means closed.
 	BlockRuleName = "JulesFernwartungSSHSperren"
+	// BlockRuleDisplayName is what she sees in the firewall's list.
+	BlockRuleDisplayName = "Jules Fernwartung (SSH) sperren"
 	// sshdStopWait bounds the wait for sshd to stop.
 	sshdStopWait = 10 * time.Second
 )
@@ -246,15 +248,19 @@ func processUser(pid uint32) (string, time.Time) {
 // EndSupportProcesses ends every process running as jules-support: his
 // sessions' sshd, conhost and shells, and anything he started.
 func (w *winSystem) EndSupportProcesses() error {
+	if !ValidAccountSID(w.id.SupportSID) {
+		return ErrNoSupportSID // before the snapshot: nothing is ended
+	}
 	procs, err := processes(func(string) bool { return true })
 	if err != nil {
 		return err
 	}
+	mine, err := SupportPIDs(procs, w.id.SupportSID)
+	if err != nil {
+		return err
+	}
 	var errs []error
-	for _, p := range procs {
-		if p.UserSID != w.id.SupportSID {
-			continue
-		}
+	for _, p := range mine {
 		h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, p.PID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("open %s (%d): %w", p.Image, p.PID, err))

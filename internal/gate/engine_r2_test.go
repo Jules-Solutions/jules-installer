@@ -327,8 +327,9 @@ func TestEngineFailedSshdStartNeverEnablesRule(t *testing.T) {
 	}
 }
 
-// Her Sperren while an opening step hangs: the queued rule-on is dropped,
-// the close runs as soon as the hung step returns.
+// Her Sperren while an opening step hangs (r2 review finding 4): the close
+// runs at once, beside the hung step, not after it; the queued block-off is
+// dropped; and when the hung sshd start ends, sshd is stopped again.
 func TestEngineLockOvertakesHungOpen(t *testing.T) {
 	e, sys, _, _ := newTestEngine(t, ModeAufAnfrage, false)
 	release := make(chan struct{})
@@ -337,28 +338,106 @@ func TestEngineLockOvertakesHungOpen(t *testing.T) {
 	sys.block = map[string]chan struct{}{string(ActSshdStart): release}
 	sys.mu.Unlock()
 	e.Command(owner, Request{Cmd: CmdOpen})
-	// Wait until the worker is inside the hung sshd start.
-	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
-		sys.mu.Lock()
-		in := len(sys.calls) > 0
-		sys.mu.Unlock()
-		if in {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the worker never started the opening step")
-		}
-	}
+	waitCall(t, sys, string(ActSshdStart))
+	locked := time.Now()
 	e.Command(owner, Request{Cmd: CmdLock})
+	waitCall(t, sys, string(ActSshdStop))
+	if d := time.Since(locked); d > 2*testTimeouts.HeadStart+100*time.Millisecond {
+		t.Fatalf("sshd stopped %s after her Sperren; the hung start must not hold the close", d)
+	}
 	got := settle(e, sys)
 	for _, c := range got {
 		if c == string(ActBlockOff) {
-			t.Fatalf("effects %v: the rule was enabled after her Sperren", got)
+			t.Fatalf("effects %v: the block rule was turned off after her Sperren", got)
 		}
 	}
-	if want := append([]string{string(ActSshdStart)}, closeNames...); !reflect.DeepEqual(got, want) {
-		t.Fatalf("effects %v, want %v", got, want)
+	// The hung start ended (by its bound) after the close: sshd stopped again.
+	if n := countCalls(got, string(ActSshdStop)); n != 2 {
+		t.Fatalf("effects %v: sshd stopped %d times, want 2 (the close, then the re-assert)", got, n)
 	}
+}
+
+// r2 review finding 4: a close queued while a tamper observation hangs
+// reaches sshd-stop within two head starts.
+func TestEngineCloseNotBehindHungObserve(t *testing.T) {
+	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
+	clk.advance(time.Second)
+	sys.setSessions(200)
+	e.Tick()
+	settle(e, sys)
+	release := make(chan struct{})
+	defer close(release)
+	sys.mu.Lock()
+	sys.block = map[string]chan struct{}{"observe": release}
+	sys.mu.Unlock()
+	e.enqueue([]Action{{Kind: ActTamperCheck}})
+	waitCall(t, sys, "observe")
+	locked := time.Now()
+	e.Command(owner, Request{Cmd: CmdLock})
+	waitCall(t, sys, string(ActSshdStop))
+	if d := time.Since(locked); d > 2*testTimeouts.HeadStart+100*time.Millisecond {
+		t.Fatalf("sshd stopped %s after her Sperren, behind a hung observation", d)
+	}
+	settle(e, sys)
+}
+
+// r2 review findings 2 and 11: a connection that is live when the gate
+// starts is shown: with its accept line read back, at once; without one,
+// after UnconfirmedAfter, flagged NoAccept. Never offen with no visit.
+func TestEngineStartsWithLiveConnection(t *testing.T) {
+	for _, withAccept := range []bool{true, false} {
+		sys := &fakeSystem{eventLogOn: true, observed: setupFingerprint()}
+		sys.tcp = []TCPConn{{Remote: testRemote, Port: 50200}}
+		if withAccept {
+			sys.accepts = []Accepted{{User: SupportUser, Remote: testRemote, Port: 50200}}
+		}
+		st := &memStore{rec: Record{V: RecordVersion, Mode: ModeAufAnfrage, Grant: true}, has: true}
+		clk := &clock{t: t0}
+		e, err := NewEngine(Config{Identity: testID, Offered: []Mode{ModeAufAnfrage}, Baseline: setupFingerprint()}, sys, st, clk.now, testTimeouts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.SessionChange(1, testID.OwnerSID, true)
+		for i := 0; i < 20; i++ {
+			clk.advance(time.Second)
+			e.Tick()
+			e.Command(owner, Request{Cmd: CmdHeartbeat, Args: map[string]string{"banner": "shown"}})
+		}
+		c := e.State()
+		if c.State() != Verbunden || c.Rec.Visit == nil || len(c.Rec.Visit.Conns) != 1 {
+			t.Fatalf("accept read back %t: state %s visit %+v, want verbunden with his connection", withAccept, c.State(), c.Rec.Visit)
+		}
+		if got := c.Rec.Visit.Conns[0].NoAccept; got == withAccept {
+			t.Fatalf("accept read back %t: NoAccept %t", withAccept, got)
+		}
+		settle(e, sys)
+	}
+}
+
+// waitCall waits until the fake recorded a call, at most 2 s.
+func waitCall(t *testing.T, sys *fakeSystem, name string) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		sys.mu.Lock()
+		seen := containsStr(sys.calls, name)
+		sys.mu.Unlock()
+		if seen {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never called", name)
+		}
+	}
+}
+
+func countCalls(calls []string, name string) int {
+	n := 0
+	for _, c := range calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
 }
 
 // r5 (P7): a connection without an accept line (a port probe, a refused

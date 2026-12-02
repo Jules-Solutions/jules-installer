@@ -82,6 +82,9 @@ func (w *winSystem) Observe() (Fingerprint, error) {
 		return Fingerprint{}, fmt.Errorf("firewall: %w", err)
 	}
 	f.BlockEnabled, f.RuleShape, f.RuleRemote, f.OtherPort22Rules = rule.Enabled, rule.Shape, rule.Remote, rule.Others
+	if f.EventChannelEnabled, err = channelEnabled(); err != nil {
+		return Fingerprint{}, fmt.Errorf("event channel: %w", err)
+	}
 	if f.DefaultShell, err = defaultShell(); err != nil {
 		return Fingerprint{}, fmt.Errorf("DefaultShell: %w", err)
 	}
@@ -139,10 +142,14 @@ const ruleScript = `$ErrorActionPreference = 'Stop'
 $r = Get-NetFirewallRule -Name '%s'
 $a = $r | Get-NetFirewallAddressFilter
 $p = $r | Get-NetFirewallPortFilter
+$app = $r | Get-NetFirewallApplicationFilter
+$svc = $r | Get-NetFirewallServiceFilter
+$ift = $r | Get-NetFirewallInterfaceTypeFilter
+$if = $r | Get-NetFirewallInterfaceFilter
 $o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' -and $_.DisplayName -ne 'Tailscale-In' } |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
   ForEach-Object { $_.Name })
-[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ('{0} {1} {2} {3}' -f $r.Direction, $r.Action, $p.Protocol, (@($p.LocalPort) -join ',')); remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
+[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ('{0} {1} {2} {3} profile={4} program={5} service={6} iftype={7} if={8} local={9} edge={10}' -f $r.Direction, $r.Action, $p.Protocol, (@($p.LocalPort) -join ','), $r.Profile, $app.Program, $svc.Service, $ift.InterfaceType, (@($if.InterfaceAlias) -join ','), (@($a.LocalAddress) -join ','), $r.EdgeTraversalPolicy); remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
 
 func (w *winSystem) ruleState() (ruleReading, error) {
 	out, err := w.ps(psObserveTimeout, fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
@@ -331,14 +338,16 @@ func (w *winSystem) repairRule(want Fingerprint) error {
 	if want.BlockEnabled {
 		enabled = "True"
 	}
-	// The block rule gets its shape back (Inbound, Block, TCP 22) with the
-	// setup's addresses; other allow rules for 22 are disabled; Tailscale-In
-	// is never touched.
+	// The block rule is made anew (r2 review finding 10): a recreated rule has
+	// no program, service, interface, local-address or profile filter that
+	// could neuter it, only setup's addresses. Other allow rules for 22 are
+	// disabled. Tailscale-In (local port Any) never matches the 22 filter.
 	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
-Set-NetFirewallRule -Name '%s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%s) -Enabled %s
+Remove-NetFirewallRule -Name '%s' -ErrorAction SilentlyContinue
+New-NetFirewallRule -Name '%[1]s' -DisplayName '%s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%s) -Profile Any -Enabled %s | Out-Null
 Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' -and $_.DisplayName -ne 'Tailscale-In' } |
-  Disable-NetFirewallRule`, BlockRuleName, remote, enabled, BlockRuleName)
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
+  Disable-NetFirewallRule`, BlockRuleName, BlockRuleDisplayName, remote, enabled, BlockRuleName)
 	_, err := w.ps(psObserveTimeout, script)
 	return err
 }

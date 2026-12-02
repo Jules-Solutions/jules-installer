@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"errors"
 	"net"
 	"regexp"
 	"sort"
@@ -80,17 +81,29 @@ func NormalizeIP(s string) string {
 	return ip.String()
 }
 
+// UnconfirmedAfter: an established connection to port 22 this old without
+// an accept line counts as a session (r2 review findings 2 and 11): one that
+// predates the gate's first read, or one the event channel missed. Longer
+// than authentication takes (the accept event comes about 1 s after the
+// connect, P7), so a probe or a refused key never counts.
+const UnconfirmedAfter = 15 * time.Second
+
 // Sessions finds jules-support's sessions (support-gate.md r5, States,
 // "verbunden", from prototype rows P7 and P8): an established connection to
 // port 22, confirmed by an accept line for jules-support from that address
-// and source port. A connection without one (a port probe, a refused key,
-// the second before authentication) is not a session. A session's start is
-// the time its accept line was read; it ends when its connection ends.
-func Sessions(conns []TCPConn, confirmed map[string]time.Time) []Conn {
+// and source port, starting when the accept line was read. A connection
+// without one counts once it has been established UnconfirmedAfter (seen
+// since firstSeen), flagged NoAccept. A session ends when its connection ends.
+func Sessions(conns []TCPConn, confirmed, firstSeen map[string]time.Time, now time.Time) []Conn {
 	var out []Conn
 	for _, c := range conns {
-		if at, ok := confirmed[c.Key()]; ok {
-			out = append(out, Conn{ID: c.Key(), Remote: NormalizeIP(c.Remote), From: at})
+		k := c.Key()
+		if at, ok := confirmed[k]; ok {
+			out = append(out, Conn{ID: k, Remote: NormalizeIP(c.Remote), From: at})
+			continue
+		}
+		if seen, ok := firstSeen[k]; ok && now.Sub(seen) >= UnconfirmedAfter {
+			out = append(out, Conn{ID: k, Remote: NormalizeIP(c.Remote), From: seen, NoAccept: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -119,4 +132,25 @@ func DiffSessions(prev, cur []Conn) (started, ended []Conn) {
 		}
 	}
 	return started, ended
+}
+
+// ErrNoSupportSID: jules-support's processes cannot be told apart, so none
+// is ended (r2 review finding 1).
+var ErrNoSupportSID = errors.New("jules-support's SID is unknown: no process is ended")
+
+// SupportPIDs picks jules-support's processes from a process list. Without
+// a valid account SID it picks none. A process whose user is unreadable is
+// never a match, and neither are the idle and system processes.
+func SupportPIDs(procs []Proc, supportSID string) ([]Proc, error) {
+	if !ValidAccountSID(supportSID) {
+		return nil, ErrNoSupportSID
+	}
+	var out []Proc
+	for _, p := range procs {
+		if p.PID == 0 || p.PID == 4 || p.UserSID == "" || p.UserSID != supportSID {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }

@@ -43,10 +43,10 @@ const ActRepair ActionKind = "repair"
 // Engine ties the state machine to the machine.
 //
 // Under its lock it only decides: it runs Step, persists the new record and
-// queues the effects. One worker applies the queued effects in order,
-// outside the lock, each within its time bound. So a hung firewall call
-// never stops the watch's ticks, her Sperren, or Jules's "fertig"; and the
-// order in which Step asked for effects is the order they reach the machine.
+// queues the effects. Two lanes apply them outside the lock, each effect
+// within its time bound (see "the effect lanes"): a hung firewall call never
+// stops the watch's ticks, her Sperren or Jules's "fertig", and a close never
+// waits behind a check, a repair or an opening step.
 type Engine struct {
 	mu         sync.Mutex
 	cfg        Config
@@ -58,20 +58,19 @@ type Engine struct {
 	watch      Watch
 	sessions   []Conn               // the last reading of jules-support's sessions
 	confirmed  map[string]time.Time // accept lines of jules-support by remote address and port, when read
+	firstSeen  map[string]time.Time // when each connection to port 22 was first read, for UnconfirmedAfter
 	lastConns  int                  // connections to port 22 at the last reading
 	herSession uint32               // her session id while she is known present, for sign-out events without a user
 	herKnown   bool
 
-	qmu     sync.Mutex
-	queue   []Action
-	running bool
-	stopped bool
-	wake    chan struct{}
+	closeLane, mainLane     *lane
+	observing, observeAgain atomic.Bool   // the tamper check's observation, one at a time
+	closeGen                atomic.Uint64 // counts the closes queued, so a step knows one overtook it
 
 	connBusy, acceptBusy, evlogBusy atomic.Bool // a read still running from an earlier tick
 }
 
-// NewEngine loads the record, starts the effect worker and handles the
+// NewEngine loads the record, starts the effect lanes and handles the
 // boot. A missing record means setup has not finished: the gate stays
 // closed. An unreadable record is moved aside as evidence, shown to her as a
 // finding until a repair, and the gate stays closed.
@@ -79,7 +78,7 @@ func NewEngine(cfg Config, sys System, store RecordStore, now func() time.Time, 
 	if now == nil {
 		now = time.Now
 	}
-	e := &Engine{cfg: cfg, sys: sys, store: store, now: now, tmo: DefaultTimeouts, wake: make(chan struct{}, 1), confirmed: map[string]time.Time{}}
+	e := &Engine{cfg: cfg, sys: sys, store: store, now: now, tmo: DefaultTimeouts, closeLane: newLane(), mainLane: newLane(), confirmed: map[string]time.Time{}, firstSeen: map[string]time.Time{}}
 	if len(tmo) > 0 {
 		e.tmo = tmo[0]
 	}
@@ -99,7 +98,8 @@ func NewEngine(cfg Config, sys System, store RecordStore, now func() time.Time, 
 		sys.Log("record unreadable, the gate stays closed: " + got)
 	}
 	e.core = Core{Rec: rec}
-	go e.worker()
+	go e.closeLane.loop(e.runClose)
+	go e.mainLane.loop(e.runMain)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e, e.handle(Event{Kind: EvBoot, At: now()})
@@ -175,7 +175,12 @@ func (e *Engine) Tick() error {
 		errs = append(errs, e.handle(Event{Kind: k, At: now}))
 	}
 	if cerr == nil {
-		cur := Sessions(conns, e.confirmed)
+		for _, c := range conns {
+			if _, ok := e.firstSeen[c.Key()]; !ok {
+				e.firstSeen[c.Key()] = now
+			}
+		}
+		cur := Sessions(conns, e.confirmed, e.firstSeen, now)
 		started, ended := DiffSessions(e.sessions, cur)
 		e.sessions = cur
 		for _, c := range started {
@@ -192,6 +197,11 @@ func (e *Engine) Tick() error {
 		for k, at := range e.confirmed {
 			if !live[k] && now.Sub(at) > ConfirmKeep {
 				delete(e.confirmed, k)
+			}
+		}
+		for k := range e.firstSeen {
+			if !live[k] {
+				delete(e.firstSeen, k)
 			}
 		}
 		// "Whenever no TCP connection is left, the gate sweeps every
@@ -293,7 +303,7 @@ func (e *Engine) Command(c Caller, req Request) (Response, func()) {
 	case CmdRepair:
 		// The record is written back from memory (mode and grant as the gate
 		// knows them); the machine is restored and checked again by the
-		// worker, outside the lock. The result shows in the next status.
+		// main lane, outside the lock. The result shows in the next status.
 		if err := e.store.Save(e.core.Rec); err != nil {
 			e.sys.Log("repair, record: " + err.Error())
 		}
@@ -353,14 +363,12 @@ func (e *Engine) historyPage(args map[string]string) (Response, bool) {
 
 // Shutdown closes access on the machine when the service stops, without
 // changing the record (a grant survives the reboot, and "zu" stays "zu"),
-// waits for the queued effects within ShutdownWait, and stops the worker.
+// waits for the queued effects within ShutdownWait, and stops the lanes.
 func (e *Engine) Shutdown() error {
 	e.enqueue(closeActions())
 	ok := e.Drain(e.tmo.Shutdown)
-	e.qmu.Lock()
-	e.stopped = true
-	e.qmu.Unlock()
-	e.signal()
+	e.closeLane.stop()
+	e.mainLane.stop()
 	if !ok {
 		return fmt.Errorf("close effects still running after %s", e.tmo.Shutdown)
 	}
@@ -413,71 +421,137 @@ func (e *Engine) handle(ev Event) error {
 	return nil
 }
 
-// --- the effect worker ----------------------------------------------------
+// --- the effect lanes --------------------------------------------------------
+//
+// r2 review finding 4: a close never waits behind a tamper check, a repair
+// or an opening step. Effects run in two ordered lanes:
+//   - the close lane: banner-off and CloseOrder's steps, each within its
+//     deadline and with a head start, so a hung step never holds the next;
+//   - the main lane: opening steps, banner-on, repair, and the start of a
+//     tamper check. An opening step first waits for the close lane to be
+//     idle, so an open never lands before a close queued ahead of it.
+// The tamper check's observation runs outside both lanes, one at a time,
+// once the close lane is idle, so it never reads the machine mid-close. An
+// opening step or a repair that ends while the gate is zu (a close overtook
+// it) is followed by the block rule on and sshd stopped again.
 
-// enqueue queues effects in Step's order. A close overtakes every opening
-// step not yet started: after a failed sshd start, or her Sperren while an
-// opening step hangs, the block rule is never turned off behind the close.
-func (e *Engine) enqueue(acts []Action) {
-	if len(acts) == 0 {
-		return
-	}
-	e.qmu.Lock()
-	if hasAction(acts, ActBlockOn) || hasAction(acts, ActSshdStop) {
-		kept := e.queue[:0]
-		for _, a := range e.queue {
+// lane is one ordered effect queue with its worker.
+type lane struct {
+	mu      sync.Mutex
+	queue   []Action
+	running bool
+	stopped bool
+	wake    chan struct{}
+}
+
+func newLane() *lane { return &lane{wake: make(chan struct{}, 1)} }
+
+func (l *lane) push(acts []Action, dropOpen bool) {
+	l.mu.Lock()
+	if dropOpen {
+		kept := l.queue[:0]
+		for _, a := range l.queue {
 			if !isOpenStep(a.Kind) {
 				kept = append(kept, a)
 			}
 		}
-		e.queue = kept
+		l.queue = kept
 	}
-	e.queue = append(e.queue, acts...)
-	e.qmu.Unlock()
-	e.signal()
+	l.queue = append(l.queue, acts...)
+	l.mu.Unlock()
+	l.signal()
 }
 
-func (e *Engine) signal() {
+func (l *lane) signal() {
 	select {
-	case e.wake <- struct{}{}:
+	case l.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (e *Engine) worker() {
+func (l *lane) idle() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.queue) == 0 && !l.running
+}
+
+func (l *lane) stop() {
+	l.mu.Lock()
+	l.stopped = true
+	l.mu.Unlock()
+	l.signal()
+}
+
+func (l *lane) loop(run func(Action)) {
 	for {
-		e.qmu.Lock()
-		if len(e.queue) == 0 {
-			stopped := e.stopped
-			e.qmu.Unlock()
+		l.mu.Lock()
+		if len(l.queue) == 0 {
+			stopped := l.stopped
+			l.mu.Unlock()
 			if stopped {
 				return
 			}
-			<-e.wake
+			<-l.wake
 			continue
 		}
-		a := e.queue[0]
-		e.queue = e.queue[1:]
-		e.running = true
-		e.qmu.Unlock()
+		a := l.queue[0]
+		l.queue = l.queue[1:]
+		l.running = true
+		l.mu.Unlock()
 
-		e.run(a)
+		run(a)
 
-		e.qmu.Lock()
-		e.running = false
-		e.qmu.Unlock()
+		l.mu.Lock()
+		l.running = false
+		l.mu.Unlock()
 	}
 }
 
-// Drain waits until every queued effect has run, at most d. Tests use it;
-// Shutdown too.
+// inCloseLane reports whether an effect belongs to the close lane.
+func inCloseLane(k ActionKind) bool { return isCloseStep(k) || k == ActBannerOff }
+
+// enqueue sends effects to their lanes in Step's order, the close lane
+// first. A close drops the opening steps queued and not yet started: after a
+// failed sshd start, or her Sperren while an opening step hangs, the block
+// rule is never turned off behind the close.
+func (e *Engine) enqueue(acts []Action) {
+	if len(acts) == 0 {
+		return
+	}
+	var closing, main []Action
+	for _, a := range acts {
+		if inCloseLane(a.Kind) {
+			closing = append(closing, a)
+		} else {
+			main = append(main, a)
+		}
+	}
+	isClose := hasAction(acts, ActBlockOn) || hasAction(acts, ActSshdStop)
+	if isClose {
+		e.closeGen.Add(1)
+	}
+	if len(closing) > 0 {
+		e.closeLane.push(closing, false)
+	}
+	if len(main) > 0 || isClose {
+		e.mainLane.push(main, isClose)
+	}
+}
+
+// waitCloseIdle waits for the close lane to be idle, at most the effect bound.
+func (e *Engine) waitCloseIdle() {
+	deadline := time.Now().Add(e.tmo.Effect)
+	for !e.closeLane.idle() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Drain waits until both lanes are idle and no observation runs, at most d.
+// Tests use it; Shutdown too.
 func (e *Engine) Drain(d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for {
-		e.qmu.Lock()
-		idle := len(e.queue) == 0 && !e.running
-		e.qmu.Unlock()
-		if idle {
+		if e.closeLane.idle() && e.mainLane.idle() && !e.observing.Load() {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -487,45 +561,82 @@ func (e *Engine) Drain(d time.Duration) bool {
 	}
 }
 
-// run applies one effect. A close step runs within its own deadline and the
-// queue goes on after at most HeadStart, so a hung step never holds the next
-// one back (support-gate.md r5); its late failure is logged. An opening step
-// runs within its bound, and its failure closes.
-func (e *Engine) run(a Action) {
-	if isCloseStep(a.Kind) {
-		e.closeStep(a)
-		return
-	}
+// runClose applies one effect of the close lane.
+func (e *Engine) runClose(a Action) { e.closeStep(a) }
+
+// runMain applies one effect of the main lane. An opening step waits for
+// the close lane, runs within its bound, and its failure closes.
+func (e *Engine) runMain(a Action) {
+	gen := e.closeGen.Load()
 	var err error
 	switch a.Kind {
 	case ActSshdStart:
+		e.waitCloseIdle()
 		err = boundedErr(e.tmo.Effect, e.sys.SshdStart)
 	case ActBlockOff:
+		e.waitCloseIdle()
 		err = boundedErr(e.tmo.Effect, func() error { return e.sys.Block(false) })
-	case ActBannerOn, ActBannerOff:
-		var b *Banner
-		if a.Kind == ActBannerOn {
-			e.mu.Lock()
-			b = e.banner()
-			e.mu.Unlock()
-		}
+	case ActBannerOn:
+		e.mu.Lock()
+		b := e.banner()
+		e.mu.Unlock()
 		err = boundedErr(e.tmo.Effect, func() error { return e.sys.Banner(b) })
 	case ActTamperCheck:
-		e.tamperCheck()
+		e.observe()
 	case ActRepair:
 		e.repair()
 	}
-	if err == nil {
-		return
+	// A close queued while this step ran overtook it (captured before the
+	// fault below queues its own close).
+	overtaken := e.closeGen.Load() != gen
+	if err != nil {
+		e.sys.Log(fmt.Sprintf("%s failed: %v", a.Kind, err))
+		if isOpenStep(a.Kind) {
+			e.fault("open-failed")
+		}
 	}
-	e.sys.Log(fmt.Sprintf("%s failed: %v", a.Kind, err))
-	if isOpenStep(a.Kind) {
-		e.fault("open-failed")
+	if overtaken && (isOpenStep(a.Kind) || a.Kind == ActRepair) {
+		e.reassertIfClosed(a.Kind)
 	}
 }
 
+// reassertIfClosed closes again when the gate is zu after an opening step or
+// a repair ended: a close ran beside it, and it may have opened behind it.
+func (e *Engine) reassertIfClosed(after ActionKind) {
+	e.mu.Lock()
+	zu := e.core.State() == Zu
+	e.mu.Unlock()
+	if !zu {
+		return
+	}
+	e.sys.Log(fmt.Sprintf("%s ended while zu: the block rule on and sshd stopped again", after))
+	e.closeLane.push([]Action{{Kind: ActBlockOn}, {Kind: ActSshdStop}}, false)
+}
+
+// observe starts the tamper check's observation outside the lanes, one at a
+// time; a request while one runs makes it run once more after.
+func (e *Engine) observe() {
+	if !e.observing.CompareAndSwap(false, true) {
+		e.observeAgain.Store(true)
+		return
+	}
+	go func() {
+		for {
+			e.waitCloseIdle()
+			e.tamperCheck()
+			if !e.observeAgain.Swap(false) {
+				break
+			}
+		}
+		e.observing.Store(false)
+		if e.observeAgain.Swap(false) {
+			e.observe()
+		}
+	}()
+}
+
 // closeStep runs one close step within its deadline, waiting for it at most
-// HeadStart before the queue goes on.
+// HeadStart before the lane goes on; a late failure is logged.
 func (e *Engine) closeStep(a Action) {
 	var f func() error
 	switch a.Kind {
@@ -535,6 +646,8 @@ func (e *Engine) closeStep(a Action) {
 		f = e.sys.EndSupportProcesses
 	case ActSshdStop:
 		f = e.sys.SshdStop
+	case ActBannerOff:
+		f = func() error { return e.sys.Banner(nil) }
 	default:
 		return
 	}

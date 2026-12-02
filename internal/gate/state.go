@@ -6,9 +6,9 @@ import "time"
 type State string
 
 const (
-	// Zu: sshd stopped, rule disabled.
+	// Zu: the block rule on and sshd stopped (support-gate.md r5).
 	Zu State = "zu"
-	// Offen: rule enabled, sshd allowed to run, nobody connected. Nothing shows.
+	// Offen: the block rule off, sshd allowed to run, nobody connected. Nothing shows.
 	Offen State = "offen"
 	// Verbunden: at least one session of jules-support is active. The banner shows.
 	Verbunden State = "verbunden"

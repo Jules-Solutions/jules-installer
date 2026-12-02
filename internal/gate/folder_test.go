@@ -20,13 +20,14 @@ func TestCheckGateTree(t *testing.T) {
 	}
 
 	deny := map[string]Security{
-		"reparse point":  {Path: "gate", IsDir: true, Reparse: true, Owner: AdministratorsSID, Protected: true},
-		"her as owner":   {Path: "gate", IsDir: true, Owner: testID.OwnerSID, Protected: true},
-		"inherited DACL": {Path: "gate", IsDir: true, Owner: AdministratorsSID, Grantees: []string{AdministratorsSID}},
-		"her granted":    {Path: "gate", IsDir: true, Owner: AdministratorsSID, Protected: true, Grantees: []string{AdministratorsSID, testID.OwnerSID}},
-		"Users granted":  {Path: "gate", IsDir: true, Owner: AdministratorsSID, Protected: true, Grantees: []string{"S-1-5-32-545"}},
-		"NULL DACL":      {Path: "gate", IsDir: true, Owner: AdministratorsSID, Protected: true, Grantees: []string{"S-1-1-0"}},
-		"a file":         {Path: "gate", Owner: AdministratorsSID, Protected: true},
+		"reparse point":        {Path: "gate", IsDir: true, Reparse: true, Owner: AdministratorsSID, Protected: true},
+		"her as owner":         {Path: "gate", IsDir: true, Owner: testID.OwnerSID, Protected: true},
+		"inherited DACL":       {Path: "gate", IsDir: true, Owner: AdministratorsSID, Grantees: []string{AdministratorsSID}},
+		"her granted":          {Path: "gate", IsDir: true, Owner: AdministratorsSID, Protected: true, Grantees: []string{AdministratorsSID, testID.OwnerSID}},
+		"Users granted":        {Path: "gate", IsDir: true, Owner: AdministratorsSID, Protected: true, Grantees: []string{"S-1-5-32-545"}},
+		"NULL DACL":            {Path: "gate", IsDir: true, Owner: AdministratorsSID, Protected: true, Grantees: []string{"S-1-1-0"}},
+		"a callback allow ACE": {Path: "gate", IsDir: true, Owner: AdministratorsSID, Protected: true, Grantees: []string{AdministratorsSID}, OtherAllows: 1},
+		"a file":               {Path: "gate", Owner: AdministratorsSID, Protected: true},
 	}
 	for name, s := range deny {
 		if err := CheckGateDir(s); !errors.Is(err, ErrUntrusted) {

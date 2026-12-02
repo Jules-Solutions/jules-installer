@@ -7,20 +7,21 @@ import (
 
 func setupFingerprint() Fingerprint {
 	return Fingerprint{
-		SshdStartType:     "manual",
-		SshdDependsOnGate: true,
-		SshdConfigSHA256:  "aa11",
-		SupportKeysSHA256: "bb22",
-		AdminKeysSHA256:   "",
-		AdminMembers:      []string{"S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1005"},
-		BlockEnabled:      true, // created enabled: closed from the start (setup item 6, r5)
-		RuleShape:         "Inbound Block TCP 22",
-		RuleRemote:        []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"},
-		OtherPort22Rules:  nil,
-		DefaultShell:      `C:\Program Files\PowerShell\7\pwsh.exe`,
-		GuardTaskSHA256:   "cc33",
-		ModeAndGrant:      "auf-anfrage grant=false locked=false",
-		GateBinarySHA256:  "dd44",
+		SshdStartType:       "manual",
+		SshdDependsOnGate:   true,
+		SshdConfigSHA256:    "aa11",
+		SupportKeysSHA256:   "bb22",
+		AdminKeysSHA256:     "",
+		AdminMembers:        []string{"S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1005"},
+		BlockEnabled:        true, // created enabled: closed from the start (setup item 6, r5)
+		RuleShape:           BlockRuleShape,
+		RuleRemote:          []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"},
+		OtherPort22Rules:    nil,
+		DefaultShell:        `C:\Program Files\PowerShell\7\pwsh.exe`,
+		EventChannelEnabled: true,
+		GuardTaskSHA256:     "cc33",
+		ModeAndGrant:        "auf-anfrage grant=false locked=false",
+		GateBinarySHA256:    "dd44",
 	}
 }
 

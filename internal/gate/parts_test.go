@@ -28,7 +28,7 @@ func TestGuardDecide(t *testing.T) {
 		running, answered bool
 		want              GuardVerdict
 	}{
-		{true, false, GuardVerdict{StopSshd: true, BlockOn: true, Record: true}},
+		{true, false, GuardVerdict{BlockOn: true, StopSshd: true, Record: true}},
 		{true, true, GuardVerdict{}},
 		{false, false, GuardVerdict{}},
 		{false, true, GuardVerdict{}},
@@ -94,7 +94,7 @@ func TestSessions(t *testing.T) {
 		connKey("100.101.102.104", 501):            at,
 		connKey("100.101.102.103", 50009):          at, // accept without a connection
 	}
-	got := Sessions(conns, confirmed)
+	got := Sessions(conns, confirmed, nil, at)
 	var ids []string
 	for _, c := range got {
 		ids = append(ids, c.ID)
@@ -106,7 +106,7 @@ func TestSessions(t *testing.T) {
 	if !reflect.DeepEqual(ids, want) {
 		t.Fatalf("sessions %v, want %v", ids, want)
 	}
-	if s := Sessions(conns, nil); len(s) != 0 {
+	if s := Sessions(conns, nil, nil, at); len(s) != 0 {
 		t.Fatalf("without accept lines: %v, want none", s)
 	}
 }

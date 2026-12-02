@@ -58,8 +58,13 @@ func readSecurity(path string) (Security, error) {
 			if err := windows.GetAce(dacl, i, &ace); err != nil {
 				return s, fmt.Errorf("%s: ACE %d: %w", path, i, err)
 			}
-			if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			switch ace.Header.AceType {
+			case windows.ACCESS_ALLOWED_ACE_TYPE:
+			case aceAllowedCompound, aceAllowedObject, aceAllowedCallback, aceAllowedCallbackObject:
+				s.OtherAllows++
 				continue
+			default:
+				continue // deny and audit entries
 			}
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 			s.Grantees = append(s.Grantees, sid.String())
@@ -115,3 +120,11 @@ func checkGateTree(dir string) error {
 	}
 	return nil
 }
+
+// The allow ACE types besides ACCESS_ALLOWED_ACE_TYPE (winnt.h).
+const (
+	aceAllowedCompound       = 4  // ACCESS_ALLOWED_COMPOUND_ACE_TYPE
+	aceAllowedObject         = 5  // ACCESS_ALLOWED_OBJECT_ACE_TYPE
+	aceAllowedCallback       = 9  // ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+	aceAllowedCallbackObject = 11 // ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE
+)

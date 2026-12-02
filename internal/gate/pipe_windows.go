@@ -40,11 +40,18 @@ func NewPipeServer(e *Engine, id Identity) (*PipeServer, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newPipeServerAt(e, id, PipeName, sddl)
+}
+
+// newPipeServerAt serves a given pipe name with a given DACL (tests use
+// their own name, and a server that is not SYSTEM needs the right to add
+// pipe instances, which PipeSDDL gives SYSTEM alone).
+func newPipeServerAt(e *Engine, id Identity, pipeName, sddl string) (*PipeServer, error) {
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, fmt.Errorf("pipe security descriptor: %w", err)
 	}
-	name, err := windows.UTF16PtrFromString(PipeName)
+	name, err := windows.UTF16PtrFromString(pipeName)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +225,13 @@ func (p *PipeServer) caller(h windows.Handle) (c Caller, err error) {
 // writes, so a squatting process gets nothing. The client allows only
 // identification, never impersonation.
 func callGate(req Request, timeout time.Duration) (Response, error) {
-	name, err := windows.UTF16PtrFromString(PipeName)
+	return callPipe(PipeName, func() (uint32, error) { return servicePID(ServiceName) }, req, timeout)
+}
+
+// callPipe is callGate on a given pipe name, with the server process id
+// it must find (tests use their own pipe and process).
+func callPipe(pipeName string, serverPID func() (uint32, error), req Request, timeout time.Duration) (Response, error) {
+	name, err := windows.UTF16PtrFromString(pipeName)
 	if err != nil {
 		return Response{}, err
 	}
@@ -237,7 +250,7 @@ func callGate(req Request, timeout time.Duration) (Response, error) {
 	}
 	f := os.NewFile(uintptr(h), PipeName)
 	defer f.Close()
-	if err := serverIsGate(h); err != nil {
+	if err := serverIs(h, serverPID); err != nil {
 		return Response{}, err
 	}
 
@@ -268,22 +281,22 @@ func callGate(req Request, timeout time.Duration) (Response, error) {
 	}
 }
 
-// serverIsGate checks that the process serving the pipe is the running
+// serverIs checks that the process serving the pipe is the running
 // service JulesSupportGate, by comparing the pipe server's process id with
 // the one the service manager reports. A standard user may query a service's
 // status, but not a SYSTEM process's token, so this works for her helper and
 // for an unelevated jules-support alike.
-func serverIsGate(h windows.Handle) error {
+func serverIs(h windows.Handle, serverPID func() (uint32, error)) error {
 	var pid uint32
 	if err := windows.GetNamedPipeServerProcessId(h, &pid); err != nil {
 		return fmt.Errorf("pipe server process: %w", err)
 	}
-	svcPID, err := servicePID(ServiceName)
+	want, err := serverPID()
 	if err != nil {
 		return fmt.Errorf("service %s: %w", ServiceName, err)
 	}
-	if pid == 0 || pid != svcPID {
-		return fmt.Errorf("pipe served by process %d, not by the service %s (process %d): refusing to talk to it", pid, ServiceName, svcPID)
+	if pid == 0 || pid != want {
+		return fmt.Errorf("pipe served by process %d, not by the service %s (process %d): refusing to talk to it", pid, ServiceName, want)
 	}
 	return nil
 }

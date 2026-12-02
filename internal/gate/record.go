@@ -79,10 +79,13 @@ type Visit struct {
 
 // Conn is one SSH session of jules-support.
 type Conn struct {
-	ID     string    `json:"id"`     // the session's sshd process id, with its start time
-	Remote string    `json:"remote"` // the remote address from the accept line, when known
+	ID     string    `json:"id"`     // the connection: remote address and source port
+	Remote string    `json:"remote"` // the remote address
 	From   time.Time `json:"from"`
 	To     time.Time `json:"to,omitzero"`
+	// NoAccept: counted without an accept line, after UnconfirmedAfter
+	// ("ohne Anmeldezeile"): it predates the gate's read, or the channel missed it.
+	NoAccept bool `json:"no_accept,omitempty"`
 }
 
 // NeedsNotice reports whether the closed visit must be shown to her at her

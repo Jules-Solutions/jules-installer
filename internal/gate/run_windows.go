@@ -41,10 +41,7 @@ func runService(stderr io.Writer) int {
 	// the service only checks them, and refuses to run on what fails the
 	// check: it closes the machine and writes nothing into the folder.
 	if err := checkGateTree(dir); err != nil {
-		bare, serr := newWinSystem(Identity{}, "")
-		if serr == nil {
-			GuardClose(bare, CloseHeadStart, EffectTimeout)
-		}
+		closeWithoutEngine("")
 		fmt.Fprintln(stderr, "gate run: refusing to start:", err)
 		return ExitUnavailable
 	}
@@ -54,9 +51,10 @@ func runService(stderr io.Writer) int {
 	}
 	cfg, err := LoadConfig(filepath.Join(dir, "config.json"))
 	if err != nil {
-		// No valid config, no gate: the service stops, and sshd, which
-		// depends on it, cannot start.
+		// No valid config, no gate: it closes the machine and stops; sshd,
+		// which depends on it, cannot start again.
 		sys.Log("refusing to start: " + err.Error())
+		closeWithoutEngine(filepath.Join(dir, "gate.log"))
 		return ExitUnavailable
 	}
 	sys.id = cfg.Identity
@@ -80,15 +78,65 @@ func runService(stderr io.Writer) int {
 	return ExitOK
 }
 
+// supportIdentity resolves jules-support's SID by name, without the config:
+// the local account (qualified with the computer's name, so a domain
+// account of the same name never matches), of the user type, with an
+// account SID. On any failure the identity is empty, and the process steps
+// end nothing (SupportPIDs).
+func supportIdentity() (Identity, error) {
+	host, err := windows.ComputerName()
+	if err != nil {
+		return Identity{}, fmt.Errorf("computer name: %w", err)
+	}
+	sid, _, kind, err := windows.LookupSID("", host+`\`+SupportUser)
+	if err != nil {
+		return Identity{}, fmt.Errorf("lookup %s: %w", SupportUser, err)
+	}
+	s := sid.String()
+	if kind != windows.SidTypeUser || !ValidAccountSID(s) {
+		return Identity{}, fmt.Errorf("%s is not a local user account (%s, type %d)", SupportUser, s, kind)
+	}
+	return Identity{SupportSID: s}, nil
+}
+
+// guardSystem is the machine view of a close without the engine: jules-support's
+// SID by name, and the log only in a gate folder that passed its check.
+func guardSystem(logPath string) (*winSystem, error) {
+	id, idErr := supportIdentity()
+	sys, err := newWinSystem(id, logPath)
+	if err != nil {
+		return nil, err
+	}
+	if idErr != nil {
+		sys.Log("guard: jules-support's processes cannot be ended: " + idErr.Error())
+	}
+	return sys, nil
+}
+
+// closeWithoutEngine closes in CloseOrder for a service that refuses to start.
+func closeWithoutEngine(logPath string) {
+	if sys, err := guardSystem(logPath); err == nil {
+		for _, err := range GuardClose(sys, CloseHeadStart, EffectTimeout) {
+			sys.Log("refusing service, close: " + err.Error())
+		}
+	}
+}
+
 // runGuard is the guard task's run, every minute as SYSTEM: GuardRun with
 // the machine's sshd, a status call to the gate, and the bounded effects.
+// It writes its log only into a gate folder that passes the start check.
 func runGuard(stderr io.Writer) int {
 	dir, err := Dir()
 	if err != nil {
 		fmt.Fprintln(stderr, "gate guard:", err)
 		return ExitUnavailable
 	}
-	sys, err := newWinSystem(Identity{}, filepath.Join(dir, "gate.log"))
+	logPath := filepath.Join(dir, "gate.log")
+	if err := checkGateTree(dir); err != nil {
+		fmt.Fprintln(stderr, "gate guard: no log, the gate folder failed its check:", err)
+		logPath = ""
+	}
+	sys, err := guardSystem(logPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "gate guard:", err)
 		return ExitUnavailable

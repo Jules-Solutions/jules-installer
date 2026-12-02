@@ -18,6 +18,9 @@ type Security struct {
 	Links     uint32   // files: the hard-link count
 	Protected bool     // folders: the DACL does not inherit from the parent
 	Grantees  []string // folders: every SID an allow ACE names
+	// OtherAllows counts allow ACEs of any type but the plain one (callback,
+	// object, compound): their SID or condition is not checked, so any refuses.
+	OtherAllows int
 }
 
 // ErrUntrusted: a folder or file of the gate failed the check at start.
@@ -50,6 +53,9 @@ func CheckGateDir(s Security) error {
 	}
 	if !s.Protected {
 		return fmt.Errorf("%s inherits its DACL: %w", s.Path, ErrUntrusted)
+	}
+	if s.OtherAllows > 0 {
+		return fmt.Errorf("%s has %d allow entries of a type other than the plain one: %w", s.Path, s.OtherAllows, ErrUntrusted)
 	}
 	for _, g := range s.Grantees {
 		if !trusted(g) {
