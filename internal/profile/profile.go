@@ -39,7 +39,15 @@ type Profile struct {
 	Settings map[string]any `json:"settings,omitempty"`
 }
 
-// Vault describes her workspace: cloned from her repo or created new.
+// The vault modes are step 30's -Mode values, the only ones it takes
+// (contracts section 2): the installer passes the mode through as -Mode.
+const (
+	VaultClone    = "clone"    // her existing repo
+	VaultTemplate = "template" // a new vault from the vault template
+)
+
+// Vault describes her workspace: cloned from her repo or made from the vault
+// template.
 type Vault struct {
 	Mode        string    `json:"mode"`
 	Repo        string    `json:"repo"`
@@ -122,9 +130,11 @@ func Parse(data []byte) (*Profile, error) {
 		}
 	}
 	switch p.Vault.Mode {
-	case "", "clone", "new":
+	case VaultClone, VaultTemplate:
+	case "":
+		return nil, fmt.Errorf("profile.json: vault.mode is missing (clone or template)")
 	default:
-		return nil, fmt.Errorf("profile.json: unknown vault mode %q", p.Vault.Mode)
+		return nil, fmt.Errorf("profile.json: unknown vault mode %q (clone or template)", p.Vault.Mode)
 	}
 	for _, r := range p.Vault.Rebuild {
 		if !RebuildKinds[r.Kind] {
