@@ -79,6 +79,8 @@ func TestParseRefuses(t *testing.T) {
 		"bad mode":      {`["auf-anfrage"]`, `["immer"]`, "unknown support mode"},
 		"empty client":  {`"client": "anna"`, `"client": ""`, "client is empty"},
 		"bad vault":     {`"mode": "clone"`, `"mode": "copy"`, "unknown vault mode"},
+		"old mode new":  {`"mode": "clone"`, `"mode": "new"`, "unknown vault mode"},
+		"no vault mode": {`"mode": "clone", `, ``, "vault.mode is missing"},
 		"bad rebuild":   {`"kind": "npm-install"`, `"kind": "yarn"`, "unknown rebuild kind"},
 	}
 	for name, tc := range cases {
@@ -103,5 +105,19 @@ func TestStandingSpellings(t *testing.T) {
 	}
 	if !p.Support.Offers(ModeStanding) {
 		t.Errorf("modes = %v", p.Support.Modes)
+	}
+}
+
+// Both of step 30's modes are taken and passed through as they are.
+func TestVaultModes(t *testing.T) {
+	for _, mode := range []string{VaultClone, VaultTemplate} {
+		js := strings.Replace(exampleJSON, `"mode": "clone"`, `"mode": "`+mode+`"`, 1)
+		p, err := Parse([]byte(js))
+		if err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if p.Vault.Mode != mode {
+			t.Errorf("%s: parsed as %q", mode, p.Vault.Mode)
+		}
 	}
 }

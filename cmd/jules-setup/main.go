@@ -44,6 +44,15 @@ func main() {
 		os.Exit(0)
 	}
 
+	// --window: the guided installer's window (gi-ui, window.go).
+	if *windowFlag {
+		if err := runWindow(os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "window: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
 	// Resolve --tier flag → canonical config.Tier value.
 	// Empty means "no flag, show the picker screen."
 	tierChoice, err := resolveTierFlag(*tierFlag)

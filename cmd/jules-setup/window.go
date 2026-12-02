@@ -1,0 +1,85 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/Jules-Solutions/jules-installer/internal/downloads"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/keystore"
+	"github.com/Jules-Solutions/jules-installer/internal/motw"
+	"github.com/Jules-Solutions/jules-installer/internal/proc"
+	"github.com/Jules-Solutions/jules-installer/internal/signin"
+	"github.com/Jules-Solutions/jules-installer/internal/stages"
+	"github.com/Jules-Solutions/jules-installer/pkg/version"
+)
+
+// apiURL is jules-api, where her profile comes from (contracts section 3).
+const apiURL = "https://api.jules.solutions"
+
+// opBin is the 1Password CLI, looked up in the PATH as it is when page 5a
+// calls it: 5a installs it while the program runs.
+const opBin = "op"
+
+// windowFlag opens the window instead of the terminal installer.
+var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags desktop,production)")
+
+// runWindow opens the guided installer's window and blocks until it closes.
+// It is opt-in (--window) until t27 makes it the default and retires the
+// terminal installer: pages 3 and 4 come with t21's engine, 5b onward with
+// t26, and until then those pages say so instead of passing.
+func runWindow(logw io.Writer) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cfg, err := windowConfig(exe, logw)
+	if err != nil {
+		return err
+	}
+	return gui.Run(cfg)
+}
+
+// windowConfig assembles the window: her name and form of address from the
+// download's mark (flow.md page 1), page 2's sign-in with the key paste
+// fallback, and page 5a's key store.
+func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
+	cat, err := i18n.Default()
+	if err != nil {
+		return gui.RunConfig{}, err
+	}
+	logf := func(format string, args ...any) { fmt.Fprintf(logw, format+"\n", args...) }
+	hint, err := motw.Read(exe)
+	if err != nil {
+		logf("motw: %v (the page uses Sie and no name)", err)
+	}
+	addr := hint.Address
+	if addr == "" {
+		addr = i18n.Sie // flow.md page 1: no mark, Sie and no name
+	}
+	ua := "jules-installer/" + version.Version
+	clip := &gui.Clipboard{}
+	si := &stages.SignIn{
+		Auth:      stages.AuthClient{C: &signin.Client{AuthURL: authURL, UserAgent: ua}},
+		Profiles:  &downloads.Client{APIURL: apiURL, UserAgent: ua},
+		Open:      proc.OpenURL,
+		Clipboard: clip,
+		Log:       logf,
+	}
+	key := &stages.KeyStage{
+		Store:  &keystore.OnePassword{Bin: opBin, Run: proc.Fresh{}, Log: logf},
+		Key:    si.Key,
+		Forget: si.ForgetKey,
+		Log:    logf,
+	}
+	return gui.RunConfig{
+		Catalog:   cat,
+		State:     gui.NewState(addr, hint.Name),
+		Driver:    &stages.Driver{SignIn: si, Key: key, Next: stages.Unbuilt{}},
+		Log:       logw,
+		Clipboard: clip,
+	}, nil
+}

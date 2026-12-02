@@ -1,0 +1,538 @@
+package stages
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/downloads"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/keystore"
+	"github.com/Jules-Solutions/jules-installer/internal/profile"
+	"github.com/Jules-Solutions/jules-installer/internal/secret"
+	"github.com/Jules-Solutions/jules-installer/internal/signin"
+)
+
+// fakeUpdater keeps a state and the phases a stage set, in order.
+type fakeUpdater struct {
+	mu     sync.Mutex
+	st     *gui.State
+	phases []gui.Phase
+	steps  []string // SignIn.Step after every update
+}
+
+func newUpdater() *fakeUpdater { return &fakeUpdater{st: gui.NewState(i18n.Sie, "")} }
+
+func (u *fakeUpdater) Update(f func(s *gui.State)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	f(u.st)
+	u.steps = append(u.steps, u.st.SignIn.Step)
+}
+
+func (u *fakeUpdater) Phase(p gui.Phase) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.phases = append(u.phases, p)
+}
+
+func (u *fakeUpdater) last() gui.Phase {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.phases[len(u.phases)-1]
+}
+
+func (u *fakeUpdater) saw(step string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, s := range u.steps {
+		if s == step {
+			return true
+		}
+	}
+	return false
+}
+
+type fakeFlow struct {
+	code    string
+	err     error
+	started chan struct{} // closed when Wait begins, if set
+	release chan struct{} // if set, Wait blocks until it closes or the run ends
+	deaf    bool          // Wait ignores the run's end: a code that arrives late
+}
+
+func (f *fakeFlow) AuthorizeURL() string { return "https://auth.example/installer/authorize?state=s" }
+func (f *fakeFlow) Close()               {}
+
+func (f *fakeFlow) Wait(ctx context.Context) (string, error) {
+	if f.started != nil {
+		close(f.started)
+	}
+	if f.release != nil {
+		if f.deaf {
+			<-f.release
+		} else {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-f.release:
+			}
+		}
+	}
+	return f.code, f.err
+}
+
+// fakeAuth answers the exchange with the next scripted answer.
+type fakeAuth struct {
+	mu        sync.Mutex
+	flowErr   error
+	flows     []*fakeFlow // used in order before plain flows
+	exchanges []error     // nil: success
+	revoked   []string
+	begun     int
+}
+
+func (a *fakeAuth) Begin() (Flow, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.begun++
+	if len(a.flows) > 0 {
+		f := a.flows[0]
+		a.flows = a.flows[1:]
+		f.code = "c0de"
+		return f, nil
+	}
+	err := a.flowErr // the browser's answer applies to the first sign-in only
+	a.flowErr = nil
+	return &fakeFlow{code: "c0de", err: err}, nil
+}
+
+func (a *fakeAuth) revokedKeys() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.revoked...)
+}
+
+func (a *fakeAuth) Exchange(_ context.Context, _ Flow, _ string) (*secret.Secret, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var err error
+	if len(a.exchanges) > 0 {
+		err, a.exchanges = a.exchanges[0], a.exchanges[1:]
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return secret.New([]byte("dck_stage_test_key")), "user-anna", nil
+}
+
+func (a *fakeAuth) Revoke(_ context.Context, key *secret.Secret) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.revoked = append(a.revoked, string(key.Bytes()))
+	return nil
+}
+
+// fakeProfiles answers with the scripted errors, then the profile.
+type fakeProfiles struct {
+	mu      sync.Mutex
+	answers []error
+	calls   int
+	keys    []string // the keys it was asked with
+}
+
+func (p *fakeProfiles) Profile(_ context.Context, key *secret.Secret) (*downloads.Bundle, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	p.keys = append(p.keys, string(key.Bytes()))
+	if key.Empty() {
+		return nil, downloads.ErrKeyRejected
+	}
+	if len(p.answers) > 0 {
+		err := p.answers[0]
+		p.answers = p.answers[1:]
+		return nil, err
+	}
+	pr, err := profile.Parse([]byte(`{"v":1,"client":"beispiel","name":"Anna","address":"du","vault":{"mode":"clone"},"support":{"offer":true,"modes":["auf-anfrage"]}}`))
+	if err != nil {
+		return nil, err
+	}
+	return &downloads.Bundle{Profile: pr, Sha256: "00", Version: "1"}, nil
+}
+
+func ctx(t *testing.T) context.Context {
+	c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return c
+}
+
+// His MVZSA2 in one sitting: signed in, then 403 not approved and 404 no
+// profile linked while Jules works, then her profile. The page waits through
+// both without failing and goes on by itself.
+func TestSignInWaitsForApprovalAndProfile(t *testing.T) {
+	a := &fakeAuth{}
+	p := &fakeProfiles{answers: []error{downloads.ErrNotApproved, downloads.ErrNoProfileLinked, errors.New("connection reset"), downloads.ErrNoProfileLinked}}
+	var opened []string
+	s := &SignIn{Auth: a, Profiles: p, Poll: time.Millisecond, Open: func(u string) error { opened = append(opened, u); return nil }}
+	u := newUpdater()
+	if err := s.Enter(ctx(t), u); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) != 1 {
+		t.Errorf("browser opened %d times, want 1", len(opened))
+	}
+	if !u.saw("profil_warten") {
+		t.Errorf("the page never showed the profile wait; steps %v", u.steps)
+	}
+	if p.calls != 5 {
+		t.Errorf("profile asked %d times, want 5 (4 waits, then the profile)", p.calls)
+	}
+	if u.last() != gui.PhaseDone || u.st.SignIn.Step != "done" || u.st.Name != "Anna" || u.st.Address != i18n.Du {
+		t.Errorf("end: phase %v, step %q, name %q, address %q", u.last(), u.st.SignIn.Step, u.st.Name, u.st.Address)
+	}
+	if s.Bundle() == nil || s.Key() == nil {
+		t.Error("the bundle or the key is not held after page 2")
+	}
+}
+
+// Each refusal of the handoff is a wait with a text, not a failure, so
+// "Nochmals versuchen" starts a new sign-in; anything else fails.
+func TestSignInRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flowErr error
+		exch    error
+		want    i18n.Key
+	}{
+		{"not approved", nil, signin.ErrAccessDenied, "anmelden.freigabe_warten"},
+		{"denied in the browser", signin.ErrAccessDenied, nil, "anmelden.freigabe_warten"},
+		{"code expired", nil, signin.ErrInvalidGrant, "anmelden.abgelaufen"},
+		{"key creation off", nil, signin.ErrUnavailable, "anmelden.gesperrt"},
+	} {
+		a := &fakeAuth{flowErr: tc.flowErr, exchanges: []error{tc.exch}}
+		s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+		u := newUpdater()
+		if err := s.Enter(ctx(t), u); err != nil {
+			t.Errorf("%s: Enter = %v, want a wait", tc.name, err)
+			continue
+		}
+		if u.last() != gui.PhaseWaiting || u.st.SignIn.Error != tc.want || s.Key() != nil {
+			t.Errorf("%s: phase %v, error %q, key held %v; want waiting, %q, no key", tc.name, u.last(), u.st.SignIn.Error, s.Key() != nil, tc.want)
+		}
+		// "Nochmals versuchen": the page is entered again and signs in anew.
+		if err := s.Enter(ctx(t), u); err != nil || u.last() != gui.PhaseDone || a.begun != 2 {
+			t.Errorf("%s: retry: err %v, phase %v, sign-ins %d; want done after a second sign-in", tc.name, err, u.last(), a.begun)
+		}
+	}
+	other := errors.New("network down")
+	s := &SignIn{Auth: &fakeAuth{exchanges: []error{other}}, Profiles: &fakeProfiles{}}
+	if err := s.Enter(ctx(t), newUpdater()); !errors.Is(err, other) {
+		t.Errorf("other error: Enter = %v, want it returned (the page fails, Nochmals)", err)
+	}
+}
+
+// A key the platform rejects is forgotten, so the next try signs in again.
+func TestSignInKeyRejected(t *testing.T) {
+	a := &fakeAuth{}
+	p := &fakeProfiles{answers: []error{downloads.ErrKeyRejected}}
+	s := &SignIn{Auth: a, Profiles: p, Poll: time.Millisecond}
+	u := newUpdater()
+	if err := s.Enter(ctx(t), u); err != nil {
+		t.Fatal(err)
+	}
+	if u.st.SignIn.Error != "anmelden.schluessel_fehler" || s.Key() != nil || u.last() != gui.PhaseWaiting {
+		t.Fatalf("error %q, key held %v, phase %v", u.st.SignIn.Error, s.Key() != nil, u.last())
+	}
+}
+
+// Before her consent a stop revokes the key (flow.md page 2); after it, the
+// key is only wiped. Both wipe.
+func TestCloseRevokesBeforeConsent(t *testing.T) {
+	for _, consented := range []bool{false, true} {
+		a := &fakeAuth{}
+		s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+		if err := s.Enter(ctx(t), newUpdater()); err != nil {
+			t.Fatal(err)
+		}
+		k := s.Key()
+		s.Close(consented)
+		wantRevoked := 0
+		if !consented {
+			wantRevoked = 1
+		}
+		if len(a.revoked) != wantRevoked || (!consented && a.revoked[0] != "dck_stage_test_key") {
+			t.Errorf("consented %v: revoked %d keys, want %d", consented, len(a.revoked), wantRevoked)
+		}
+		if s.Key() != nil || !k.Empty() {
+			t.Errorf("consented %v: the key is not wiped", consented)
+		}
+	}
+	// Nothing to revoke without a key.
+	a := &fakeAuth{}
+	(&SignIn{Auth: a}).Close(false)
+	if len(a.revoked) != 0 {
+		t.Error("revoked without a key")
+	}
+}
+
+// Page 5a: waits for 1Password, stores the key, reads it back, wipes it.
+func TestKeyStage(t *testing.T) {
+	key := secret.New([]byte("dck_stage_test_key"))
+	store := &keystore.Fake{NotReadyFor: 2}
+	var stored keystore.Ref
+	forgot := false
+	k := &KeyStage{Store: store, Poll: time.Millisecond,
+		Key:    func() *secret.Secret { return key },
+		Forget: func() { forgot = true; key.Wipe() },
+		Stored: func(r keystore.Ref) { stored = r }}
+	u := newUpdater()
+	if err := k.Enter(ctx(t), u); err != nil {
+		t.Fatal(err)
+	}
+	if store.Readies() != 3 || store.Puts() != 1 || stored == "" || !forgot || !key.Empty() {
+		t.Errorf("readies %d puts %d stored %q forgot %v wiped %v", store.Readies(), store.Puts(), stored, forgot, key.Empty())
+	}
+	if u.st.Programmes.OnePassword != "fertig" {
+		t.Errorf("5a ends at %q", u.st.Programmes.OnePassword)
+	}
+	// A failed store keeps the key, so "Nochmals versuchen" can try again.
+	key2 := secret.New([]byte("dck_stage_test_key"))
+	k2 := &KeyStage{Store: &keystore.Fake{PutErr: errors.New("Windows Hello dismissed")}, Poll: time.Millisecond,
+		Key: func() *secret.Secret { return key2 }, Forget: func() { key2.Wipe() }}
+	if err := k2.Enter(ctx(t), newUpdater()); err == nil || key2.Empty() {
+		t.Errorf("failed store: err %v, key wiped %v; want an error and the key kept", err, key2.Empty())
+	}
+	if err := (&KeyStage{Store: &keystore.Fake{}, Key: func() *secret.Secret { return nil }}).Enter(ctx(t), newUpdater()); !errors.Is(err, ErrNoKey) {
+		t.Errorf("no key: err %v", err)
+	}
+}
+
+// The Driver hands page 2 and 5a to their stages and the rest to Next; Close
+// reaches the sign-in.
+func TestDriverCloses(t *testing.T) {
+	a := &fakeAuth{}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if err := s.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	var d gui.Closer = &Driver{SignIn: s}
+	d.Close(false)
+	if len(a.revoked) != 1 {
+		t.Errorf("Driver.Close did not revoke before consent")
+	}
+}
+
+// fakeClipboard is her clipboard.
+type fakeClipboard struct {
+	mu   sync.Mutex
+	text string
+	sets int
+}
+
+func (c *fakeClipboard) Text() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.text, nil
+}
+
+func (c *fakeClipboard) SetText(s string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.text = s
+	c.sets++
+	return nil
+}
+
+func (c *fakeClipboard) get() (string, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.text, c.sets
+}
+
+// The last fallback (contracts section 4): she leaves the browser for the
+// paste; the browser sign-in ends, the pasted key is checked by the profile
+// fetch, and her clipboard no longer holds it. This run did not mint a
+// pasted key, so a stop before her consent only wipes it.
+func TestSignInPaste(t *testing.T) {
+	started := make(chan struct{})
+	a := &fakeAuth{flows: []*fakeFlow{{started: started, release: make(chan struct{})}}}
+	p := &fakeProfiles{}
+	clip := &fakeClipboard{text: "dck_pasted_key_0123\r\n"}
+	s := &SignIn{Auth: a, Profiles: p, Clipboard: clip, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	browser := make(chan error, 1)
+	go func() { browser <- s.Enter(c, u) }()
+	<-started
+	if handled, err := s.Act(c, gui.ActEinfuegen, "", u); !handled || err != nil {
+		t.Fatalf("einfuegen: handled %v, err %v", handled, err)
+	}
+	if err := <-browser; !errors.Is(err, context.Canceled) {
+		t.Errorf("the browser sign-in returned %v, want it ended", err)
+	}
+	if u.st.SignIn.Step != "paste" || u.last() != gui.PhaseWaiting {
+		t.Fatalf("after einfuegen: step %q, phase %v", u.st.SignIn.Step, u.last())
+	}
+	if handled, err := s.Act(c, gui.ActSchluessel, "  dck_pasted_key_0123\n", u); !handled || err != nil {
+		t.Fatalf("schluessel: handled %v, err %v", handled, err)
+	}
+	if u.last() != gui.PhaseDone || u.st.SignIn.Step != "done" || s.Bundle() == nil {
+		t.Errorf("end: phase %v, step %q, bundle held %v", u.last(), u.st.SignIn.Step, s.Bundle() != nil)
+	}
+	if len(p.keys) != 1 || p.keys[0] != "dck_pasted_key_0123" {
+		t.Errorf("profile asked with %q, want the trimmed pasted key once", p.keys)
+	}
+	if text, _ := clip.get(); text != "" {
+		t.Error("the clipboard still holds the key")
+	}
+	k := s.Key()
+	s.Close(false)
+	if n := len(a.revokedKeys()); n != 0 {
+		t.Errorf("a pasted key was revoked (%d calls); the route refuses keys it did not mint", n)
+	}
+	if s.Key() != nil || !k.Empty() {
+		t.Error("the pasted key is not wiped")
+	}
+}
+
+// Her clipboard is cleared only when it holds the key; whatever else she
+// copied stays.
+func TestPasteLeavesOtherClipboardAlone(t *testing.T) {
+	clip := &fakeClipboard{text: "Einkaufsliste"}
+	s := &SignIn{Auth: &fakeAuth{}, Profiles: &fakeProfiles{}, Clipboard: clip, Poll: time.Millisecond}
+	if _, err := s.Act(ctx(t), gui.ActSchluessel, "dck_typed_by_hand", newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	if text, sets := clip.get(); text != "Einkaufsliste" || sets != 0 {
+		t.Errorf("clipboard %q after %d sets; want it untouched", text, sets)
+	}
+}
+
+// What cannot be a key never leaves the program, and a key the platform
+// rejects is forgotten. Both leave her on the paste field with the error.
+func TestPasteRefusals(t *testing.T) {
+	for _, v := range []string{"", "   ", "hello", "dck_", "dck_with space", "dck_ctl\x00", "dck_" + strings.Repeat("a", maxKeyLen)} {
+		p := &fakeProfiles{}
+		s := &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond}
+		u := newUpdater()
+		if _, err := s.Act(ctx(t), gui.ActSchluessel, v, u); err != nil {
+			t.Errorf("%q: %v", v, err)
+			continue
+		}
+		if p.calls != 0 || s.Key() != nil || u.st.SignIn.Step != "paste" || u.st.SignIn.Error != "anmelden.schluessel_fehler" {
+			t.Errorf("%q: profile calls %d, key held %v, step %q, error %q", v, p.calls, s.Key() != nil, u.st.SignIn.Step, u.st.SignIn.Error)
+		}
+	}
+	p := &fakeProfiles{answers: []error{downloads.ErrKeyRejected}}
+	s := &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond}
+	u := newUpdater()
+	if _, err := s.Act(ctx(t), gui.ActSchluessel, "dck_revoked_key", u); err != nil {
+		t.Fatal(err)
+	}
+	if p.calls != 1 || s.Key() != nil || u.st.SignIn.Step != "paste" || u.st.SignIn.Error != "anmelden.schluessel_fehler" || u.last() != gui.PhaseWaiting {
+		t.Errorf("rejected: profile calls %d, key held %v, step %q, error %q, phase %v", p.calls, s.Key() != nil, u.st.SignIn.Step, u.st.SignIn.Error, u.last())
+	}
+}
+
+// A sign-in that was ended changes nothing: a code that arrives after
+// "Schlüssel einfügen" mints a key nobody will use, so that key is revoked
+// and not kept, and the page stays on the paste field.
+func TestEndedSignInKeepsNothing(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	a := &fakeAuth{flows: []*fakeFlow{{started: started, release: release, deaf: true}}}
+	p := &fakeProfiles{}
+	s := &SignIn{Auth: a, Profiles: p, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	done := make(chan error, 1)
+	go func() { done <- s.Enter(c, u) }()
+	<-started
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("the ended sign-in returned %v, want context.Canceled", err)
+	}
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("revoked %q, want the late key once", got)
+	}
+	if s.Key() != nil || p.calls != 0 || u.st.SignIn.Step != "paste" {
+		t.Errorf("key held %v, profile calls %d, step %q; want nothing kept and the paste field", s.Key() != nil, p.calls, u.st.SignIn.Step)
+	}
+}
+
+// Until a page's stage is built, the page fails instead of showing itself
+// done; page 1 runs nothing and passes.
+func TestUnbuiltPagesFail(t *testing.T) {
+	for _, page := range gui.Pages {
+		err := Unbuilt{}.Enter(ctx(t), page, nil)
+		if page == gui.PageWillkommen {
+			if err != nil {
+				t.Errorf("%s: %v, want nil", page, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrNotBuilt) {
+			t.Errorf("%s: %v, want ErrNotBuilt", page, err)
+		}
+	}
+}
+
+// A refusal that reaches an ended sign-in does not reach the page: the
+// paste field she switched to stays as it is.
+func TestEndedSignInLeavesThePage(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	a := &fakeAuth{flows: []*fakeFlow{{started: started, release: release, deaf: true, err: signin.ErrAccessDenied}}}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	done := make(chan error, 1)
+	go func() { done <- s.Enter(c, u) }()
+	<-started
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if u.st.SignIn.Step != "paste" || u.st.SignIn.Error != "" || u.last() != gui.PhaseWaiting {
+		t.Errorf("step %q, error %q, phase %v; want the paste field untouched", u.st.SignIn.Step, u.st.SignIn.Error, u.last())
+	}
+}
+
+// «Anmeldung erneut öffnen» while the sign-in waits opens the same authorize
+// URL again (contracts section 4): no new PKCE request, so the exchange that
+// is pending after her registration still completes.
+func TestReopenKeepsTheSameSignIn(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	a := &fakeAuth{flows: []*fakeFlow{{started: started, release: release}}}
+	var mu sync.Mutex
+	var opened []string
+	open := func(u string) error { mu.Lock(); opened = append(opened, u); mu.Unlock(); return nil }
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Open: open, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	done := make(chan error, 1)
+	go func() { done <- s.Enter(c, u) }()
+	<-started
+	if handled, err := s.Act(c, gui.ActBrowser, "", u); !handled || err != nil {
+		t.Fatalf("reopen: handled %v, err %v", handled, err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(opened) != 2 || opened[0] != opened[1] || a.begun != 1 {
+		t.Errorf("opened %q with %d sign-ins; want the same URL twice and one sign-in", opened, a.begun)
+	}
+	if u.last() != gui.PhaseDone {
+		t.Errorf("phase %v, want the pending sign-in done", u.last())
+	}
+}

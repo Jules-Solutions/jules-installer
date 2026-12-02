@@ -61,6 +61,7 @@ func Run(cfg RunConfig) error {
 		},
 		Log: cfg.Log,
 	})
+	defer app.ctl.Finish()
 	return wails.Run(&options.App{
 		Title:              title,
 		Width:              1000,
@@ -73,6 +74,11 @@ func Run(cfg RunConfig) error {
 		LogLevelProduction: logger.ERROR,
 		OnStartup: func(ctx context.Context) {
 			app.ctx = ctx
+			if cfg.Clipboard != nil {
+				cfg.Clipboard.Bind(
+					func() (string, error) { return runtime.ClipboardGetText(ctx) },
+					func(s string) error { return runtime.ClipboardSetText(ctx, s) })
+			}
 			app.ctl.Start()
 		},
 		OnBeforeClose: func(ctx context.Context) bool { return app.ctl.BeforeClose() },

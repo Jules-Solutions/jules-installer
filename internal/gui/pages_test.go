@@ -73,6 +73,8 @@ func TestEveryPageBuildsInBothVariants(t *testing.T) {
 			func(s *State) { s.SignIn.Step = "done" },
 			func(s *State) { s.SignIn.Error = "anmelden.zu_viele"; s.SignIn.RetryAfter = "30" },
 			func(s *State) { s.SignIn.Error = "anmelden.nicht_freigegeben" },
+			func(s *State) { s.SignIn.Error = "anmelden.freigabe_warten" },
+			func(s *State) { s.SignIn.Step = "profil_warten" },
 		},
 		PageEinverstanden: {
 			func(s *State) { s.Consent.Support = SupportOnRequest },
@@ -425,5 +427,67 @@ func TestWebviewDataDirInsideJulesSolutions(t *testing.T) {
 	norm := strings.ReplaceAll(dir, "\\", "/")
 	if !strings.HasSuffix(norm, "/JulesSolutions/installer/webview") {
 		t.Errorf("WebView2 data dir %q is outside JulesSolutions/installer", dir)
+	}
+}
+
+// Page 2 offers the key paste beside the browser wait and after a refusal;
+// the paste field leads back to the browser and has no second retry; once
+// the browser wait has ended, the page no longer says it waits.
+func TestAnmeldenOffersThePaste(t *testing.T) {
+	cat := catalog(t)
+	v := cat.For(i18n.Du)
+	waits, err := v.T("anmelden.konto_warten", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopen, err := v.T("anmelden.erneut_oeffnen", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{}
+	build := func(set func(s *State)) (map[string]int, bool) {
+		s := NewState(i18n.Du, "Anna")
+		set(s)
+		vm, err := SceneView(cat, s, PageAnmelden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := map[string]int{}
+		clear(labels)
+		for _, a := range vm.Actions {
+			ids[a.ID]++
+			labels[a.ID] = a.Label
+		}
+		saysWaiting := false
+		for _, b := range vm.Blocks {
+			var text strings.Builder
+			for _, sp := range b.Spans {
+				text.WriteString(sp.Text)
+			}
+			if text.String() == waits {
+				saysWaiting = true
+			}
+		}
+		return ids, saysWaiting
+	}
+	ids, waiting := build(func(s *State) {})
+	if ids[ActEinfuegen] != 1 || ids[ActBrowser] != 1 || !waiting {
+		t.Errorf("browser wait: actions %v, says waiting %v", ids, waiting)
+	}
+	// contracts section 4: «Anmeldung erneut öffnen» reopens the same sign-in.
+	if labels[ActBrowser] != reopen {
+		t.Errorf("browser wait: the reopen button reads %q, want %q", labels[ActBrowser], reopen)
+	}
+	ids, waiting = build(func(s *State) { s.SignIn.Error = "anmelden.freigabe_warten" })
+	if ids[ActEinfuegen] != 1 || ids[ActNochmals] != 1 || ids[ActBrowser] != 0 || waiting {
+		t.Errorf("after a refusal: actions %v, says waiting %v", ids, waiting)
+	}
+	ids, _ = build(func(s *State) { s.SignIn.Step = "paste"; s.SignIn.Error = "anmelden.schluessel_fehler" })
+	if ids[ActNochmals] != 1 || ids[ActEinfuegen] != 0 || labels[ActNochmals] != reopen {
+		t.Errorf("paste field: actions %v (%q), want one way back to a fresh sign-in", ids, labels[ActNochmals])
+	}
+	ids, _ = build(func(s *State) { s.SignIn.Step = "done"; s.Phases[PageAnmelden] = PhaseDone })
+	if ids[ActEinfuegen] != 0 || ids[ActNochmals] != 0 {
+		t.Errorf("done: actions %v", ids)
 	}
 }
