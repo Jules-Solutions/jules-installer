@@ -1,0 +1,4 @@
+# The program's manifest checks out with CRLF on every OS. cmd/jules-setup/rsrc_windows_{amd64,arm64}.syso carry its
+# bytes (tools/winres), and cmd/jules-setup's TestObjectsCarryTheManifest compares them byte for byte, so a Linux or
+# macOS checkout must hold the same bytes as a Windows one.
+jules-installer.exe.manifest text eol=crlf
