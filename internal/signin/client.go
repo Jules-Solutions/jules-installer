@@ -45,7 +45,8 @@ func (c *Client) endpoint(path string) string { return strings.TrimRight(c.AuthU
 // Flow is one sign-in: the loopback listener waiting for the browser.
 type Flow struct {
 	// URL is the authorize URL to open in her browser (it carries the state
-	// and the challenge, never a key). Open it again for "Browser nochmals".
+	// and the challenge, never a key). Open it again for "Anmeldung erneut
+	// öffnen": the same state, so the pending exchange still completes.
 	URL string
 	// Redirect is the redirect_uri: http on 127.0.0.1, the loopback form
 	// jules-auth accepts (127.0.0.1, not localhost, which a browser may

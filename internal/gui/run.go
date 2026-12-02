@@ -21,6 +21,9 @@ type RunConfig struct {
 	State   *State
 	Driver  Driver
 	Log     io.Writer
+	// Clipboard, when set, is bound to the window once it starts (the key
+	// paste clears it after reading).
+	Clipboard *Clipboard
 }
 
 // WebviewDataDir is where WebView2 keeps its data. It must sit inside

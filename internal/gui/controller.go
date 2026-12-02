@@ -343,6 +343,27 @@ func (c *Controller) BeforeClose() (prevent bool) {
 
 func (c *Controller) updater(page PageID) *Updater { return &Updater{c: c, page: page} }
 
+// Consented reports whether her consent on page 4 is recorded.
+func (c *Controller) Consented() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.st.Consent.Given
+}
+
+// Closer is a Driver that has something to end when the program ends: page
+// 2's key is revoked when she stops before her consent, and wiped in any case.
+type Closer interface {
+	Close(consented bool)
+}
+
+// Finish ends the run: the program calls it once the window is closed.
+func (c *Controller) Finish() {
+	c.cancel()
+	if cl, ok := c.drv.(Closer); ok {
+		cl.Close(c.Consented())
+	}
+}
+
 // Updater is how a stage changes what the window shows.
 type Updater struct {
 	c    *Controller

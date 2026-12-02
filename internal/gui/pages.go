@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/profile"
 )
 
 // tr resolves catalog keys for one page and keeps the first error, so the
@@ -76,6 +77,7 @@ const (
 	ActBericht       = "bericht"
 	ActNochmals      = "nochmals"
 	ActBrowser       = "browser"
+	ActEinfuegen     = "einfuegen"  // page 2: the key paste instead of the browser
 	ActSchluessel    = "schluessel" // value: the pasted key
 	ActSpaeter       = "spaeter"
 	ActZweiGeraeteOK = "zwei_geraete_ok"
@@ -225,17 +227,25 @@ func buildAnmelden(t *tr, s *State, vm *ViewModel) {
 	case "code":
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "anmelden.code_anleitung", map[string]string{"url": s.SignIn.URL, "code": s.SignIn.Code}),
 			Block{Kind: BlockCode, Code: s.SignIn.Code})
-	case "paste":
+	case "paste": // the last fallback (contracts section 4): masked, her clipboard cleared after reading
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "anmelden.schluessel_einfuegen", nil),
 			Block{Kind: BlockSecret, Action: ActSchluessel, Button: t.k("common.weiter")})
+		vm.Actions = append(vm.Actions, Action{ID: ActNochmals, Label: t.k("anmelden.erneut_oeffnen"), Quiet: true}) // a fresh sign-in
 	case "profile":
 		vm.Blocks = append(vm.Blocks, t.note(ToneRun, "anmelden.profil_laden", nil))
+	case "profil_warten": // his MVZSA2: Jules approves her and links her profile while she waits
+		vm.Blocks = append(vm.Blocks, t.note(ToneWait, "anmelden.profil_warten", nil))
 	case "done":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "anmelden.fertig", map[string]string{"name": s.Name}))
 	default:
 		if s.Phases[PageAnmelden] != PhaseDone {
-			vm.Blocks = append(vm.Blocks, t.note(ToneRun, "anmelden.konto_warten", nil))
-			vm.Actions = append(vm.Actions, Action{ID: ActBrowser, Label: t.k("anmelden.browser_nochmals"), Quiet: true})
+			if s.SignIn.Error == "" { // the browser sign-in is open and waits for her
+				vm.Blocks = append(vm.Blocks, t.note(ToneRun, "anmelden.konto_warten", nil))
+				// contracts section 4: the same authorize URL, so the pending
+				// exchange still completes after she registered and was approved.
+				vm.Actions = append(vm.Actions, Action{ID: ActBrowser, Label: t.k("anmelden.erneut_oeffnen"), Quiet: true})
+			}
+			vm.Actions = append(vm.Actions, Action{ID: ActEinfuegen, Label: t.k("anmelden.schluessel_statt_browser"), Quiet: true})
 		}
 	}
 	if s.SignIn.Error != "" {
@@ -243,7 +253,14 @@ func buildAnmelden(t *tr, s *State, vm *ViewModel) {
 		if s.SignIn.Error == "anmelden.zu_viele" {
 			vars["sekunden"] = s.SignIn.RetryAfter
 		}
-		vm.Blocks = append(vm.Blocks, t.note(ToneStop, s.SignIn.Error, vars))
+		tone := ToneStop
+		if s.SignIn.Error == "anmelden.freigabe_warten" || s.SignIn.Error == "anmelden.zu_viele" {
+			tone = ToneWait // a wait, not a failure: she tries again in a moment
+		}
+		vm.Blocks = append(vm.Blocks, t.note(tone, s.SignIn.Error, vars))
+		if s.Phases[PageAnmelden] != PhaseDone && s.SignIn.Step != "paste" { // the paste field is the paste's retry
+			vm.Actions = append(vm.Actions, t.action(ActNochmals, "common.nochmals", false))
+		}
 	}
 }
 
@@ -304,7 +321,7 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	if p := s.Profile; p != nil && p.Vault.Dir != "" {
 		vm.Blocks = append(vm.Blocks, t.group("einverstanden.gruppe.arbeitsbereich"))
 		folder := vaultFolder(p.Vault.Dir)
-		if p.Vault.Mode == "clone" {
+		if p.Vault.Mode == profile.VaultClone {
 			size := p.Vault.SizeHint
 			if size == "" {
 				size = "?"

@@ -205,9 +205,9 @@ sie = "Haben Sie noch kein Konto, registrieren Sie sich dort. Jules gibt es dann
 du = "Warte auf deine Anmeldung im Browser."
 sie = "Warte auf Ihre Anmeldung im Browser."
 
-[anmelden.browser_nochmals]
-du = "Browser nochmals öffnen"
-sie = "Browser nochmals öffnen"
+[anmelden.erneut_oeffnen]
+du = "Anmeldung erneut öffnen"
+sie = "Anmeldung erneut öffnen"
 
 [anmelden.code_anleitung]
 du = "Öffne {url} und gib diesen Code ein: {code}"
@@ -216,6 +216,18 @@ sie = "Öffnen Sie {url} und geben Sie diesen Code ein: {code}"
 [anmelden.schluessel_einfuegen]
 du = "Füge deinen Schlüssel hier ein. Er wird nicht angezeigt."
 sie = "Fügen Sie Ihren Schlüssel hier ein. Er wird nicht angezeigt."
+
+[anmelden.schluessel_statt_browser]
+du = "Schlüssel einfügen"
+sie = "Schlüssel einfügen"
+
+[anmelden.freigabe_warten]
+du = "Jules gibt dein Konto frei. Sobald er es freigegeben hat, klick auf «Nochmals versuchen»."
+sie = "Jules gibt Ihr Konto frei. Sobald er es freigegeben hat, klicken Sie auf «Nochmals versuchen»."
+
+[anmelden.profil_warten]
+du = "Jules richtet dein Profil ein. Sobald es bereit ist, geht es von selbst weiter."
+sie = "Jules richtet Ihr Profil ein. Sobald es bereit ist, geht es von selbst weiter."
 
 [anmelden.nicht_freigegeben]
 du = "Dein Konto ist noch nicht freigegeben. Sobald Jules es freigibt, versuch es nochmals."
@@ -725,6 +737,30 @@ sie = "Windows-Paketmanager (winget)"
 [programme.vault-alias.name]
 du = "Verweis auf den Arbeitsbereich"
 sie = "Verweis auf den Arbeitsbereich"
+
+[programme.npm.name]
+du = "npm"
+sie = "npm"
+
+[programme.python.name]
+du = "Python"
+sie = "Python"
+
+[programme.code.name]
+du = "Visual Studio Code"
+sie = "Visual Studio Code"
+
+[programme.ssh.name]
+du = "OpenSSH-Client"
+sie = "OpenSSH-Client"
+
+[programme.plattform.name]
+du = "Plattform Jules Solutions"
+sie = "Plattform Jules Solutions"
+
+[programme.js-mcp.name]
+du = "Jules Solutions in Claude"
+sie = "Jules Solutions in Claude"
 
 [programme.obsidian.name]
 du = "Obsidian"
