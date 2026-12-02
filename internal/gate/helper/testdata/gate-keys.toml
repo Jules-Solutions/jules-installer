@@ -1,0 +1,36 @@
+# The gate.* texts of her helper (t31), drafted by gi-gate-1 for gi-ui-1's
+# catalog internal/i18n/de.toml, plus common.schliessen as it stands there.
+# The tests render with this file; TestKeysInCatalog checks the embedded
+# catalog holds every key the helper shows.
+
+[gate.banner.verbunden]
+du = "Jules ist verbunden seit {zeit}"
+sie = "Jules ist verbunden seit {zeit}"
+
+[gate.banner.trennen]
+du = "Trennen"
+sie = "Trennen"
+
+[gate.notiz.titel]
+du = "Jules war verbunden"
+sie = "Jules war verbunden"
+
+[gate.notiz.text]
+du = "Während du weg warst, war Jules mit deinem Computer verbunden:"
+sie = "Während Sie weg waren, war Jules mit Ihrem Computer verbunden:"
+
+[gate.notiz.zeile]
+du = "{von} bis {bis}"
+sie = "{von} bis {bis}"
+
+[gate.notiz.zeile_laeuft]
+du = "seit {von}, noch verbunden"
+sie = "seit {von}, noch verbunden"
+
+[gate.notiz.weitere]
+du = "und {anzahl} weitere Male"
+sie = "und {anzahl} weitere Male"
+
+[common.schliessen]
+du = "Schliessen"
+sie = "Schliessen"
