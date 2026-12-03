@@ -1,0 +1,10 @@
+{
+  "name": "jules-setup-ms365-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The Microsoft 365 MCP server for a client's mail, pinned and locked (vetted 2026-11-28).",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@softeria/ms-365-mcp-server": "0.184.2"
+  }
+}
