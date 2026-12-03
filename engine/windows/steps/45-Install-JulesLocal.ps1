@@ -22,10 +22,14 @@
 # entry in .mcp.json and the entries step 50 merged into .claude\settings.json (the file comes back as it was when it
 # is unchanged since; JS-MCP and every other entry stay); the configuration file only when this step wrote it and it
 # is unchanged since; uv tool uninstall jules-local, only when this step installed it, then its bin folder when empty;
-# glow only when this step installed it.
+# glow only when this step installed it; the folder -Channel unpacked the download into (named in the state).
 # -VendorDir, -BinDir, -ToolDir, -VaultParent and -ConfigPath point the step at test folders (UV_TOOL_DIR for -ToolDir).
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File setup\steps\45-Install-JulesLocal.ps1 -Client <client> [-WhatIf] [-Uninstall]
+# -Channel <url> fetches the wheel set from the logged-in download instead (lib\JulesLocal.ps1, Save-JulesLocalFromChannel:
+# her key from the environment variable -KeyEnv, default the profile's PlatformKeyEnv; the zip's sha256 against the
+# X-Sha256 header, then each file against manifest.json as before). A per-user step: -Scope Machine changes nothing.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File steps\45-Install-JulesLocal.ps1 -Client <id or .psd1 path> [-Channel <url> [-KeyEnv <name>]] [-Report json] [-WhatIf] [-Uninstall]
 
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -35,11 +39,20 @@ param(
     [string]$ToolDir,
     [string]$VaultParent,
     [string]$ConfigPath,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$Channel,
+    [string]$KeyEnv,
+    [string]$DownloadDir,
+    [string]$Report,
+    [string]$Scope = 'User',
+    [string]$TargetUserSid,
+    [string]$TargetProfile
 )
 . (Join-Path $PSScriptRoot '..\lib\Common.ps1')
 . (Join-Path $PSScriptRoot '..\lib\JulesLocal.ps1')
+Set-StepContext -Step '45' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
 $start = $global:JulesSetupReport.Count
+if (Test-MachineScope) { Add-Report 'SKIP' 'jules-local wird pro Benutzer installiert: im Bereich Machine nichts zu tun' -TextKey 'engine.45.nur_benutzer'; exit 0 }
 $p = Import-ClientProfile $Client
 if ($VaultParent) { $p.VaultParent = $VaultParent; $p.VaultPath = Join-Path $VaultParent $p.VaultName }
 if (-not $ConfigPath) { $ConfigPath = Get-JulesLocalConfigPath }
@@ -54,43 +67,57 @@ if ($Uninstall) {
     $cfgRec = Get-StateValue $state 'julesLocalConfig'
     if ($cfgRec) {
         $haveSha = Get-FileSha $cfgRec.path
-        if (-not $haveSha) { Add-Report 'OK' "jules-local-Konfiguration schon weg ($($cfgRec.path))"; Set-StateValue $state 'julesLocalConfig' $null; Save-SetupState $state }
+        if (-not $haveSha) { Add-Report 'OK' "jules-local-Konfiguration schon weg ($($cfgRec.path))" -Id 'jules-local-konfiguration'; Set-StateValue $state 'julesLocalConfig' $null; Save-SetupState $state }
         elseif ($haveSha -ne $cfgRec.sha256) { Add-Report 'NOTE' "jules-local-Konfiguration seit der Einrichtung geändert, sie bleibt: $($cfgRec.path)" }
         elseif ($PSCmdlet.ShouldProcess($cfgRec.path, 'remove the configuration step 45 wrote')) {
             Remove-Item -LiteralPath $cfgRec.path -Force
-            Add-Report 'OK' "jules-local-Konfiguration entfernt ($($cfgRec.path))"
+            Add-Report 'OK' "jules-local-Konfiguration entfernt ($($cfgRec.path))" -Id 'jules-local-konfiguration'
             Set-StateValue $state 'julesLocalConfig' $null; Save-SetupState $state
         }
-        else { Add-Report 'PLAN' "$($cfgRec.path) entfernen" }
+        else { Add-Report 'PLAN' "$($cfgRec.path) entfernen" -Id 'jules-local-konfiguration' }
     }
     $rec = Get-StateValue $state 'julesLocal'
-    if (-not $rec) { Add-Report 'OK' 'jules-local wurde nicht von jules-setup installiert' }
+    if (-not $rec) { Add-Report 'OK' 'jules-local wurde nicht von jules-setup installiert' -Id 'jules-local' }
     else {
         $layout = Get-JulesLocalLayout $p $VendorDir $rec.binDir $rec.toolDir
         $uv = Get-Command uv -ErrorAction SilentlyContinue
         if (-not $uv) { Add-MissingToolReport 'uv' 'jules-local entfernen (uv tool uninstall)' }
-        elseif (-not $PSCmdlet.ShouldProcess('jules-local', 'uv tool uninstall jules-local')) { Add-Report 'PLAN' "jules-local entfernen: uv tool uninstall jules-local ($($layout.BinDir))" }
+        elseif (-not $PSCmdlet.ShouldProcess('jules-local', 'uv tool uninstall jules-local')) { Add-Report 'PLAN' "jules-local entfernen: uv tool uninstall jules-local ($($layout.BinDir))" -Id 'jules-local' }
         else {
             $r = Invoke-WithUvToolEnv $layout { Invoke-Native $uv.Source @('tool', 'uninstall', 'jules-local') 300 }
             if ($r.Code -ne 0 -and $r.Out -notmatch 'not installed') { Add-Report 'MISS' "uv tool uninstall jules-local fehlgeschlagen (Code $($r.Code)): $((($r.Out -split "`r?`n") | Select-Object -Last 2) -join ' / ')" }
             else {
                 if (Test-Path -LiteralPath $layout.Build) { Remove-Item -LiteralPath $layout.Build -Force }
                 if ((Test-Path -LiteralPath $layout.BinDir) -and -not @(Get-ChildItem -LiteralPath $layout.BinDir -Force).Count) { Remove-Item -LiteralPath $layout.BinDir -Force }
-                Add-Report 'OK' "jules-local entfernt ($($layout.BinDir))"
+                Add-Report 'OK' "jules-local entfernt ($($layout.BinDir))" -Id 'jules-local'
                 Set-StateValue $state 'julesLocal' $null; Save-SetupState $state
             }
         }
     }
     $glowRec = Get-StateValue $state 'julesLocalGlow'
-    if (-not $glowRec) { if (Test-Command 'glow') { Add-Report 'OK' 'glow bleibt (nicht von Schritt 45 installiert)' } }
+    if (-not $glowRec) { if (Test-Command 'glow') { Add-Report 'OK' 'glow bleibt (nicht von Schritt 45 installiert)' -Id 'glow' } }
     else {
         $wg = Get-Command winget -ErrorAction SilentlyContinue
         if (-not $wg) { Add-Report 'MISS' "winget fehlt, glow ($($glowRec.id)) nicht entfernt" }
-        elseif (-not $PSCmdlet.ShouldProcess($glowRec.id, 'winget uninstall')) { Add-Report 'PLAN' "glow deinstallieren ($($glowRec.id), von Schritt 45 installiert)" }
+        elseif (-not $PSCmdlet.ShouldProcess($glowRec.id, 'winget uninstall')) { Add-Report 'PLAN' "glow deinstallieren ($($glowRec.id), von Schritt 45 installiert)" -Id 'glow' }
         else {
             $r = Uninstall-ToolchainPackage $glowRec.id $wg.Source
-            if ($r.Code -eq 0) { Add-Report 'OK' "glow deinstalliert ($($glowRec.id), von Schritt 45 installiert)"; Set-StateValue $state 'julesLocalGlow' $null; Save-SetupState $state }
+            if ($r.Code -eq 0) { Add-Report 'OK' "glow deinstalliert ($($glowRec.id), von Schritt 45 installiert)" -Id 'glow'; Set-StateValue $state 'julesLocalGlow' $null; Save-SetupState $state }
             else { Add-Report 'MISS' "glow nicht deinstalliert, Code $($r.Code): $($r.Last)" }
+        }
+    }
+    # the folder -Channel unpacked the download into: removed only when it is the one the state names and its name is
+    # the one Save-JulesLocalFromChannel gives (jules-local-<12 hex>), so a changed state file removes nothing else
+    $dlRec = Get-StateValue $state 'julesLocalDownload'
+    if ($dlRec) {
+        $dl = "$($dlRec.path)"
+        if ((Split-Path $dl -Leaf) -notmatch '^jules-local-[0-9a-f]{12}$') { Add-Report 'NOTE' "der Download-Ordner im Zustand sieht anders aus als der, den -Channel anlegt; bleibt: $dl" -Id 'jules-local-download' }
+        elseif (-not (Test-Path -LiteralPath $dl)) { Add-Report 'OK' "jules-local-Download schon weg ($dl)" -Id 'jules-local-download'; Set-StateValue $state 'julesLocalDownload' $null; Save-SetupState $state }
+        elseif (-not $PSCmdlet.ShouldProcess($dl, 'remove the download step 45 unpacked')) { Add-Report 'PLAN' "jules-local-Download entfernen ($dl)" -Id 'jules-local-download' }
+        else {
+            Remove-Item -LiteralPath $dl -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $dl) { Add-Report 'NOTE' "jules-local-Download nicht ganz entfernt: $dl" -Id 'jules-local-download' }
+            else { Add-Report 'OK' "jules-local-Download entfernt ($dl)" -Id 'jules-local-download'; Set-StateValue $state 'julesLocalDownload' $null; Save-SetupState $state }
         }
     }
     Write-Summary 'jules-local: Zusammenfassung' $start
@@ -98,6 +125,25 @@ if ($Uninstall) {
 }
 
 Write-Step 'jules-local (lokale Laufzeit, MCP-Server)'
+if ($Channel) {
+    # the logged-in download: fetched, its sha256 checked, unpacked; the files are then checked as a bundle's are
+    if (-not $KeyEnv) { $KeyEnv = "$($p.PlatformKeyEnv)"; if (-not $KeyEnv) { $KeyEnv = 'JULES_API_KEY' } }
+    if (-not $DownloadDir) { $DownloadDir = Join-Path $env:LOCALAPPDATA 'JulesSolutions\installer\download' }
+    if ($WhatIfPreference) {
+        Add-Report 'PLAN' "jules-local laden ($Channel, sha256 geprüft) und mit uv tool install pro Benutzer installieren: die Programme nach $($layout.BinDir) (nicht im PATH)" -Id 'jules-local' -TextKey 'engine.45.laden_und_installieren' -Values @{ channel = $Channel; bin = $layout.BinDir }
+        Add-Report 'PLAN' "den Download in einen eigenen Ordner unter $DownloadDir entpacken (-Uninstall entfernt ihn)" -Id 'jules-local-download'
+        if (-not (Test-Path -LiteralPath $ConfigPath)) { Add-Report 'PLAN' "jules-local-Konfiguration schreiben: $ConfigPath ([local] vault_path = $($p.VaultPath))" -Id 'jules-local-konfiguration' }
+        $gpw = Get-ToolchainPackage 'glow'
+        if (-not (Test-ToolchainPackage $gpw)) { Add-Report 'PLAN' "glow installieren ($($gpw.Id), für jules view)" -Id 'glow' }
+        Write-Summary 'jules-local: Zusammenfassung' $start; exit (Get-StepExitCode $start)
+    }
+    try {
+        $fetched = Save-JulesLocalFromChannel -Url $Channel -KeyEnv $KeyEnv -Dest $DownloadDir
+        Set-StateValue $state 'julesLocalDownload' ([pscustomobject]@{ path = $fetched }); Save-SetupState $state   # -Uninstall removes it
+        Add-Report 'OK' "jules-local geladen, sha256 stimmt: $fetched" -Kind 'change' -Id 'jules-local-download' -TextKey 'engine.45.geladen' -Values @{ dir = $fetched } -Undo '45-Install-JulesLocal.ps1 -Uninstall'
+        $layout = Get-JulesLocalLayout $p $fetched $BinDir $ToolDir
+    } catch { Add-Report 'MISS' "$($_.Exception.Message)" -Id 'jules-local' -TextKey 'engine.45.laden_fehlgeschlagen' -Values @{ channel = $Channel }; Write-Summary 'jules-local: Zusammenfassung' $start; exit 1 }
+}
 $m = $null
 try { $m = Read-JulesLocalManifest $layout.Manifest } catch { Add-Report 'MISS' "$($_.Exception.Message)" }
 if (-not $m -and (Get-StepExitCode $start) -eq 0) { Add-Report 'SKIP' "dieses Paket enthält kein jules-local ($($layout.VendorDir) fehlt); nichts installiert" }
@@ -112,16 +158,16 @@ foreach ($f in @(@($wheel, $m.wheelSha256), @($constraints, $m.constraintsSha256
     elseif ($have -ne "$($f[1])".ToLowerInvariant()) { Add-Report 'MISS' "sha256 weicht vom Manifest ab, nichts installiert: $($f[0]) ($have, Manifest $($f[1]))"; $okFiles = $false }
 }
 if (-not $okFiles) { Write-Summary 'jules-local: Zusammenfassung' $start; exit 1 }
-Add-Report 'OK' "Paket: jules-local $($m.version) aus Commit $("$($m.commit)".Substring(0, [Math]::Min(12, "$($m.commit)".Length))), Paketdatei und Versionsliste stimmen mit dem Manifest überein"
+Add-Report 'OK' "Paket: jules-local $($m.version) aus Commit $("$($m.commit)".Substring(0, [Math]::Min(12, "$($m.commit)".Length))), Paketdatei und Versionsliste stimmen mit dem Manifest überein" -Id 'jules-local' -TextKey 'engine.45.paket_ok' -Values @{ version = "$($m.version)"; commit = "$($m.commit)" }
 
 $rec = Get-StateValue $state 'julesLocal'
 $have = Get-JulesLocalVersion $layout.Jules
 $same = $have -and $have -eq $m.version -and $rec -and $rec.commit -eq $m.commit -and $rec.binDir -eq $layout.BinDir
 $uv = Get-Command uv -ErrorAction SilentlyContinue
-if ($same) { Add-Report 'OK' "jules-local $have schon aus diesem Commit installiert ($($layout.BinDir))" }
+if ($same) { Add-Report 'OK' "jules-local $have schon aus diesem Commit installiert ($($layout.BinDir))" -Id 'jules-local' -TextKey 'engine.45.schon_installiert' -Values @{ version = "$have"; bin = $layout.BinDir } }
 elseif (-not $uv) { Add-MissingToolReport 'uv' 'jules-local installieren (uv tool install)' }
 elseif (-not $PSCmdlet.ShouldProcess($layout.BinDir, "uv tool install jules-local $($m.version) (Python $($m.python), pinned dependencies)")) {
-    Add-Report 'PLAN' "uv tool install $($m.wheel) --constraints $($m.constraints) --python $($m.python): die Programme nach $($layout.BinDir) (nicht im PATH)"
+    Add-Report 'PLAN' "uv tool install $($m.wheel) --constraints $($m.constraints) --python $($m.python): die Programme nach $($layout.BinDir) (nicht im PATH)" -Id 'jules-local' -TextKey 'engine.45.installieren' -Values @{ version = "$($m.version)"; bin = $layout.BinDir }
 }
 else {
     New-Item -ItemType Directory -Force -Path $layout.BinDir | Out-Null
@@ -137,39 +183,41 @@ else {
     }
     else {
         $rec = Get-StateValue $state 'julesLocal'; $rec.installed = $script:Today; Save-SetupState $state
-        Add-Report 'OK' "jules-local $got installiert ($($layout.BinDir), nicht im PATH: sein Programm 'js' würde den Launcher verdecken)"
+        Add-Report 'OK' "jules-local $got installiert ($($layout.BinDir), nicht im PATH: sein Programm 'js' würde den Launcher verdecken)" -Kind 'change' -Id 'jules-local' -TextKey 'engine.45.installiert' -Values @{ version = "$got"; bin = $layout.BinDir } -Undo 'uv tool uninstall jules-local'
     }
 }
 
+# -WhatIf: the configuration file is planned where the real run would write it
+if ($WhatIfPreference -and (Get-StepExitCode $start) -eq 0 -and -not (Test-Path -LiteralPath $ConfigPath)) { Add-Report 'PLAN' "jules-local-Konfiguration schreiben: $ConfigPath ([local] vault_path = $($p.VaultPath))" -Id 'jules-local-konfiguration' }
 if (-not $WhatIfPreference -and (Get-StepExitCode $start) -eq 0) {
     Copy-Item -LiteralPath $layout.Manifest -Destination $layout.Build -Force
     $cfgRec = Get-StateValue $state 'julesLocalConfig'
-    if ($cfgRec -and $cfgRec.path -eq $ConfigPath -and (Get-FileSha $cfgRec.path) -eq $cfgRec.sha256) { Add-Report 'OK' "jules-local-Konfiguration vorhanden ($($cfgRec.path), Arbeitsraum $($p.VaultPath))" }
+    if ($cfgRec -and $cfgRec.path -eq $ConfigPath -and (Get-FileSha $cfgRec.path) -eq $cfgRec.sha256) { Add-Report 'OK' "jules-local-Konfiguration vorhanden ($($cfgRec.path), Arbeitsraum $($p.VaultPath))" -Id 'jules-local-konfiguration' }
     elseif (Test-Path -LiteralPath $ConfigPath) {
-        if ((Read-Utf8 $ConfigPath) -match '(?m)^\s*vault_path\s*=') { Add-Report 'OK' "jules-local-Konfiguration hat schon einen eigenen vault_path, sie bleibt, wie sie ist ($ConfigPath)" }
+        if ((Read-Utf8 $ConfigPath) -match '(?m)^\s*vault_path\s*=') { Add-Report 'OK' "jules-local-Konfiguration hat schon einen eigenen vault_path, sie bleibt, wie sie ist ($ConfigPath)" -Id 'jules-local-konfiguration' }
         else { Add-Report 'NOTE' "jules-local-Konfiguration ohne vault_path, sie bleibt, wie sie ist: die jules-Befehle brauchen [local] vault_path = $($p.VaultPath) in $ConfigPath" }
     }
     else {
         New-Item -ItemType Directory -Force -Path (Split-Path $ConfigPath -Parent) | Out-Null
         Write-TextFile $ConfigPath (Get-JulesLocalConfigText $p.VaultPath) (New-Object Text.UTF8Encoding($false))
         Set-StateValue $state 'julesLocalConfig' ([pscustomobject]@{ path = $ConfigPath; sha256 = (Get-FileSha $ConfigPath) }); Save-SetupState $state
-        Add-Report 'OK' "jules-local-Konfiguration geschrieben: $ConfigPath ([local] vault_path = $($p.VaultPath))"
+        Add-Report 'OK' "jules-local-Konfiguration geschrieben: $ConfigPath ([local] vault_path = $($p.VaultPath))" -Kind 'change' -Id 'jules-local-konfiguration' -Undo '45-Install-JulesLocal.ps1 -Uninstall'
     }
     if ($m.PSObject.Properties['branchBuild'] -and $m.branchBuild) {
         Add-Report 'NOTE' "Zweig-Build: jules-local $($m.version) aus $($m.ref) ($("$($m.commit)".Substring(0, 12))), noch nicht im Hauptzweig von jules-local; js status zeigt es an"
     }
     Write-Step 'jules-local: MCP-Server prüfen'
     $t = Test-JulesLocalMcp $layout.McpExe
-    if ($t.Ok) { Add-Report 'OK' "MCP-Server antwortet: $($t.Server) $($t.Version), $($t.Tools.Count) Werkzeuge ($($t.Tools -join ', '))" }
-    else { Add-Report 'MISS' "MCP-Server-Prüfung fehlgeschlagen: $($t.Error)" }
+    if ($t.Ok) { Add-Report 'OK' "MCP-Server antwortet: $($t.Server) $($t.Version), $($t.Tools.Count) Werkzeuge ($($t.Tools -join ', '))" -Id 'jules-local-mcp' -TextKey 'engine.45.mcp_antwortet' -Values @{ server = "$($t.Server)"; version = "$($t.Version)"; tools = "$($t.Tools.Count)" } }
+    else { Add-Report 'MISS' "MCP-Server-Prüfung fehlgeschlagen: $($t.Error)" -Id 'jules-local-mcp' -TextKey 'engine.45.mcp_fehlgeschlagen' -Values @{ error = "$($t.Error)" } }
 }
 
 # glow: `jules view` renders notes with it. Step 20 installs it; a PC set up from a bundle before jules-local has
 # none, so this step installs it the same way and records that it did (its -Uninstall removes only that).
 Write-Step 'glow (für jules view)'
 $gp = Get-ToolchainPackage 'glow'
-if (Test-ToolchainPackage $gp) { Add-Report 'OK' 'glow vorhanden (jules view zeigt Notizen damit)' }
-elseif (-not $PSCmdlet.ShouldProcess($gp.Id, 'winget install')) { Add-Report 'PLAN' "glow installieren ($($gp.Id), für jules view)" }
+if (Test-ToolchainPackage $gp) { Add-Report 'OK' 'glow vorhanden (jules view zeigt Notizen damit)' -Id 'glow' }
+elseif (-not $PSCmdlet.ShouldProcess($gp.Id, 'winget install')) { Add-Report 'PLAN' "glow installieren ($($gp.Id), für jules view)" -Id 'glow' }
 else {
     $wg = Get-Command winget -ErrorAction SilentlyContinue
     if (-not $wg) { Add-Report 'MISS' 'winget fehlt, also kein glow: jules view zeigt Notizen erst danach (Schritt 10 nennt die Lösung für winget)' }
@@ -178,8 +226,8 @@ else {
         $g = Install-ToolchainPackage $gp $wg.Source
         if ($g.Status -in 'ok', 'nopath') {
             Set-StateValue $state 'julesLocalGlow' ([pscustomobject]@{ id = $gp.Id; installed = $script:Today }); Save-SetupState $state
-            if ($g.Status -eq 'ok') { Add-Report 'OK' "glow installiert ($($gp.Id), für jules view)" }
-            else { Add-Report 'NOTE' 'glow installiert; in dieser Sitzung noch nicht im PATH (zum Prüfen ein neues Terminal öffnen)' }
+            if ($g.Status -eq 'ok') { Add-Report 'OK' "glow installiert ($($gp.Id), für jules view)" -Kind 'change' -Id 'glow' -Undo '45-Install-JulesLocal.ps1 -Uninstall' }
+            else { Add-Report 'NOTE' 'glow installiert; in dieser Sitzung noch nicht im PATH (zum Prüfen ein neues Terminal öffnen)' -Kind 'change' -Id 'glow' -Undo '45-Install-JulesLocal.ps1 -Uninstall' }
         }
         elseif ($g.Status -eq 'already') { Add-Report 'NOTE' 'glow: winget meldet es als installiert, in dieser Sitzung ist es aber noch nicht zu finden (ein neues Terminal öffnen)' }
         else { Add-Report 'MISS' "glow ($($gp.Id)) nicht installiert, winget-Code $($g.Code): $($g.Tail)" }

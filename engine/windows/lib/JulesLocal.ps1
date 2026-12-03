@@ -29,6 +29,54 @@ function Get-JulesLocalLayout {
     }
 }
 
+function Test-ChannelUrl([string]$Url) {
+    # https only; plain http only to this machine (the test stub on 127.0.0.1).
+    return [bool]("$Url" -match '^https://[^/\s]+/' -or "$Url" -match '^http://127\.0\.0\.1(:\d{1,5})?/')
+}
+
+function Save-JulesLocalFromChannel {
+    # The logged-in download (guided-installer contracts.md section 3, his d3 answer): one zip holding the wheel,
+    # constraints.txt and manifest.json, its sha256 in the response header X-Sha256. Fetched with her platform key
+    # from the environment variable $KeyEnv (never an argument, never a file), saved under $Dest, its sha256 checked
+    # against the header, then unpacked into $Dest\jules-local-<first 12 hex of the sha256>; that folder is returned,
+    # step 45's VendorDir, whose files step 45 checks against manifest.json as before. Any failure throws with the
+    # reason (German, for the step's MISS line) and leaves no zip behind.
+    param([string]$Url, [string]$KeyEnv, [string]$Dest)
+    if (-not (Test-ChannelUrl $Url)) { throw "Download-Adresse nicht zulässig (nur https): $Url" }
+    $key = [Environment]::GetEnvironmentVariable("$KeyEnv")
+    if (-not $key) { throw "kein Plattform-Schlüssel für den Download: die Umgebungsvariable $KeyEnv ist leer" }
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    $zip = Join-Path $Dest ('download-{0}.zip' -f [guid]::NewGuid().ToString('N'))
+    try {
+        try { $r = Invoke-WebRequest -Uri $Url -Headers @{ 'X-API-Key' = $key; 'Accept' = 'application/zip' } -UseBasicParsing -OutFile $zip -PassThru -TimeoutSec 600 -ErrorAction Stop }
+        catch {
+            $code = $null; if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+            throw "Download von jules-local fehlgeschlagen$(if ($code) { " (HTTP $code)" }): $($_.Exception.Message)"
+        }
+        $want = (@($r.Headers['X-Sha256']) -join '').Trim().ToLowerInvariant()
+        if ($want -notmatch '^[0-9a-f]{64}$') { throw "die Antwort trägt keine sha256 (Kopfzeile X-Sha256 fehlt oder ist ungültig: '$want'); nichts entpackt" }
+        $have = Get-FileSha $zip
+        if ($have -ne $want) { throw "sha256 des Downloads weicht ab ($have, angekündigt $want); nichts entpackt" }
+        $out = Join-Path $Dest ('jules-local-' + $have.Substring(0, 12))
+        New-Item -ItemType Directory -Force -Path $out | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $za = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            foreach ($e in $za.Entries) {
+                if (-not $e.Name) { continue }   # a folder entry
+                if ($e.FullName -ne $e.Name -or $e.Name -match '[\\/:]|^\.\.?$') { throw "Eintrag im Download ausserhalb seines Ordners: $($e.FullName); nichts entpackt" }
+            }
+            foreach ($e in $za.Entries) {
+                if (-not $e.Name) { continue }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $out $e.Name), $true)
+            }
+        } finally { $za.Dispose() }
+        if (-not (Test-Path -LiteralPath (Join-Path $out 'manifest.json'))) { throw "der Download enthält kein manifest.json: $Url" }
+        return $out
+    }
+    finally { if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue } }
+}
+
 function Read-JulesLocalManifest([string]$Path) {
     # The bundle's manifest, or $null when the bundle carries no jules-local. Throws when it does not parse.
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -182,8 +230,8 @@ function Add-JulesLocalSettings {
     $add = @{}
     foreach ($k in 'enabled', 'allow', 'deny') { $add[$k] = @($jlSettings[$k] | Where-Object { $have[$k] -notcontains $_ }) }
     $all = @($add.enabled + $add.allow + $add.deny)
-    if (-not $all.Count) { Add-Report 'OK' 'settings.json: jules-local schon eingetragen (Server freigegeben, Erlaubt- und Verboten-Liste)'; return }
-    if (-not $PSCmdlet.ShouldProcess($claudeSettings, "add the jules-local entries ($($all -join ', '))")) { Add-Report 'PLAN' "settings.json: jules-local eintragen ($($all -join ', '))"; return }
+    if (-not $all.Count) { Add-Report 'OK' 'settings.json: jules-local schon eingetragen (Server freigegeben, Erlaubt- und Verboten-Liste)' -Id 'jules-local-einstellungen'; return }
+    if (-not $PSCmdlet.ShouldProcess($claudeSettings, "add the jules-local entries ($($all -join ', '))")) { Add-Report 'PLAN' "settings.json: jules-local eintragen ($($all -join ', '))" -Id 'jules-local-einstellungen'; return }
     $bak = "$claudeSettings.bak-jules-setup-jules-local"
     Copy-Item $claudeSettings $bak -Force
     $created = @()
@@ -201,7 +249,7 @@ function Add-JulesLocalSettings {
     }
     Write-TextFile $claudeSettings (($s | ConvertTo-Json -Depth 16) + "`n")
     Set-StateValue $state 'julesLocalSettings' ([pscustomobject]@{ file = $claudeSettings; backup = $bak; after = (Get-FileSha $claudeSettings); at = [DateTime]::UtcNow.Ticks; enabled = $add.enabled; allow = $add.allow; deny = $add.deny; created = $created }); Save-SetupState $state
-    Add-Report 'OK' "settings.json: jules-local eingetragen ($($all -join ', '); vorher: $bak)"
+    Add-Report 'OK' "settings.json: jules-local eingetragen ($($all -join ', '); vorher: $bak)" -Kind 'change' -Id 'jules-local-einstellungen' -Undo '50-Set-McpConfig.ps1 -Uninstall'
 }
 
 function Undo-JulesLocalSettings {
@@ -209,12 +257,12 @@ function Undo-JulesLocalSettings {
     param($State)
     $state = $State
     $j = Get-StateValue $state 'julesLocalSettings'
-    if (-not $j) { Add-Report 'OK' 'settings.json: Schritt 50 hat dort nichts für jules-local nachgetragen, nichts zurückzunehmen'; return }
-    if (-not (Test-Path $j.file)) { Add-Report 'OK' 'settings.json schon weg'; Set-StateValue $state 'julesLocalSettings' $null; Save-SetupState $state; return }
-    if (-not $PSCmdlet.ShouldProcess($j.file, 'remove the jules-local entries')) { Add-Report 'PLAN' 'settings.json: die jules-local-Einträge entfernen'; return }
+    if (-not $j) { Add-Report 'OK' 'settings.json: Schritt 50 hat dort nichts für jules-local nachgetragen, nichts zurückzunehmen' -Id 'jules-local-einstellungen'; return }
+    if (-not (Test-Path $j.file)) { Add-Report 'OK' 'settings.json schon weg' -Id 'jules-local-einstellungen'; Set-StateValue $state 'julesLocalSettings' $null; Save-SetupState $state; return }
+    if (-not $PSCmdlet.ShouldProcess($j.file, 'remove the jules-local entries')) { Add-Report 'PLAN' 'settings.json: die jules-local-Einträge entfernen' -Id 'jules-local-einstellungen'; return }
     if ((Get-FileSha $j.file) -eq $j.after -and (Test-Path $j.backup)) {
         Copy-Item $j.backup $j.file -Force; Remove-Item $j.backup -Force
-        Add-Report 'OK' 'settings.json wieder wie vor jules-local (die Datei von vorher)'
+        Add-Report 'OK' 'settings.json wieder wie vor jules-local (die Datei von vorher)' -Id 'jules-local-einstellungen'
     }
     else {
         $s = Read-Utf8 $j.file | ConvertFrom-Json

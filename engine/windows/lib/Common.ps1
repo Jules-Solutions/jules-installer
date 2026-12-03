@@ -50,12 +50,105 @@ function Get-ReportLabel([string]$Status) {
     return $Status
 }
 
-function Add-Report([string]$Status, [string]$Text) {
+# ------------------------------------------------------------------ the engine protocol (guided-installer contracts.md s1)
+# The guided program runs each step as
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <step>.ps1 -Report json -Scope User|Machine [-WhatIf] ...
+# With -Report json every report line is also written to stdout as one machine line, beside the labelled line:
+#   ##JS {"v":1,"step":"20","kind":"change","id":"git","text_key":"engine.20.installiert","args":{...},"undo":"...",
+#         "label":"OK","text":"..."}
+# kind: change (something was changed; undo says how to revert it), check (found in place), plan (what -WhatIf would
+# change), note, miss (a failure: the step exits 1). text_key points into the program's catalog (du and Sie); text is
+# the step's own German line, for the log and for a key the catalog does not have yet. The line is ASCII: anything
+# beyond is escaped (\uXXXX), so no console code page can mangle it. Exit codes stay: 0 done, 1 failed.
+# Scope: a step run with -Scope Machine (only from the elevated phase) never writes HKCU or the user's profile; it
+# gets -TargetUserSid and -TargetProfile instead. -Scope User is the default and how the steps ran in jules-setup.
+$script:Protocol = @{ Step = ''; Json = $false; Scope = 'User'; TargetUserSid = ''; TargetProfile = '' }
+$script:ReportKind = @{ OK = 'check'; NOTE = 'note'; MISS = 'miss'; PLAN = 'plan'; SKIP = 'note' }
+$script:ProtocolKinds = @('change', 'check', 'plan', 'note', 'miss')
+# The profile bundle's interim shim (jules-setup setup/profile/Protocol.ps1, contracts.md r4.2) stays silent once the
+# engine's library emits the lines itself, which it does; t42 removes the shim.
+$script:EngineEmitsJs = $true
+
+function Set-StepContext {
+    # Each step calls it right after dot-sourcing this file: its id ('00', '20'), its -Report and -Scope values, and in
+    # machine scope the user it works for. A machine-scope run without a valid user SID or an existing profile folder
+    # stops here (exit 1) before anything else runs.
+    param([string]$Step, [string]$Report, [string]$Scope = 'User', [string]$TargetUserSid, [string]$TargetProfile)
+    $script:Protocol.Step = $Step
+    $script:Protocol.Json = ($Report -eq 'json')
+    $script:Protocol.Scope = $(if ($Scope) { $Scope } else { 'User' })
+    $script:Protocol.TargetUserSid = "$TargetUserSid"
+    $script:Protocol.TargetProfile = "$TargetProfile"
+    if ($Report -and $Report -ne 'json') { Add-Report 'MISS' "unbekanntes Berichtsformat: -Report $Report (nur json)"; exit 1 }
+    if ($script:Protocol.Scope -notin @('User', 'Machine')) { Add-Report 'MISS' "unbekannter Bereich: -Scope $Scope (zulässig sind der Benutzer- und der Computerbereich)"; exit 1 }
+    if ($script:Protocol.Scope -eq 'Machine') {
+        if (-not (Test-TargetUserSid $TargetUserSid)) { Add-Report 'MISS' "Bereich Machine ohne gültige Benutzerkennung: -TargetUserSid '$TargetUserSid'"; exit 1 }
+        if (-not $TargetProfile -or -not (Test-Path -LiteralPath $TargetProfile -PathType Container)) { Add-Report 'MISS' "Bereich Machine ohne Benutzerordner: -TargetProfile '$TargetProfile'"; exit 1 }
+    }
+}
+
+function Test-TargetUserSid([string]$Sid) {
+    # A local, Microsoft or AD account (S-1-5-21-...) or an Entra ID account (S-1-12-1-...); nothing else.
+    return [bool]("$Sid" -match '^S-1-(5-21|12-1)(-\d{1,10}){3,7}$')
+}
+
+function Test-MachineScope { return ($script:Protocol.Scope -eq 'Machine') }
+
+function ConvertTo-AsciiJson($Value) {
+    # Compressed JSON with every character beyond ASCII escaped, the same in 5.1 and 7.
+    $json = ConvertTo-Json -InputObject $Value -Compress -Depth 6
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $json.ToCharArray()) { if ([int]$ch -gt 126) { [void]$sb.AppendFormat('\u{0:x4}', [int]$ch) } else { [void]$sb.Append($ch) } }
+    return $sb.ToString()
+}
+
+function Get-ReportKind([string]$Status, [string]$Kind) {
+    # A line's protocol kind: the one given (-Kind change), else the one its status maps to.
+    if ($Kind) { return $Kind }
+    if ($script:ReportKind.ContainsKey($Status)) { return $script:ReportKind[$Status] }
+    return 'note'
+}
+
+function ConvertTo-RowId([string]$Text) {
+    # A row id from a name: lower case, letters and digits, '-' between ('JS-MCP' gives 'js-mcp').
+    return (("$Text".ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-'))
+}
+
+# Each report line's kind and row, by its index in $global:JulesSetupReport: a step asks what it has changed or
+# planned so far (Get-ReportRows), for example step 50 before it plans the commit of the files it writes.
+$script:ReportRows = New-Object System.Collections.Generic.List[object]
+
+function Get-ReportRows([int]$Since = 0) { return @($script:ReportRows | Where-Object { $_.Index -ge $Since }) }
+
+function Write-ProtocolLine {
+    param([string]$Status, [string]$Text, [string]$Kind, [string]$Id, [string]$TextKey, [hashtable]$Values, [string]$Undo)
+    if (-not $script:Protocol.Json) { return }
+    $o = [ordered]@{ v = 1; step = $script:Protocol.Step; kind = (Get-ReportKind $Status $Kind) }
+    if ($Id) { $o.id = $Id }
+    if ($TextKey) { $o.text_key = $TextKey }
+    $a = [ordered]@{}
+    if ($Values -and $Values.Count) { foreach ($n in ($Values.Keys | Sort-Object)) { $a[$n] = "$($Values[$n])" } }
+    if (-not $TextKey) { $a.text = $Text }   # contracts.md r4.2: the script's own text, shown only where a key is missing
+    if ($a.Count) { $o.args = $a }
+    if ($Undo) { $o.undo = $Undo }
+    $o.label = Get-ReportLabel $Status
+    $o.text = $Text
+    [Console]::Out.WriteLine('##JS ' + (ConvertTo-AsciiJson $o))
+}
+
+function Add-Report {
+    # Positional as before: Add-Report 'OK' "text". The named parameters feed the protocol line (-Report json):
+    # -Kind change marks a change (with -Undo, how to revert it), -Id names the window's row (a package, a setting),
+    # -TextKey and -Values name the catalog text and its fill-ins. A key is always a literal in the source, so the
+    # program's catalog test (internal/i18n) finds every one.
+    param([string]$Status, [string]$Text, [string]$Kind, [string]$Id, [string]$TextKey, [hashtable]$Values, [string]$Undo)
     $line = '{0,-7} {1}' -f (Get-ReportLabel $Status), $Text
     $global:JulesSetupReport.Add($line)
+    $script:ReportRows.Add([pscustomobject]@{ Index = $global:JulesSetupReport.Count - 1; Kind = (Get-ReportKind $Status $Kind); Id = $Id })
     $color = 'Gray'
     switch ($Status) { 'OK' { $color = 'White' } 'MISS' { $color = 'Red' } 'NOTE' { $color = 'Yellow' } 'PLAN' { $color = 'Cyan' } }
     Write-Host "  $line" -ForegroundColor $color
+    Write-ProtocolLine -Status $Status -Text $Text -Kind $Kind -Id $Id -TextKey $TextKey -Values $Values -Undo $Undo
 }
 
 function Get-StepExitCode {
@@ -107,11 +200,15 @@ function Test-Command([string]$Name) { return [bool](Get-Command $Name -ErrorAct
 # ------------------------------------------------------------------ the toolchain: what step 20 installs (the one list)
 # Name, winget id, how to detect it: a command on PATH (Cmd), or a scriptblock returning $true (Test). Each id is spelt
 # exactly as winget has it: with -e the match is case-sensitive ('tailscale.tailscale' finds nothing).
+# Scope: where the package installs. User (the default) runs as her, `winget install --scope user`, into her profile;
+# Machine runs only in the elevated phase (-Scope Machine), `--scope machine`. Measured with `winget show --id <id> -e
+# --scope user|machine` on 30 Nov: Node LTS and Tailscale have no per-user installer (wix only); every other package
+# has one (inno, msix, nullsoft or a portable zip).
 $script:Toolchain = @(
     @{ Name = 'git';            Id = 'Git.Git';                   Cmd = 'git' }
     @{ Name = 'pwsh';           Id = 'Microsoft.PowerShell';      Cmd = 'pwsh' }
     @{ Name = 'terminal';       Id = 'Microsoft.WindowsTerminal'; Test = { [bool](Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction SilentlyContinue) } }
-    @{ Name = 'node';           Id = 'OpenJS.NodeJS.LTS';         Cmd = 'node' }
+    @{ Name = 'node';           Id = 'OpenJS.NodeJS.LTS';         Cmd = 'node'; Scope = 'Machine' }
     # uv: winget's manifest pulls Microsoft.VCRedist.2015+.x64, a machine-wide install that needs an admin, but uv.exe
     # links its C runtime statically (no VCRUNTIME140 import) and uv's Pythons carry their own vcruntime140.dll.
     @{ Name = 'uv';             Id = 'astral-sh.uv';              Cmd = 'uv'; WingetArgs = @('--skip-dependencies') }
@@ -119,7 +216,7 @@ $script:Toolchain = @(
     @{ Name = '1password';      Id = 'AgileBits.1Password';       Test = { [bool](Get-AppxPackage -Name '*1Password*' -ErrorAction SilentlyContinue) -or (Test-Path "$env:LOCALAPPDATA\1Password\app\8\1Password.exe") -or (Test-Path "$env:ProgramFiles\1Password\app\8\1Password.exe") } }   # winget installs it as MSIX
     @{ Name = 'op';             Id = 'AgileBits.1Password.CLI';   Cmd = 'op' }
     @{ Name = 'gh';             Id = 'GitHub.cli';                Cmd = 'gh' }
-    @{ Name = 'tailscale';      Id = 'Tailscale.Tailscale';       Test = { (Test-Command 'tailscale') -or (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe") } }
+    @{ Name = 'tailscale';      Id = 'Tailscale.Tailscale';       Test = { (Test-Command 'tailscale') -or (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe") }; Scope = 'Machine' }
     @{ Name = 'fastfetch';      Id = 'Fastfetch-cli.Fastfetch';   Cmd = 'fastfetch' }
     @{ Name = 'oh-my-posh';     Id = 'JanDeDobbeleer.OhMyPosh';   Cmd = 'oh-my-posh' }
     # glow: jules-local's `jules view` renders markdown through it (step 45). Portable zip, per user, no admin.
@@ -147,6 +244,12 @@ function Get-ClientExtraPackages($ClientProfile) {
 
 function Get-ToolchainPackage([string]$Name) { return (@($script:Toolchain | Where-Object { $_.Name -eq $Name }) | Select-Object -First 1) }
 
+function Get-PackageScope($Pkg) {
+    # User unless the package says Machine (the toolchain table above).
+    if ($Pkg.Scope -eq 'Machine') { return 'Machine' }
+    return 'User'
+}
+
 function Test-ToolchainPackage($Pkg) {
     if ($Pkg.Test) { return [bool](& $Pkg.Test) }
     return (Test-Command $Pkg.Cmd)
@@ -159,6 +262,7 @@ function Install-ToolchainPackage {
     # and records it.
     param($Pkg, [string]$Winget)
     $wgArgs = @('install', '--id', $Pkg.Id, '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity')
+    $wgArgs += @('--scope', (Get-PackageScope $Pkg).ToLowerInvariant())   # per user into her profile, or machine-wide
     if ($Pkg.WingetArgs) { $wgArgs += $Pkg.WingetArgs }   # uv: --skip-dependencies
     $r = Invoke-Native $Winget $wgArgs 900
     Update-SessionPath
@@ -175,11 +279,13 @@ function Uninstall-ToolchainPackage([string]$Id, [string]$Winget) {
 function Add-MissingToolReport {
     # A tool the step needs is not installed. Under -WhatIf, when step 20 installs it, the preview plans the action
     # with it (PLAN) and goes on: in the real run step 20 has installed it by then. Otherwise a MISS.
-    param([string]$Name, [string]$Action)
+    # -Id names the action's row (the plan is that row's); without it the row is the tool's.
+    param([string]$Name, [string]$Action, [string]$Id)
+    if (-not $Id) { $Id = ConvertTo-RowId $Name }
     $pkg = @($script:Toolchain | Where-Object { $_.Name -eq $Name -or $_.Cmd -eq $Name }) | Select-Object -First 1
-    if ($pkg -and $WhatIfPreference) { Add-Report 'PLAN' "$Action (mit $Name, das Schritt 20 vorher installiert: $($pkg.Id))"; return }
-    if ($pkg) { Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action (Schritt 20 installiert es: $($pkg.Id))"; return }
-    Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action"
+    if ($pkg -and $WhatIfPreference) { Add-Report 'PLAN' "$Action (mit $Name, das Schritt 20 vorher installiert: $($pkg.Id))" -Id $Id; return }
+    if ($pkg) { Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action (Schritt 20 installiert es: $($pkg.Id))" -Id $Id; return }
+    Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action" -Id $Id
 }
 
 function Test-IsElevated {
@@ -241,15 +347,16 @@ function Remove-McpEntry {
     # stays, and the file goes when it then holds nothing. Step 50 removes its entries with it, step 45 jules-local's.
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([string]$Entry, [string]$StateKey, [string]$McpFile, $State)
-    if (-not (Get-StateValue $State $StateKey)) { Add-Report 'OK' "$Entry wurde nicht von jules-setup eingetragen"; return }
-    if (-not (Test-Path $McpFile)) { Add-Report 'OK' '.mcp.json schon weg'; return }
+    $rowId = ConvertTo-RowId $Entry   # the entry's row: js-mcp, jules-local, ms365
+    if (-not (Get-StateValue $State $StateKey)) { Add-Report 'OK' "$Entry wurde nicht von jules-setup eingetragen" -Id $rowId; return }
+    if (-not (Test-Path $McpFile)) { Add-Report 'OK' '.mcp.json schon weg' -Id $rowId; return }
     $cfg = Read-Utf8 $McpFile | ConvertFrom-Json
-    if (-not ($cfg.PSObject.Properties['mcpServers'] -and $cfg.mcpServers.PSObject.Properties[$Entry])) { Add-Report 'OK' "$Entry steht schon nicht mehr in .mcp.json"; Set-StateValue $State $StateKey $false; Save-SetupState $State; return }
-    if (-not $PSCmdlet.ShouldProcess($McpFile, "remove $Entry")) { Add-Report 'PLAN' "$Entry aus .mcp.json entfernen"; return }
+    if (-not ($cfg.PSObject.Properties['mcpServers'] -and $cfg.mcpServers.PSObject.Properties[$Entry])) { Add-Report 'OK' "$Entry steht schon nicht mehr in .mcp.json" -Id $rowId; Set-StateValue $State $StateKey $false; Save-SetupState $State; return }
+    if (-not $PSCmdlet.ShouldProcess($McpFile, "remove $Entry")) { Add-Report 'PLAN' "$Entry aus .mcp.json entfernen" -Id $rowId; return }
     $bak = Backup-Once $McpFile "bak-jules-setup-$($script:Today)"
     $cfg.mcpServers.PSObject.Properties.Remove($Entry)
-    if (@($cfg.mcpServers.PSObject.Properties).Count -eq 0 -and @($cfg.PSObject.Properties).Count -eq 1) { Remove-Item $McpFile; Add-Report 'OK' ".mcp.json entfernt (es stand nur $Entry darin; Sicherungskopie $bak)" }
-    else { Write-TextFile $McpFile (($cfg | ConvertTo-Json -Depth 16) + "`n"); Add-Report 'OK' "$Entry aus .mcp.json entfernt (Sicherungskopie $bak)" }
+    if (@($cfg.mcpServers.PSObject.Properties).Count -eq 0 -and @($cfg.PSObject.Properties).Count -eq 1) { Remove-Item $McpFile; Add-Report 'OK' ".mcp.json entfernt (es stand nur $Entry darin; Sicherungskopie $bak)" -Id $rowId }
+    else { Write-TextFile $McpFile (($cfg | ConvertTo-Json -Depth 16) + "`n"); Add-Report 'OK' "$Entry aus .mcp.json entfernt (Sicherungskopie $bak)" -Id $rowId }
     Set-StateValue $State $StateKey $false; Save-SetupState $State
 }
 
@@ -269,8 +376,15 @@ function Get-FileSha([string]$Path) {
 
 # ------------------------------------------------------------------ client profile and templates
 function Import-ClientProfile([string]$Client) {
+    # A full path to the .psd1, or a bare client id (contracts.md r4.2, "t21 resolves a bare client id"): an id is
+    # looked up in the unpacked profile bundle the program names in JULES_PROFILE_BUNDLE, else beside the steps as in
+    # jules-setup. An id is letters, digits, - and _ only, so it never names a folder elsewhere.
+    if (-not $Client) { throw 'Kundenprofil fehlt: -Client mit dem Kürzel oder dem Pfad der .psd1 angeben' }
     $file = $Client
-    if (-not (Test-Path $file)) { $file = Join-Path $script:BundleRoot "clients\$Client.psd1" }
+    if (-not (Test-Path $file) -and $Client -match '^[A-Za-z0-9][A-Za-z0-9_-]*$') {
+        $file = Join-Path $script:BundleRoot "clients\$Client.psd1"
+        if ($env:JULES_PROFILE_BUNDLE) { $file = Join-Path $env:JULES_PROFILE_BUNDLE "clients\$Client.psd1" }
+    }
     if (-not (Test-Path $file)) { throw "Kundenprofil nicht gefunden: $Client (gesucht: $file)" }
     $p = Import-PowerShellDataFile -Path $file
     $p.VaultParent = [Environment]::ExpandEnvironmentVariables($p.VaultParent)
@@ -302,7 +416,11 @@ function Get-Palette([string]$Theme) {
 
 # ------------------------------------------------------------------ state: what this toolkit did, for -Uninstall
 function Get-StatePath {
+    # User scope: her %LOCALAPPDATA%\JulesSolutions\setup-state.json, as in jules-setup. Machine scope never writes her
+    # profile: its record is %ProgramData%\JulesSolutions\setup-state-machine.json (the elevated phase's), which the
+    # program folds into hers. JULES_SETUP_STATE overrides both (tests, the elevated runner).
     if ($env:JULES_SETUP_STATE) { return $env:JULES_SETUP_STATE }
+    if (Test-MachineScope) { return (Join-Path $env:ProgramData 'JulesSolutions\setup-state-machine.json') }
     return (Join-Path $env:LOCALAPPDATA 'JulesSolutions\setup-state.json')
 }
 function Get-SetupState {
@@ -335,13 +453,13 @@ function Install-NewFile {
     if (Test-Path -LiteralPath $Path) {
         $have = (Read-TextFile $Path).Text
         if (Get-Command Remove-SignatureBlock -ErrorAction SilentlyContinue) { $have = Remove-SignatureBlock $have }   # lib\Signing.ps1: our signature is not content
-        if ($have.Replace("`r`n", "`n") -eq $Text.Replace("`r`n", "`n")) { Add-Report 'OK' "schon da: $Label"; return 'same' }
+        if ($have.Replace("`r`n", "`n") -eq $Text.Replace("`r`n", "`n")) { Add-Report 'OK' "schon da: $Label" -Id $(ConvertTo-RowId $Label); return 'same' }
         Add-Report 'NOTE' "existiert und weicht ab, bleibt, wie es ist: $Label"
         return 'kept'
     }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'create')) { Add-Report 'PLAN' "anlegen: $Label"; return 'planned' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'create')) { Add-Report 'PLAN' "anlegen: $Label" -Id $(ConvertTo-RowId $Label); return 'planned' }
     Write-TextFile $Path $Text $Encoding
-    Add-Report 'OK' "angelegt: $Label"
+    Add-Report 'OK' "angelegt: $Label" -Id $(ConvertTo-RowId $Label)
     return 'created'
 }
 
@@ -354,21 +472,21 @@ function Install-NewBinaryFile {
     if (-not $Label) { $Label = $Path }
     if (Test-Path -LiteralPath $Path) {
         $have = Get-FileSha $Path
-        if ($have -eq (Get-FileSha $Source)) { Add-Report 'OK' "schon da: $Label"; return 'same' }
+        if ($have -eq (Get-FileSha $Source)) { Add-Report 'OK' "schon da: $Label" -Id $(ConvertTo-RowId $Label); return 'same' }
         if ($OwnSha -and $have -eq $OwnSha) {
-            if (-not $PSCmdlet.ShouldProcess($Path, 'update (unchanged since setup)')) { Add-Report 'PLAN' "aktualisieren: $Label"; return 'planned' }
+            if (-not $PSCmdlet.ShouldProcess($Path, 'update (unchanged since setup)')) { Add-Report 'PLAN' "aktualisieren: $Label" -Id $(ConvertTo-RowId $Label); return 'planned' }
             Copy-Item -LiteralPath $Source -Destination $Path -Force
             Unblock-File -LiteralPath $Path -ErrorAction SilentlyContinue
-            Add-Report 'OK' "aktualisiert: $Label"
+            Add-Report 'OK' "aktualisiert: $Label" -Id $(ConvertTo-RowId $Label)
             return 'updated'
         }
         Add-Report 'NOTE' "existiert und weicht ab, bleibt, wie es ist: $Label"; return 'kept'
     }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'copy')) { Add-Report 'PLAN' "kopieren: $Label"; return 'planned' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'copy')) { Add-Report 'PLAN' "kopieren: $Label" -Id $(ConvertTo-RowId $Label); return 'planned' }
     $dir = Split-Path $Path; if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     Copy-Item -LiteralPath $Source -Destination $Path
     Unblock-File -LiteralPath $Path -ErrorAction SilentlyContinue
-    Add-Report 'OK' "angelegt: $Label"
+    Add-Report 'OK' "angelegt: $Label" -Id $(ConvertTo-RowId $Label)
     return 'created'
 }
 
@@ -402,22 +520,22 @@ function Remove-OwnFile {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([string]$Path, [string]$Sha, [string]$Label)
     if (-not $Label) { $Label = $Path }
-    if (-not (Test-Path -LiteralPath $Path)) { Add-Report 'OK' "schon weg: $Label"; return }
+    if (-not (Test-Path -LiteralPath $Path)) { Add-Report 'OK' "schon weg: $Label" -Id $(ConvertTo-RowId $Label); return }
     if ((Get-FileSha $Path) -ne $Sha) { Add-Report 'NOTE' "seit der Einrichtung geändert, bleibt: $Label"; return }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'remove (unchanged since setup)')) { Add-Report 'PLAN' "entfernen: $Label"; return }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'remove (unchanged since setup)')) { Add-Report 'PLAN' "entfernen: $Label" -Id $(ConvertTo-RowId $Label); return }
     Remove-Item -LiteralPath $Path -Force
-    Add-Report 'OK' "entfernt: $Label"
+    Add-Report 'OK' "entfernt: $Label" -Id $(ConvertTo-RowId $Label)
 }
 
 function Add-UserPath {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Dir)
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
     $parts = @(); if ($user) { $parts = $user -split ';' | Where-Object { $_ } }
-    if ($parts -contains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält schon $Dir"; return $false }
-    if (-not $PSCmdlet.ShouldProcess('user PATH', "append $Dir")) { Add-Report 'PLAN' "$Dir an den Benutzer-PATH anhängen"; return $false }
+    if ($parts -contains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält schon $Dir" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return $false }
+    if (-not $PSCmdlet.ShouldProcess('user PATH', "append $Dir")) { Add-Report 'PLAN' "$Dir an den Benutzer-PATH anhängen" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return $false }
     [Environment]::SetEnvironmentVariable('Path', (($parts + $Dir) -join ';'), 'User')
     Update-SessionPath
-    Add-Report 'OK' "Benutzer-PATH: $Dir angehängt"
+    Add-Report 'OK' "Benutzer-PATH: $Dir angehängt" -Id $('pfad-' + (ConvertTo-RowId $Dir))
     return $true
 }
 
@@ -425,10 +543,10 @@ function Remove-UserPath {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Dir)
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
     $parts = @(); if ($user) { $parts = $user -split ';' | Where-Object { $_ } }
-    if ($parts -notcontains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält kein $Dir"; return }
-    if (-not $PSCmdlet.ShouldProcess('user PATH', "remove $Dir")) { Add-Report 'PLAN' "$Dir aus dem Benutzer-PATH entfernen"; return }
+    if ($parts -notcontains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält kein $Dir" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return }
+    if (-not $PSCmdlet.ShouldProcess('user PATH', "remove $Dir")) { Add-Report 'PLAN' "$Dir aus dem Benutzer-PATH entfernen" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return }
     [Environment]::SetEnvironmentVariable('Path', (($parts | Where-Object { $_ -ne $Dir }) -join ';'), 'User')
-    Add-Report 'OK' "Benutzer-PATH: $Dir entfernt"
+    Add-Report 'OK' "Benutzer-PATH: $Dir entfernt" -Id $('pfad-' + (ConvertTo-RowId $Dir))
 }
 
 # ------------------------------------------------------------------ external commands
