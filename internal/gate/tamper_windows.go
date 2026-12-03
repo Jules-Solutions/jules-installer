@@ -325,31 +325,38 @@ func (w *winSystem) Repair(want Fingerprint) error {
 }
 
 func (w *winSystem) repairRule(want Fingerprint) error {
-	remote := "'" + strings.Join(want.RuleRemote, "','") + "'"
+	script, err := repairRuleScript(want)
+	if err != nil {
+		return err
+	}
+	_, err = w.ps(psObserveTimeout, script)
+	return err
+}
+
+// repairRuleScript makes the block rule anew (r2 review finding 10): a
+// recreated rule has no program, service, interface, local-address or
+// profile filter that could neuter it, only setup's addresses. It changes
+// no other rule (contracts §6, 8b807f8): another enabled allow rule for
+// TCP 22, such as OpenSSH-Server-In-TCP, is the tamper check's to read and
+// show, never Repair's to change. Tailscale-In is nobody's.
+func repairRuleScript(want Fingerprint) (string, error) {
 	if len(want.RuleRemote) == 0 {
-		return errors.New("the setup fingerprint names no remote addresses")
+		return "", errors.New("the setup fingerprint names no remote addresses")
 	}
 	for _, a := range want.RuleRemote {
 		if !ValidAddressSpec(a) {
-			return fmt.Errorf("remote address %q is not an address, a range or a CIDR: refused", a)
+			return "", fmt.Errorf("remote address %q is not an address, a range or a CIDR: refused", a)
 		}
 	}
+	remote := "'" + strings.Join(want.RuleRemote, "','") + "'"
 	enabled := "False"
 	if want.BlockEnabled {
 		enabled = "True"
 	}
-	// The block rule is made anew (r2 review finding 10): a recreated rule has
-	// no program, service, interface, local-address or profile filter that
-	// could neuter it, only setup's addresses. Other allow rules for 22 are
-	// disabled. Tailscale-In (local port Any) never matches the 22 filter.
-	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 Remove-NetFirewallRule -Name '%s' -ErrorAction SilentlyContinue
-New-NetFirewallRule -Name '%[1]s' -DisplayName '%s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%s) -Profile Any -Enabled %s | Out-Null
-Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
-  Disable-NetFirewallRule`, BlockRuleName, BlockRuleDisplayName, remote, enabled, BlockRuleName)
-	_, err := w.ps(psObserveTimeout, script)
-	return err
+New-NetFirewallRule -Name '%[1]s' -DisplayName '%s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%s) -Profile Any -Enabled %s | Out-Null`,
+		BlockRuleName, BlockRuleDisplayName, remote, enabled), nil
 }
 
 func repairDefaultShell(want string) error {

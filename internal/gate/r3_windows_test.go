@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -151,4 +152,33 @@ func TestPipeRoundTrip(t *testing.T) {
 	default:
 	}
 	settle(e, sys)
+}
+
+// Contracts §6 (8b807f8): Repair changes only the rule named BlockRuleName.
+// A foreign enabled allow rule for TCP 22 (OpenSSH-Server-In-TCP, hers,
+// another program's) is read and shown by the tamper check, never changed:
+// every cmdlet in Repair's script that changes a rule names the block rule,
+// and none takes its rules from a pipeline.
+func TestRepairLeavesForeignRulesAlone(t *testing.T) {
+	script, err := repairRuleScript(Fingerprint{BlockEnabled: true, RuleRemote: []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := regexp.MustCompile(`(Set|New|Remove|Enable|Disable|Rename|Copy)-NetFirewallRule[^\n]*`).FindAllString(script, -1)
+	if len(calls) != 2 {
+		t.Errorf("repair changes %d rules, want 2 (remove and recreate the block rule):\n%s", len(calls), script)
+	}
+	byName := "-NetFirewallRule -Name '" + BlockRuleName + "'"
+	for _, c := range calls {
+		if !strings.Contains(c, byName) {
+			t.Errorf("repair changes a rule it does not select by the block rule's Name: %q", c)
+		}
+	}
+	if regexp.MustCompile(`\|\s*(Set|Remove|Enable|Disable|Rename|Copy)-NetFirewallRule`).MatchString(script) {
+		t.Errorf("repair changes rules taken from a pipeline:\n%s", script)
+	}
+	// The read stays: the tamper check sees the other enabled allow rules for TCP 22.
+	if !strings.Contains(ruleScript, "Get-NetFirewallPortFilter -Protocol TCP") {
+		t.Error("the tamper read no longer reads the other rules for TCP 22")
+	}
 }
