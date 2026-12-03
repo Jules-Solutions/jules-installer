@@ -1,0 +1,422 @@
+//go:build windows
+
+package gate
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+// GuardTaskName is the guard task in the task scheduler.
+const GuardTaskName = "Jules Fernwartung Wächter"
+
+// sshDir is %ProgramData%\ssh, where OpenSSH keeps sshd_config and the key files.
+func sshDir() (string, error) {
+	pd, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(pd, "ssh"), nil
+}
+
+// Observe reads the current fingerprint (support-gate.md, the tamper
+// check). Setup records the expected one with the same reads, so the two
+// always compare like with like. Every read that fails fails the whole
+// observation: a partial fingerprint would show her drift that is not there.
+func (w *winSystem) Observe() (Fingerprint, error) {
+	var f Fingerprint
+	err := withService(SshdService, func(s *mgr.Service) error {
+		c, err := s.Config()
+		if err != nil {
+			return err
+		}
+		f.SshdStartType = startTypeName(c.StartType)
+		for _, d := range c.Dependencies {
+			if strings.EqualFold(d, ServiceName) {
+				f.SshdDependsOnGate = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Fingerprint{}, fmt.Errorf("sshd config: %w", err)
+	}
+	dir, err := sshDir()
+	if err != nil {
+		return Fingerprint{}, err
+	}
+	for _, x := range []struct {
+		name string
+		dst  *string
+	}{
+		{"sshd_config", &f.SshdConfigSHA256},
+		{"jules_support_authorized_keys", &f.SupportKeysSHA256},
+		{"administrators_authorized_keys", &f.AdminKeysSHA256},
+	} {
+		if *x.dst, err = fileSHA256(filepath.Join(dir, x.name)); err != nil {
+			return Fingerprint{}, err
+		}
+	}
+	if f.AdminMembers, err = adminMembers(); err != nil {
+		return Fingerprint{}, fmt.Errorf("Administrators: %w", err)
+	}
+	rule, err := w.ruleState()
+	if err != nil {
+		return Fingerprint{}, fmt.Errorf("firewall: %w", err)
+	}
+	f.BlockEnabled, f.RuleShape, f.RuleRemote, f.OtherPort22Rules = rule.Enabled, rule.Shape, rule.Remote, rule.Others
+	if f.EventChannelEnabled, err = channelEnabled(); err != nil {
+		return Fingerprint{}, fmt.Errorf("event channel: %w", err)
+	}
+	if f.DefaultShell, err = defaultShell(); err != nil {
+		return Fingerprint{}, fmt.Errorf("DefaultShell: %w", err)
+	}
+	if f.GuardTaskSHA256, err = guardTaskSHA256(); err != nil {
+		return Fingerprint{}, fmt.Errorf("guard task: %w", err)
+	}
+	if f.GateBinarySHA256, err = fileSHA256(w.exe); err != nil {
+		return Fingerprint{}, err
+	}
+	return f.Normalized(), nil
+}
+
+func startTypeName(t uint32) string {
+	switch t {
+	case mgr.StartManual:
+		return "manual"
+	case mgr.StartAutomatic:
+		return "automatic"
+	case mgr.StartDisabled:
+		return "disabled"
+	default:
+		return fmt.Sprintf("other-%d", t)
+	}
+}
+
+// fileSHA256 hashes a file; a missing file hashes to "".
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ruleReading is what the firewall read returns.
+type ruleReading struct {
+	Enabled bool     `json:"enabled"`
+	Shape   string   `json:"shape"`
+	Remote  []string `json:"remote"`
+	Others  []string `json:"others"`
+}
+
+// ruleScript reads the rule by its Name, and every other enabled inbound
+// allow rule for TCP 22, as JSON (locale-proof). Its output is parsed by
+// parseRuleReading.
+const ruleScript = `$ErrorActionPreference = 'Stop'
+$r = Get-NetFirewallRule -Name '%s'
+$a = $r | Get-NetFirewallAddressFilter
+$p = $r | Get-NetFirewallPortFilter
+$app = $r | Get-NetFirewallApplicationFilter
+$svc = $r | Get-NetFirewallServiceFilter
+$ift = $r | Get-NetFirewallInterfaceTypeFilter
+$if = $r | Get-NetFirewallInterfaceFilter
+$o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
+  ForEach-Object { $_.Name })
+[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ('{0} {1} {2} {3} profile={4} program={5} service={6} iftype={7} if={8} local={9} edge={10}' -f $r.Direction, $r.Action, $p.Protocol, (@($p.LocalPort) -join ','), $r.Profile, $app.Program, $svc.Service, $ift.InterfaceType, (@($if.InterfaceAlias) -join ','), (@($a.LocalAddress) -join ','), $r.EdgeTraversalPolicy); remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
+
+func (w *winSystem) ruleState() (ruleReading, error) {
+	out, err := w.ps(psObserveTimeout, fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
+	if err != nil {
+		return ruleReading{}, err
+	}
+	return parseRuleReading(out)
+}
+
+// parseRuleReading reads ruleScript's JSON. PowerShell 5.1 writes a
+// one-element array as a bare value, so each list may be a string or a list.
+func parseRuleReading(s string) (ruleReading, error) {
+	var raw struct {
+		Enabled bool            `json:"enabled"`
+		Shape   string          `json:"shape"`
+		Remote  json.RawMessage `json:"remote"`
+		Others  json.RawMessage `json:"others"`
+	}
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return ruleReading{}, fmt.Errorf("rule reading %q: %w", s, err)
+	}
+	remote, err := stringOrList(raw.Remote)
+	if err != nil {
+		return ruleReading{}, err
+	}
+	others, err := stringOrList(raw.Others)
+	if err != nil {
+		return ruleReading{}, err
+	}
+	return ruleReading{Enabled: raw.Enabled, Shape: raw.Shape, Remote: remote, Others: others}, nil
+}
+
+func stringOrList(b json.RawMessage) ([]string, error) {
+	if len(b) == 0 || string(b) == "null" {
+		return nil, nil
+	}
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		return []string{one}, nil
+	}
+	var many []string
+	if err := json.Unmarshal(b, &many); err != nil {
+		return nil, fmt.Errorf("list %s: %w", b, err)
+	}
+	return many, nil
+}
+
+// defaultShell reads HKLM\SOFTWARE\OpenSSH DefaultShell ("" when unset).
+func defaultShell() (string, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\OpenSSH`, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue("DefaultShell")
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
+	return v, err
+}
+
+// guardTaskSHA256 hashes the guard task's XML as the task scheduler exports
+// it ("" when the task is missing).
+func guardTaskSHA256() (string, error) {
+	sys32, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), psEffectTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskName, "/xml")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("schtasks: %w after %s", ErrTimeout, psEffectTimeout)
+	}
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return "", nil // no such task
+		}
+		return "", err
+	}
+	sum := sha256.Sum256(out)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// netapi32's local group functions are not wrapped by golang.org/x/sys.
+var (
+	modnetapi32                 = windows.NewLazySystemDLL("netapi32.dll")
+	procNetLocalGroupGetMembers = modnetapi32.NewProc("NetLocalGroupGetMembers")
+)
+
+// adminMembers lists the SIDs in the local Administrators group, found by
+// its well-known SID (its name is translated: "Administratoren").
+func adminMembers() ([]string, error) {
+	sid, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return nil, err
+	}
+	name, _, _, err := sid.LookupAccount("")
+	if err != nil {
+		return nil, err
+	}
+	group, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	var buf *windowsSIDEntry
+	var read, total uint32
+	r, _, _ := procNetLocalGroupGetMembers.Call(0, uintptr(unsafe.Pointer(group)), 0,
+		uintptr(unsafe.Pointer(&buf)), 0xFFFFFFFF, uintptr(unsafe.Pointer(&read)), uintptr(unsafe.Pointer(&total)), 0)
+	if r != 0 {
+		return nil, fmt.Errorf("NetLocalGroupGetMembers: %w", windows.Errno(r))
+	}
+	if buf == nil {
+		return nil, nil
+	}
+	defer windows.NetApiBufferFree((*byte)(unsafe.Pointer(buf)))
+	entries := unsafe.Slice(buf, read)
+	out := make([]string, 0, read)
+	for _, e := range entries {
+		out = append(out, e.Sid.String())
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// windowsSIDEntry is LOCALGROUP_MEMBERS_INFO_0: one PSID.
+type windowsSIDEntry struct {
+	Sid *windows.SID
+}
+
+// Repair restores what can be restored safely to want: sshd's start type
+// and its dependency on the gate, the rule's state and remote addresses,
+// other port-22 rules disabled, DefaultShell, and sshd_config and the key
+// files from setup's copies in the gate's baseline folder. It does not
+// remove members of Administrators (that could lock out her IT), re-create
+// the guard task or replace its own binary; those stay findings until
+// Jules or setup acts. It reports what it could not restore.
+func (w *winSystem) Repair(want Fingerprint) error {
+	var errs []error
+	if err := withService(SshdService, func(s *mgr.Service) error {
+		c, err := s.Config()
+		if err != nil {
+			return err
+		}
+		c.StartType = mgr.StartManual
+		deps := []string{ServiceName}
+		for _, d := range c.Dependencies {
+			if !strings.EqualFold(d, ServiceName) {
+				deps = append(deps, d)
+			}
+		}
+		c.Dependencies = deps
+		return s.UpdateConfig(c)
+	}); err != nil {
+		errs = append(errs, fmt.Errorf("sshd config: %w", err))
+	}
+	if err := w.repairRule(want); err != nil {
+		errs = append(errs, fmt.Errorf("firewall: %w", err))
+	}
+	if err := repairDefaultShell(want.DefaultShell); err != nil {
+		errs = append(errs, fmt.Errorf("DefaultShell: %w", err))
+	}
+	if err := restoreFromBaseline(want); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (w *winSystem) repairRule(want Fingerprint) error {
+	script, err := repairRuleScript(want)
+	if err != nil {
+		return err
+	}
+	_, err = w.ps(psObserveTimeout, script)
+	return err
+}
+
+// repairRuleScript makes the block rule anew (r2 review finding 10): a
+// recreated rule has no program, service, interface, local-address or
+// profile filter that could neuter it, only setup's addresses. It changes
+// no other rule (contracts §6, 8b807f8): another enabled allow rule for
+// TCP 22, such as OpenSSH-Server-In-TCP, is the tamper check's to read and
+// show, never Repair's to change. Tailscale-In is nobody's.
+func repairRuleScript(want Fingerprint) (string, error) {
+	if len(want.RuleRemote) == 0 {
+		return "", errors.New("the setup fingerprint names no remote addresses")
+	}
+	for _, a := range want.RuleRemote {
+		if !ValidAddressSpec(a) {
+			return "", fmt.Errorf("remote address %q is not an address, a range or a CIDR: refused", a)
+		}
+	}
+	remote := "'" + strings.Join(want.RuleRemote, "','") + "'"
+	enabled := "False"
+	if want.BlockEnabled {
+		enabled = "True"
+	}
+	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+Remove-NetFirewallRule -Name '%s' -ErrorAction SilentlyContinue
+New-NetFirewallRule -Name '%[1]s' -DisplayName '%s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%s) -Profile Any -Enabled %s | Out-Null`,
+		BlockRuleName, BlockRuleDisplayName, remote, enabled), nil
+}
+
+func repairDefaultShell(want string) error {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\OpenSSH`, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if want == "" {
+		err := k.DeleteValue("DefaultShell")
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return k.SetStringValue("DefaultShell", want)
+}
+
+// restoreFromBaseline copies sshd_config and the key files back from the
+// copies setup keeps in the gate's folder (baseline\), each only when the
+// copy's hash is the expected one.
+func restoreFromBaseline(want Fingerprint) error {
+	gdir, err := Dir()
+	if err != nil {
+		return err
+	}
+	sdir, err := sshDir()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, x := range []struct{ name, sum string }{
+		{"sshd_config", want.SshdConfigSHA256},
+		{"jules_support_authorized_keys", want.SupportKeysSHA256},
+		{"administrators_authorized_keys", want.AdminKeysSHA256},
+	} {
+		dst := filepath.Join(sdir, x.name)
+		if cur, err := fileSHA256(dst); err == nil && cur == x.sum {
+			continue
+		}
+		if x.sum == "" {
+			// Expected absent: move it aside into the baseline folder, never delete.
+			found := x.name + ".found-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+			if err := os.Rename(dst, filepath.Join(gdir, "baseline", found)); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", x.name, err))
+			}
+			continue
+		}
+		src := filepath.Join(gdir, "baseline", x.name)
+		if sum, err := fileSHA256(src); err != nil || sum != x.sum {
+			errs = append(errs, fmt.Errorf("%s: no setup copy with the expected hash", x.name))
+			continue
+		}
+		b, err := os.ReadFile(src)
+		if err == nil {
+			err = os.WriteFile(dst, b, 0o600)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", x.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}

@@ -22,6 +22,9 @@ import (
 const authURL = "https://auth.jules.solutions"
 
 func main() {
+	if code, ok := dispatchSubcommand(os.Args[1:], os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
 	// --- CLI flags ---
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 	vFlag := flag.Bool("v", false, "Print version and exit (short)")
