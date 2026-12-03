@@ -15,10 +15,13 @@
 # Windows PowerShell 5.1 started from a shell that carries PowerShell 7's module folders (Git Bash, some terminals)
 # resolves Microsoft.PowerShell.Utility wrongly: Import-PowerShellDataFile is then missing (seen on 27 Nov; another
 # terminal kit saw the same on 26 Nov). Reset the module path to 5.1's own before the first cmdlet runs. .NET only up to here.
+# In the elevated phase (the program sets JULES_ENGINE_MACHINE) the user's Documents stays off the path: a step that
+# runs as an administrator loads modules only from folders an administrator alone can write to.
 if ($PSVersionTable.PSVersion.Major -lt 6) {
-    $__docs = [Environment]::GetFolderPath('MyDocuments')
-    $env:PSModulePath = [IO.Path]::Combine($__docs, 'WindowsPowerShell\Modules') + ';' + [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
-    Remove-Variable __docs -WhatIf:$false
+    $__mods = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    if ($env:JULES_ENGINE_MACHINE -ne '1') { $__mods = [IO.Path]::Combine([Environment]::GetFolderPath('MyDocuments'), 'WindowsPowerShell\Modules') + ';' + $__mods }
+    $env:PSModulePath = $__mods
+    Remove-Variable __mods -WhatIf:$false
 }
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
@@ -183,7 +186,11 @@ function Update-SessionPath {
     $exclude = @{}
     foreach ($d in ("$env:JULES_SETUP_PATH_EXCLUDE" -split ';')) { if ($d.Trim()) { $exclude[$d.Trim().TrimEnd('\').ToLowerInvariant()] = $true } }
     $seen = @{}; $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($src in @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'))) {
+    # In the elevated phase (the program sets JULES_ENGINE_MACHINE) a user's PATH stays out: an administrator's step finds
+    # no program in a folder that user can write to.
+    $sources = @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'))
+    if ($env:JULES_ENGINE_MACHINE -ne '1') { $sources += [Environment]::GetEnvironmentVariable('Path', 'User') }
+    foreach ($src in $sources) {
         foreach ($d in ("$src" -split ';')) {
             $d = $d.Trim(); if (-not $d) { continue }
             $k = $d.TrimEnd('\').ToLowerInvariant()
@@ -194,6 +201,21 @@ function Update-SessionPath {
     $env:Path = $parts -join ';'
 }
 Update-SessionPath   # every step starts with it, whether the orchestrator or a shell of his started the step
+
+function Get-WingetCommand {
+    # winget for this run. In the elevated phase (JULES_ENGINE_MACHINE) only App Installer's own winget.exe from its
+    # all-users folder under %ProgramFiles%\WindowsApps (written by TrustedInstaller), never the alias in a user's
+    # %LOCALAPPDATA%\Microsoft\WindowsApps, which that user can write. Elsewhere the one on PATH. -AppxQuery: tests.
+    param([scriptblock]$AppxQuery = { Get-AppxPackage -AllUsers -Name 'Microsoft.DesktopAppInstaller' -ErrorAction SilentlyContinue })
+    if ($env:JULES_ENGINE_MACHINE -ne '1') { return (Get-Command winget -ErrorAction SilentlyContinue) }
+    $apps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps'
+    $pkgs = @(try { & $AppxQuery } catch { }) | Where-Object { $_ -and $_.InstallLocation -and "$($_.InstallLocation)".StartsWith($apps + '\', [StringComparison]::OrdinalIgnoreCase) }
+    foreach ($pkg in @($pkgs | Sort-Object { try { [version]"$($_.Version)" } catch { [version]'0.0' } } -Descending)) {
+        $exe = Join-Path $pkg.InstallLocation 'winget.exe'
+        if (Test-Path -LiteralPath $exe) { return (Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue) }
+    }
+    return $null
+}
 
 function Test-Command([string]$Name) { return [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
 
@@ -417,10 +439,11 @@ function Get-Palette([string]$Theme) {
 # ------------------------------------------------------------------ state: what this toolkit did, for -Uninstall
 function Get-StatePath {
     # User scope: her %LOCALAPPDATA%\JulesSolutions\setup-state.json, as in jules-setup. Machine scope never writes her
-    # profile: its record is %ProgramData%\JulesSolutions\setup-state-machine.json (the elevated phase's), which the
-    # program folds into hers. JULES_SETUP_STATE overrides both (tests, the elevated runner).
-    if ($env:JULES_SETUP_STATE) { return $env:JULES_SETUP_STATE }
-    if (Test-MachineScope) { return (Join-Path $env:ProgramData 'JulesSolutions\setup-state-machine.json') }
+    # profile: its record is %ProgramData%\Jules Solutions\engine\setup-state-machine.json (the elevated phase's), which the
+    # program folds into hers. JULES_SETUP_STATE overrides both for tests, never in the elevated phase (the program sets
+    # JULES_ENGINE_MACHINE): there a planted variable would point an administrator's write at a path of her choosing.
+    if ($env:JULES_SETUP_STATE -and $env:JULES_ENGINE_MACHINE -ne '1') { return $env:JULES_SETUP_STATE }
+    if (Test-MachineScope) { return (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Jules Solutions\engine\setup-state-machine.json') }   # the known folder: her environment can set $env:ProgramData
     return (Join-Path $env:LOCALAPPDATA 'JulesSolutions\setup-state.json')
 }
 function Get-SetupState {

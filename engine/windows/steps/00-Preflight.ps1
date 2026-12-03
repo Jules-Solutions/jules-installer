@@ -51,7 +51,7 @@ if (Test-MachineScope) {
     if (-not $sac.CiToolAnswered) { Add-Report 'NOTE' "CiTool hat die geladenen Richtlinien nicht gemeldet (Ergebnis $($sac.CiToolResult)); der Zustand stammt aus der Registry" -Id 'sac-citool' -TextKey 'engine.00.citool_keine_antwort' -Values @{ result = "$($sac.CiToolResult)" } }
     Write-SmartAppControlReport $sac
     $mfacts = [ordered]@{ when = (Get-Date).ToString('s'); computer = $env:COMPUTERNAME; targetUserSid = $TargetUserSid; smartAppControl = (Get-SacRecord $sac) }
-    if (-not $OutFile) { $OutFile = Join-Path $env:ProgramData ("JulesSolutions\preflight-machine-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+    if (-not $OutFile) { $OutFile = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ("Jules Solutions\engine\preflight-machine-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }   # the known folder, not $env:ProgramData, which her environment can set
     if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
     else { Write-TextFile $OutFile ($mfacts | ConvertTo-Json -Depth 6) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
     exit (Get-StepExitCode $start)

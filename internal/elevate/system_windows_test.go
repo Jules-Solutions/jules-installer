@@ -1,0 +1,231 @@
+//go:build windows
+
+package elevate
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+func currentUserSID(t *testing.T) string {
+	t.Helper()
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.User.Sid.String()
+}
+
+// The test runs as whoever runs it: the owners it accepts are that user and the Administrators (an elevated run).
+func testOwners(t *testing.T) map[string]bool {
+	return map[string]bool{currentUserSID(t): true, sidAdministrators: true, sidSystem: true}
+}
+
+func testSDDL(t *testing.T) string {
+	return "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + currentUserSID(t) + ")"
+}
+
+func TestJunctionPointsToItsTargetAndIsRemovedAlone(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "vault")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "note.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs := winAliasFS{}
+	link := filepath.Join(dir, "old-path")
+	if err := fs.MakeJunction(link, target); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(link, "note.md")); err != nil || string(b) != "x" {
+		t.Fatalf("read through the junction: %q %v", b, err)
+	}
+	got, err := fs.JunctionTarget(link)
+	if err != nil || !strings.EqualFold(filepath.Clean(got), filepath.Clean(target)) {
+		t.Fatalf("junction target %q %v, want %q", got, err, target)
+	}
+	if exists, isDir, isReparse, err := fs.Stat(link); err != nil || !exists || !isDir || !isReparse {
+		t.Fatalf("stat of the junction: %v %v %v %v", exists, isDir, isReparse, err)
+	}
+	if err := fs.RemoveDir(link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(link); !os.IsNotExist(err) {
+		t.Fatalf("the junction is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "note.md")); err != nil {
+		t.Fatalf("removing the junction touched the vault: %v", err)
+	}
+}
+
+func TestSecureDirCreatesAProtectedFolder(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "JulesSolutions")
+	if err := secureDir(p, testSDDL(t), testOwners(t)); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl, _, err := sd.Control()
+	if err != nil || ctl&windows.SE_DACL_PROTECTED == 0 {
+		t.Fatalf("the DACL is not protected (control %#x, %v)", ctl, err)
+	}
+	// again: an existing folder of an accepted owner is accepted
+	if err := secureDir(p, testSDDL(t), testOwners(t)); err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	// an owner it does not accept is refused
+	if err := secureDir(p, testSDDL(t), map[string]bool{sidSystem: true}); err == nil {
+		t.Fatal("a folder of another owner is accepted")
+	}
+}
+
+func TestSecureDirAndCheckTreeRefuseWhatWasPlanted(t *testing.T) {
+	root := t.TempDir()
+	elsewhere := filepath.Join(root, "elsewhere")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// the data folder planted as a junction
+	planted := filepath.Join(root, "JulesSolutions")
+	if err := (winAliasFS{}).MakeJunction(planted, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := secureDir(planted, testSDDL(t), testOwners(t)); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("a junction at the data folder is accepted: %v", err)
+	}
+	// inside a real folder: a file with a second name, and a junction
+	dir := filepath.Join(root, "data")
+	if err := os.MkdirAll(filepath.Join(dir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "setup-state-machine.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTree(dir, testOwners(t), 2); err != nil {
+		t.Fatalf("permit: a plain folder with a plain file is refused: %v", err)
+	}
+	victim := filepath.Join(elsewhere, "victim.txt")
+	if err := os.WriteFile(victim, []byte("v"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(victim, filepath.Join(dir, "runs", "0123456789abcdef.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTree(dir, testOwners(t), 2); err == nil || !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("a hard link in runs is accepted: %v", err)
+	}
+	os.Remove(filepath.Join(dir, "runs", "0123456789abcdef.json"))
+	if err := (winAliasFS{}).MakeJunction(filepath.Join(dir, "runs", "sub"), elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTree(dir, testOwners(t), 2); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("a junction in runs is accepted: %v", err)
+	}
+}
+
+func TestConsoleFindsTheSignedInUser(t *testing.T) {
+	c, err := systemEnv{}.Console()
+	if err != nil {
+		t.Skipf("no user at this machine's console (a CI runner): %v", err)
+	}
+	if !sidPattern.MatchString(c.UserSID) {
+		t.Fatalf("console user %q is no account SID", c.UserSID)
+	}
+	if fi, err := os.Stat(c.ProfileDir); err != nil || !fi.IsDir() {
+		t.Fatalf("profile folder %s: %v", c.ProfileDir, err)
+	}
+	found := false
+	for _, p := range c.Profiles {
+		if samePath(p, c.ProfileDir) {
+			found = true
+		}
+	}
+	if !found || !strictlyUnder(c.UsersRoot, c.ProfileDir) {
+		t.Fatalf("profiles %v, root %s, hers %s", c.Profiles, c.UsersRoot, c.ProfileDir)
+	}
+}
+
+// Finding 6 of the #10 review: a machine-scope step takes nothing from the environment it was started from but the
+// account facts in accountVars; the system folders, PATH, the module path and TEMP are built, not inherited.
+func TestBuildStepEnvTakesNothingFromHerEnvironment(t *testing.T) {
+	environ := []string{
+		`Path=C:\Users\anna\bin;C:\Windows\System32`, `PSModulePath=C:\Users\anna\Documents\WindowsPowerShell\Modules`,
+		`JULES_PROFILE_BUNDLE=C:\Users\anna\bundle`, `JULES_SETUP_STATE=C:\Users\anna\state.json`,
+		`JULES_SETUP_PATH_EXCLUDE=C:\Windows\System32`, `ProgramData=C:\Users\anna\pd`, `SystemRoot=C:\Users\anna\win`,
+		`ComSpec=C:\Users\anna\cmd.exe`, `TEMP=C:\Users\anna\tmp`, `PATHEXT=.PS1;.EXE`, `=C:=C:\`,
+	}
+	for _, a := range accountVars { // permit: every account fact the code lets through, from its own list
+		environ = append(environ, a+"=from-"+strings.ToLower(a))
+	}
+	sys, tmp := `C:\Windows\System32`, `C:\ProgramData\Jules Solutions\engine\tmp`
+	got := buildStepEnv(environ, sys, `C:\Program Files`, `C:\Program Files (x86)`, `C:\Program Files\Common Files`, `C:\ProgramData`, tmp, `C:\Program Files\Jules Solutions`)
+	vals := map[string]string{}
+	for _, kv := range got {
+		name, val, _ := strings.Cut(kv, "=")
+		key := strings.ToUpper(name)
+		if _, dup := vals[key]; dup {
+			t.Errorf("%s set twice", name)
+		}
+		vals[key] = val
+		if strings.Contains(strings.ToLower(val), `\users\anna`) {
+			t.Errorf("%s comes from her environment: %s", name, val)
+		}
+		if strings.HasPrefix(key, "JULES_") && kv != "JULES_ENGINE_MACHINE=1" {
+			t.Errorf("%s reaches the step", kv)
+		}
+	}
+	for _, a := range accountVars {
+		if vals[strings.ToUpper(a)] != "from-"+strings.ToLower(a) {
+			t.Errorf("the account fact %s is missing: %q", a, vals[strings.ToUpper(a)])
+		}
+	}
+	want := map[string]string{
+		"PATH":                 `C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Windows\System32\OpenSSH;C:\Program Files\Jules Solutions`,
+		"PSMODULEPATH":         `C:\Windows\System32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules`,
+		"SYSTEMROOT":           `C:\Windows`,
+		"COMSPEC":              `C:\Windows\System32\cmd.exe`,
+		"PROGRAMDATA":          `C:\ProgramData`,
+		"TEMP":                 tmp,
+		"TMP":                  tmp,
+		"PATHEXT":              ".COM;.EXE;.BAT;.CMD",
+		"JULES_ENGINE_MACHINE": "1",
+	}
+	for k, v := range want {
+		if vals[k] != v {
+			t.Errorf("%s = %q, want %q", k, vals[k], v)
+		}
+	}
+}
+
+func TestStepEnvOnThisMachine(t *testing.T) {
+	data := t.TempDir()
+	env, err := systemEnv{}.StepEnv(data, `C:\Program Files\Jules Solutions`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys, _ := windows.GetSystemDirectory()
+	var path, temp string
+	for _, kv := range env {
+		name, val, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "PATH":
+			path = val
+		case "TEMP":
+			temp = val
+		}
+	}
+	if !strings.HasPrefix(path, sys+";") || temp != filepath.Join(data, "engine", "tmp") {
+		t.Fatalf("PATH %q, TEMP %q", path, temp)
+	}
+	if fi, err := os.Stat(temp); err != nil || !fi.IsDir() {
+		t.Fatalf("TEMP folder: %v", err)
+	}
+}

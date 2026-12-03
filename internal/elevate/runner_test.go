@@ -1,0 +1,218 @@
+package elevate
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/engine"
+)
+
+// fakeEnv is the machine for the elevated phase's flow, in temp folders.
+type fakeEnv struct {
+	t        *testing.T
+	ctx      Context
+	install  string
+	data     string
+	copied   []string
+	calls    [][]string
+	envs     [][]string
+	exitCode int
+	onExec   func(args []string)
+}
+
+func newFakeEnv(t *testing.T) *fakeEnv {
+	root := t.TempDir()
+	e := &fakeEnv{t: t, ctx: testContext(), install: filepath.Join(root, "Program Files", "Jules Solutions"), data: filepath.Join(root, "ProgramData", "JulesSolutions")}
+	if err := os.MkdirAll(filepath.Join(e.data, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *fakeEnv) Console() (Context, error)      { return e.ctx, nil }
+func (e *fakeEnv) InstallDir() (string, error)    { return e.install, os.MkdirAll(e.install, 0o755) }
+func (e *fakeEnv) DataDir(string) (string, error) { return e.data, nil }
+func (e *fakeEnv) CopySelf(dst string) error      { e.copied = append(e.copied, dst); return nil }
+func (e *fakeEnv) PowerShell() (string, error) {
+	return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, nil
+}
+func (e *fakeEnv) StepEnv(dataDir, installDir string) ([]string, error) {
+	return []string{"JULES_ENGINE_MACHINE=1", "PATH=" + installDir, "TEMP=" + filepath.Join(dataDir, "engine", "tmp")}, nil
+}
+func (e *fakeEnv) Exec(_ context.Context, exe string, args, env []string) ([]byte, int, error) {
+	e.calls = append(e.calls, append([]string{exe}, args...))
+	e.envs = append(e.envs, env)
+	if e.onExec != nil {
+		e.onExec(args)
+	}
+	step := ""
+	for i, a := range args {
+		if a == "-File" {
+			step = strings.SplitN(filepath.Base(args[i+1]), "-", 2)[0]
+		}
+	}
+	out := "Schritt " + step + "\r\n##JS {\"v\":1,\"step\":\"" + step + "\",\"kind\":\"check\",\"id\":\"x\"}\r\n##JS {broken\r\n"
+	return []byte(out), e.exitCode, nil
+}
+
+func writePlanFile(t *testing.T, s string) string {
+	p := filepath.Join(t.TempDir(), "plan.json")
+	if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func elevated(e *fakeEnv) Elevated {
+	return Elevated{Env: e, Tasks: []MachineTask{VaultAlias{FS: newFakeFS(`C:\Users`, `C:\Users\anna`, `C:\Users\anna\Vault`, `C:\Users\anna\Vault\.git`)}},
+		Version: "1.2.3", Now: func() time.Time { return time.Date(2026, 11, 30, 16, 0, 0, 0, time.UTC) }}
+}
+
+func TestElevatedRunsTheValidatedPlanFromTheAdminCopy(t *testing.T) {
+	e := newFakeEnv(t)
+	plan := `[{"step":"20","args":{"Only":"node,tailscale"}},{"step":"vault-alias","args":{"link":"C:\\Users\\altname\\Vault","target":"C:\\Users\\anna\\Vault"}}]`
+	path := writePlanFile(t, plan)
+	if code := elevated(e).Run(context.Background(), path); code != ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if len(e.copied) != 1 || e.copied[0] != filepath.Join(e.install, "jules-installer.exe") {
+		t.Fatalf("program copied to %v", e.copied)
+	}
+	if len(e.calls) != 1 {
+		t.Fatalf("%d PowerShell runs, want 1", len(e.calls))
+	}
+	call := strings.Join(e.calls[0], " ")
+	for _, want := range []string{"-Scope Machine", "-TargetUserSid " + annaSID, `-TargetProfile C:\Users\anna`, "-Only node,tailscale", "-Report json", "-NoProfile",
+		filepath.Join(e.install, "engine", "1.2.3", "steps", "20-Install-Toolchain.ps1")} {
+		if !strings.Contains(call, want) {
+			t.Errorf("the step runs without %q: %s", want, call)
+		}
+	}
+	// the step gets exactly the environment Env.StepEnv built, nothing of the calling process's
+	want, _ := e.StepEnv(e.data, e.install)
+	if len(e.envs) != 1 || strings.Join(e.envs[0], "\n") != strings.Join(want, "\n") {
+		t.Errorf("the step's environment is %q, want %q", e.envs, want)
+	}
+	// the engine copy is the binary's own, file by file
+	_, m, _ := engine.Embedded()
+	if err := engine.Verify(m, filepath.Join(e.install, "engine", "1.2.3")); err != nil {
+		t.Fatalf("the admin copy of the engine: %v", err)
+	}
+	r, err := ReadResult(e.data, RunID([]byte(plan)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.UserSID != annaSID || len(r.Steps) != 2 || r.Steps[0].Malformed != 1 || len(r.Steps[0].Lines) != 1 || r.Steps[1].Lines[0].Kind != "change" || r.Refused != nil {
+		t.Fatalf("result %+v", r)
+	}
+}
+
+func TestElevatedRefusesAForgedPlanBeforeAnythingRuns(t *testing.T) {
+	e := newFakeEnv(t)
+	plan := `[{"step":"10","args":{}},{"step":"20","args":{"Only":"node","Command":"calc"}}]`
+	if code := elevated(e).Run(context.Background(), writePlanFile(t, plan)); code != ExitRefused {
+		t.Fatalf("exit %d, want %d", code, ExitRefused)
+	}
+	if len(e.calls) != 0 || len(e.copied) != 0 {
+		t.Fatalf("something ran: %d steps, copies %v", len(e.calls), e.copied)
+	}
+	r, err := ReadResult(e.data, RunID([]byte(plan)))
+	if err != nil || r.Refused == nil || r.Refused.Index != 1 || r.Refused.Arg != "Command" || len(r.Steps) != 0 {
+		t.Fatalf("result %+v %v", r, err)
+	}
+	// a plan naming another SID is refused the same way
+	other := `[{"step":"10","args":{"TargetUserSid":"` + otherSID + `"}}]`
+	if code := elevated(e).Run(context.Background(), writePlanFile(t, other)); code != ExitRefused || len(e.calls) != 0 {
+		t.Fatalf("another SID: exit %d, %d runs", code, len(e.calls))
+	}
+}
+
+func TestElevatedRunsNothingFromATamperedCopy(t *testing.T) {
+	e := newFakeEnv(t)
+	// the first step changes a script of the admin copy; the second step must not run from it
+	e.onExec = func(args []string) {
+		for i, a := range args {
+			if a == "-File" {
+				p := filepath.Join(filepath.Dir(args[i+1]), "20-Install-Toolchain.ps1")
+				_ = os.WriteFile(p, []byte("Start-Process calc"), 0o644)
+			}
+		}
+	}
+	plan := `[{"step":"10","args":{}},{"step":"20","args":{"Only":"node"}}]`
+	if code := elevated(e).Run(context.Background(), writePlanFile(t, plan)); code != ExitStepError {
+		t.Fatalf("exit %d, want %d", code, ExitStepError)
+	}
+	if len(e.calls) != 1 {
+		t.Fatalf("%d PowerShell runs, want 1 (step 20 must not run from the tampered copy)", len(e.calls))
+	}
+	r, _ := ReadResult(e.data, RunID([]byte(plan)))
+	if len(r.Steps) != 2 || r.Steps[1].Exit != -1 || !strings.Contains(r.Steps[1].Error, "differs") {
+		t.Fatalf("result %+v", r.Steps)
+	}
+}
+
+func TestElevatedReportsAFailingStep(t *testing.T) {
+	e := newFakeEnv(t)
+	e.exitCode = 1
+	plan := `[{"step":"00","args":{}}]`
+	if code := elevated(e).Run(context.Background(), writePlanFile(t, plan)); code != ExitStepError {
+		t.Fatalf("exit %d, want %d", code, ExitStepError)
+	}
+}
+
+func TestWritePlanAndReadResultAgreeOnTheRunID(t *testing.T) {
+	dir := t.TempDir()
+	path, id, err := WritePlan(dir, Plan{{Step: "10", Args: map[string]string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if id != RunID(b) {
+		t.Fatalf("WritePlan's id %s, the file's %s", id, RunID(b))
+	}
+	if _, err := ReadResult(dir, "../x"); err == nil {
+		t.Fatal("a run id with a path is read")
+	}
+}
+
+// prepTask is a machine task that must act before the program is copied (the support gate's service stop).
+type prepTask struct {
+	env             *fakeEnv
+	fail            error
+	ran             bool
+	copiesAtPrepare int
+}
+
+func (p *prepTask) Step() string                              { return "support" }
+func (p *prepTask) Validate(map[string]string, Context) error { return nil }
+func (p *prepTask) Prepare(context.Context, map[string]string, Context) error {
+	p.copiesAtPrepare = len(p.env.copied)
+	return p.fail
+}
+func (p *prepTask) Run(context.Context, map[string]string, Context, func(engine.Line)) error {
+	p.ran = true
+	return nil
+}
+
+func TestPrepareRunsBeforeTheCopyAndAFailureSkipsItsTask(t *testing.T) {
+	for _, fail := range []error{nil, os.ErrPermission} {
+		e := newFakeEnv(t)
+		task := &prepTask{env: e, fail: fail}
+		x := elevated(e)
+		x.Tasks = append(x.Tasks, task)
+		code := x.Run(context.Background(), writePlanFile(t, `[{"step":"support","args":{}}]`))
+		if task.copiesAtPrepare != 0 || len(e.copied) != 1 {
+			t.Fatalf("Prepare saw %d copies (want 0), %d copies after", task.copiesAtPrepare, len(e.copied))
+		}
+		if fail == nil && (!task.ran || code != ExitOK) {
+			t.Fatalf("prepared: ran %v, exit %d", task.ran, code)
+		}
+		if fail != nil && (task.ran || code != ExitStepError) {
+			t.Fatalf("not prepared: ran %v, exit %d", task.ran, code)
+		}
+	}
+}

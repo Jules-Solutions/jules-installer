@@ -55,7 +55,7 @@ function Get-Snapshot {
         claudeUser    = Get-Sha (Join-Path $env:USERPROFILE '.claude\settings.json')
         gitGlobal     = Get-Sha (Join-Path $env:USERPROFILE '.gitconfig')
         stateFile     = Get-Sha (Join-Path $env:LOCALAPPDATA 'JulesSolutions\setup-state.json')
-        machineState  = Get-Sha (Join-Path $env:ProgramData 'JulesSolutions\setup-state-machine.json')
+        machineState  = Get-Sha (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Jules Solutions\engine\setup-state-machine.json')
         preflights    = (@(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'JulesSolutions') -Filter 'preflight-*.json' -ErrorAction SilentlyContinue).Count)
         downloads     = (Test-Path (Join-Path $env:LOCALAPPDATA 'JulesSolutions\installer\download'))
         jlConfig      = Get-Sha (Join-Path $env:APPDATA 'jules\config.toml')
@@ -345,7 +345,7 @@ foreach ($s in @('45-Install-JulesLocal.ps1', '50-Set-McpConfig.ps1')) {
     Assert ($r.Code -eq 0 -and $r.Lines.Count -eq 1 -and $r.Lines[0].text_key -like 'engine.*.nur_benutzer') "$s -Scope Machine: nothing to do, exit $($r.Code) ($($r.Lines.Count) line: $($r.Lines[0].text_key))"
 }
 $r00m = Invoke-EngineStep '00-Preflight.ps1' (@('-Client', $client) + $mArgs)
-Assert ($r00m.Code -eq 0 -and @($r00m.Lines | Where-Object { $_.id -eq 'sac' }).Count -eq 1 -and @($r00m.Lines | Where-Object { $_.text_key -eq 'engine.00.record_plan' -and $_.args.path -like "$env:ProgramData*" }).Count -eq 1) "step 00 -Scope Machine: Smart App Control read, its record planned under %ProgramData% (exit $($r00m.Code))"
+Assert ($r00m.Code -eq 0 -and @($r00m.Lines | Where-Object { $_.id -eq 'sac' }).Count -eq 1 -and @($r00m.Lines | Where-Object { $_.text_key -eq 'engine.00.record_plan' -and $_.args.path -like "$([Environment]::GetFolderPath('CommonApplicationData'))\Jules Solutions\engine\preflight-machine-*" }).Count -eq 1) "step 00 -Scope Machine: Smart App Control read, its record planned under %ProgramData%\Jules Solutions\engine (exit $($r00m.Code))"
 $r20m = Invoke-EngineStep '20-Install-Toolchain.ps1' (@('-Client', $client) + $mArgs)
 $elev = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $elev) { Assert ($r20m.Code -eq 1 -and @($r20m.Lines | Where-Object { $_.text_key -eq 'engine.20.machine_ohne_admin' }).Count -eq 1) "step 20 -Scope Machine unelevated: refused (exit $($r20m.Code))" }
@@ -826,6 +826,70 @@ $sp = & $exe -NoProfile -ExecutionPolicy Bypass -Command {
 Assert ($sp.Machine -like "$env:ProgramData\*" -and $sp.Machine -notlike "$env:LOCALAPPDATA*" -and $sp.User -like "$env:LOCALAPPDATA\*") "Get-StatePath: machine scope $($sp.Machine), user scope $($sp.User)"
 $rsU = Invoke-EngineStep '10-Prepare-Windows.ps1' @('-Client', $client, '-Report', 'json', '-Uninstall', '-RemoveSigning', '-WhatIf')
 Assert (-not @($rsU.Lines | Where-Object { $_.id -eq 'signatur' -and $_.kind -eq 'miss' }).Count) "permit: in user scope -RemoveSigning is not refused (exit $($rsU.Code))"
+
+# ---------------------------------------------------------------- 1g. the elevated phase finds no program through a user's folders
+# The program starts machine-scope steps with JULES_ENGINE_MACHINE (internal/elevate). Then the PATH refresh leaves the
+# user PATH from the registry out, and winget comes only from App Installer's all-users folder under
+# %ProgramFiles%\WindowsApps, never from an alias in a folder the user can write. Read-only: no registry value changes.
+$apps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps'
+$commonPath = Join-Path $repo 'lib\Common.ps1'
+$userOnly = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -and (([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') -notcontains $_) } | ForEach-Object { $_.TrimEnd('\') })
+$sysPath = Join-Path $env:SystemRoot 'System32'
+$pathProbe = {
+    param($c, $mode, $start)
+    $env:Path = $start
+    if ($mode -eq '1') { $env:JULES_ENGINE_MACHINE = '1' } else { Remove-Item Env:JULES_ENGINE_MACHINE -ErrorAction SilentlyContinue }
+    . $c
+    $env:Path
+}
+$pMachine = "$(& $exe -NoProfile -ExecutionPolicy Bypass -Command $pathProbe -args $commonPath, '1', $sysPath)"
+$pUser = "$(& $exe -NoProfile -ExecutionPolicy Bypass -Command $pathProbe -args $commonPath, '0', $sysPath)"
+$leak = @($userOnly | Where-Object { @($pMachine -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $_ })
+Assert ($userOnly.Count -ge 1 -and $leak.Count -eq 0) "elevated phase: no folder of the user PATH on the step's PATH ($($userOnly.Count) user-only folders, $($leak.Count) on it)"
+Assert (@($userOnly | Where-Object { @($pUser -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $_ }).Count -eq $userOnly.Count) 'control: in user scope the PATH refresh adds the user PATH'
+$wgProbe = {
+    param($c, $mode, $which, $fakeDir, $pathFirst)
+    if ($mode -eq '1') { $env:JULES_ENGINE_MACHINE = '1' } else { Remove-Item Env:JULES_ENGINE_MACHINE -ErrorAction SilentlyContinue }
+    if ($pathFirst) { $env:Path = "$pathFirst;$env:Path" }
+    . $c
+    $q = switch ($which) {
+        'store' { { Get-AppxPackage -Name 'Microsoft.DesktopAppInstaller' } }
+        'fake' { [scriptblock]::Create("[pscustomobject]@{ InstallLocation = '$fakeDir'; Version = '99.0' }") }
+        default { $null }
+    }
+    $w = if ($q) { Get-WingetCommand -AppxQuery $q } else { Get-WingetCommand }
+    "$(if ($w) { $w.Source })"
+}
+$fakeApp = Join-Path $sb 'fake-appinstaller'; New-Item -ItemType Directory -Force $fakeApp | Out-Null
+[IO.File]::WriteAllText((Join-Path $fakeApp 'winget.exe'), 'stand-in')
+$wgExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'   # machine-scope steps run in this one
+$wStore = "$(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $wgProbe -args $commonPath, '1', 'store', '')"
+$wFake = "$(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $wgProbe -args $commonPath, '1', 'fake', $fakeApp)"
+$wUser = "$(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $wgProbe -args $commonPath, '0', 'store', '')"
+Assert ($wStore -like "$apps\*\winget.exe") "elevated phase: winget is App Installer's own, under %ProgramFiles%\WindowsApps ($wStore)"
+Assert ($wFake -eq '') "deny: a winget.exe in a folder outside %ProgramFiles%\WindowsApps is never taken ('$wFake')"
+Assert ($wUser -and $wUser -notlike "$apps\*") "control: in user scope winget is the one on PATH ($wUser)"
+# a winget planted first on the PATH: ignored in the elevated phase; control: found in user scope, so the plant is visible
+$plantedWg = Join-Path $fakeApp 'winget.exe'
+$wPlant = "$(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $wgProbe -args $commonPath, '1', 'store', '', $fakeApp)"
+$wPlantU = "$(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $wgProbe -args $commonPath, '0', 'store', '', $fakeApp)"
+Assert ($wPlant -like "$apps\*\winget.exe" -and $wPlant -ne $plantedWg) "elevated phase: a winget planted first on the PATH is ignored ($wPlant)"
+Assert ($wPlantU -eq $plantedWg) "control: in user scope the planted winget is found ($wPlantU)"
+# a planted JULES_SETUP_STATE: ignored in the elevated phase (the record stays under %ProgramData%); control: honoured for tests
+$stProbe = {
+    param($c, $mode, $planted, $sid, $prof)
+    if ($mode -eq '1') { $env:JULES_ENGINE_MACHINE = '1' } else { Remove-Item Env:JULES_ENGINE_MACHINE -ErrorAction SilentlyContinue }
+    $env:JULES_SETUP_STATE = $planted
+    . $c
+    Set-StepContext -Step '99' -Scope 'Machine' -TargetUserSid $sid -TargetProfile $prof | Out-Null
+    'STATE=' + (Get-StatePath)
+}
+$plantedState = Join-Path $sb 'planted-state.json'
+$stM = @(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $stProbe -args $commonPath, '1', $plantedState, $me, $env:USERPROFILE | Where-Object { "$_" -like 'STATE=*' }) -join ''
+$stT = @(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $stProbe -args $commonPath, '0', $plantedState, $me, $env:USERPROFILE | Where-Object { "$_" -like 'STATE=*' }) -join ''
+$machineState = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Jules Solutions\engine\setup-state-machine.json'
+Assert ($stM -eq "STATE=$machineState") "elevated phase: a planted JULES_SETUP_STATE is ignored ($stM)"
+Assert ($stT -eq "STATE=$plantedState") "control: outside the elevated phase JULES_SETUP_STATE is honoured for tests ($stT)"
 
 # ---------------------------------------------------------------- 5. every row has its id
 # contracts.md section 1: id is required on change, check and plan lines, and the window drops a line without one
