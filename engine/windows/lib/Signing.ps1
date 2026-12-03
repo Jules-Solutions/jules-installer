@@ -19,9 +19,10 @@ $script:JulesSigningName = 'Jules Solutions Setup'
 if ($env:JULES_SIGNING_NAME) { $script:JulesSigningName = $env:JULES_SIGNING_NAME }
 
 function Write-SigningReport([string]$Status, [string]$Text, [string]$Id, [string]$TextKey, [hashtable]$Values) {
-    # In a setup step: Add-Report (OK, NOTE, MISS, PLAN), with the protocol line's row, key and fill-ins when given.
+    # In a setup step: Add-Report (OK, NOTE, MISS, PLAN), with the protocol line's row, key and fill-ins when given; the row
+    # is normalized there (ConvertTo-RowId, Common.ps1), so a caller passes a plain string and the launcher needs nothing else.
     # In the launcher: Say (OK, HINWEIS, FEHLT, INFO).
-    if (Get-Command Add-Report -ErrorAction SilentlyContinue) { Add-Report $Status $Text -Id $Id -TextKey $TextKey -Values $Values; return }
+    if (Get-Command Add-Report -ErrorAction SilentlyContinue) { Add-Report $Status $Text -Id $(if ($Id) { ConvertTo-RowId $Id }) -TextKey $TextKey -Values $Values; return }
     $word = @{ OK = 'OK'; NOTE = 'HINWEIS'; MISS = 'FEHLT'; PLAN = 'INFO'; SKIP = 'INFO' }[$Status]
     if (Get-Command Say -ErrorAction SilentlyContinue) { Say $word $Text; return }
     Write-Host ('  {0,-8} {1}' -f $word, $Text)
@@ -95,10 +96,10 @@ function Set-JulesSignature {
             Write-SigningReport 'NOTE' "mit unserem Zertifikat signiert, aber dieser PC vertraut ihm nicht ($($s.Status)): $f"
             continue
         }
-        if (-not $PSCmdlet.ShouldProcess($f, 'sign with the per-machine certificate')) { Write-SigningReport 'PLAN' "signieren: $f"; continue }
+        if (-not $PSCmdlet.ShouldProcess($f, 'sign with the per-machine certificate')) { Write-SigningReport 'PLAN' "signieren: $f" -Id "signatur-$(Split-Path $f -Leaf)"; continue }
         Clear-StaleSignatureBlock $f
         $r = Set-AuthenticodeSignature -LiteralPath $f -Certificate $Certificate -HashAlgorithm SHA256
-        if ($r.Status -eq 'Valid') { $signed += $f; Write-SigningReport 'OK' "signiert: $f" }
+        if ($r.Status -eq 'Valid') { $signed += $f; Write-SigningReport 'OK' "signiert: $f" -Id "signatur-$(Split-Path $f -Leaf)" }
         elseif ($r.SignerCertificate) { $signed += $f; Write-SigningReport 'NOTE' "signiert, aber noch nicht vertraut ($($r.Status)): $f" }
         else { Write-SigningReport 'MISS' "nicht signiert: $f ($($r.StatusMessage))" }
     }
@@ -118,9 +119,9 @@ function Remove-JulesSigningCert {
     # LocalMachine copies only from an elevated shell.
     [CmdletBinding(SupportsShouldProcess = $true)]
     param($Certificate)
-    if (-not $Certificate) { Write-SigningReport 'OK' 'kein Signatur-Zertifikat von jules-setup vorhanden'; return }
+    if (-not $Certificate) { Write-SigningReport 'OK' 'kein Signatur-Zertifikat von jules-setup vorhanden' -Id 'signatur'; return }
     $t = $Certificate.Thumbprint
-    if (-not $PSCmdlet.ShouldProcess("certificate $t", 'remove from TrustedPublisher, Root and My, delete the key')) { Write-SigningReport 'PLAN' "Signatur-Zertifikat $t entfernen (Windows fragt beim Stammzertifikat nach)"; return }
+    if (-not $PSCmdlet.ShouldProcess("certificate $t", 'remove from TrustedPublisher, Root and My, delete the key')) { Write-SigningReport 'PLAN' "Signatur-Zertifikat $t entfernen (Windows fragt beim Stammzertifikat nach)" -Id 'signatur'; return }
     # LocalMachine first: CurrentUser's view of TrustedPublisher and Root also lists the LocalMachine copies, and
     # removing one of those through CurrentUser is refused ("Access is denied"), elevated or not (VM 106, case B).
     $locs = @()
@@ -132,7 +133,7 @@ function Remove-JulesSigningCert {
             $st = New-Object Security.Cryptography.X509Certificates.X509Store($name, $loc)
             try {
                 $st.Open('ReadWrite')
-                foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c); Write-SigningReport 'OK' "entfernt aus $loc\${name}: $t" }
+                foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c); Write-SigningReport 'OK' "entfernt aus $loc\${name}: $t" -Id "signatur-$loc-$name" }
             } catch {
                 if ($loc -eq 'CurrentUser' -and (Test-CertInStore $name 'LocalMachine' $t)) { Write-SigningReport 'MISS' "noch in LocalMachine\${name}: $t (Fall B: nur in einem Fenster als Administrator zu entfernen)" }
                 else { Write-SigningReport 'MISS' "nicht entfernt aus $loc\${name}: $($_.Exception.Message)" }
@@ -146,7 +147,7 @@ function Remove-JulesSigningCert {
         elseif ($rsa -is [Security.Cryptography.RSACryptoServiceProvider]) { $rsa.PersistKeyInCsp = $false; $rsa.Clear() }
     } catch { Write-SigningReport 'NOTE' "privater Schlüssel nicht gelöscht: $($_.Exception.Message)" }
     $st = New-Object Security.Cryptography.X509Certificates.X509Store('My', 'CurrentUser')
-    try { $st.Open('ReadWrite'); foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c) }; Write-SigningReport 'OK' "Signatur-Zertifikat und Schlüssel entfernt: $t" }
+    try { $st.Open('ReadWrite'); foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c) }; Write-SigningReport 'OK' "Signatur-Zertifikat und Schlüssel entfernt: $t" -Id 'signatur' }
     catch { Write-SigningReport 'MISS' "Zertifikat nicht aus CurrentUser\My entfernt: $($_.Exception.Message)" }
     finally { $st.Close() }
 }
@@ -198,13 +199,13 @@ function Add-MicrosoftPublisherTrust {
     $have = @{}
     foreach ($c in @(Get-ChildItem Cert:\CurrentUser\TrustedPublisher -ErrorAction SilentlyContinue)) { $have[$c.Thumbprint] = $true }
     $want = @(Get-MicrosoftSignerCerts | Where-Object { -not $have[$_.Thumbprint] })
-    if (-not $want.Count) { Write-SigningReport 'OK' 'Microsoft (PowerShell 7, PSReadLine) ist schon vertrauenswürdiger Herausgeber'; return $added }
-    if (-not $PSCmdlet.ShouldProcess('CurrentUser\TrustedPublisher', "add $($want.Count) Microsoft signing certificate(s)")) { Write-SigningReport 'PLAN' "Microsoft als Herausgeber eintragen ($($want.Count) Zertifikate von PowerShell 7 und PSReadLine)"; return $added }
+    if (-not $want.Count) { Write-SigningReport 'OK' 'Microsoft (PowerShell 7, PSReadLine) ist schon vertrauenswürdiger Herausgeber' -Id 'signatur-microsoft'; return $added }
+    if (-not $PSCmdlet.ShouldProcess('CurrentUser\TrustedPublisher', "add $($want.Count) Microsoft signing certificate(s)")) { Write-SigningReport 'PLAN' "Microsoft als Herausgeber eintragen ($($want.Count) Zertifikate von PowerShell 7 und PSReadLine)" -Id 'signatur-microsoft'; return $added }
     $st = New-Object Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
     try {
         $st.Open('ReadWrite')
         foreach ($c in $want) { $st.Add($c); $added += $c.Thumbprint }
-        Write-SigningReport 'OK' "Microsoft als vertrauenswürdiger Herausgeber eingetragen ($($added.Count) Zertifikate von PowerShell 7 und PSReadLine)"
+        Write-SigningReport 'OK' "Microsoft als vertrauenswürdiger Herausgeber eingetragen ($($added.Count) Zertifikate von PowerShell 7 und PSReadLine)" -Id 'signatur-microsoft'
     } catch { Write-SigningReport 'MISS' "Microsoft nicht eingetragen: $($_.Exception.Message)" }
     finally { $st.Close() }
     return $added
@@ -215,13 +216,13 @@ function Remove-MicrosoftPublisherTrust {
     param([string[]]$Thumbprint)
     $Thumbprint = @($Thumbprint | Where-Object { $_ })
     if (-not $Thumbprint.Count) { return }
-    if (-not $PSCmdlet.ShouldProcess('CurrentUser\TrustedPublisher', "remove $($Thumbprint.Count) Microsoft certificate(s) added by jules-setup")) { Write-SigningReport 'PLAN' "Microsoft-Einträge entfernen ($($Thumbprint.Count))"; return }
+    if (-not $PSCmdlet.ShouldProcess('CurrentUser\TrustedPublisher', "remove $($Thumbprint.Count) Microsoft certificate(s) added by jules-setup")) { Write-SigningReport 'PLAN' "Microsoft-Einträge entfernen ($($Thumbprint.Count))" -Id 'signatur-microsoft'; return }
     $st = New-Object Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
     try {
         $st.Open('ReadWrite')
         $n = 0
         foreach ($c in @($st.Certificates | Where-Object { $Thumbprint -contains $_.Thumbprint })) { $st.Remove($c); $n++ }
-        Write-SigningReport 'OK' "Microsoft-Einträge von jules-setup entfernt ($n)"
+        Write-SigningReport 'OK' "Microsoft-Einträge von jules-setup entfernt ($n)" -Id 'signatur-microsoft'
     } catch { Write-SigningReport 'MISS' "Microsoft-Einträge nicht entfernt: $($_.Exception.Message)" }
     finally { $st.Close() }
 }
@@ -272,7 +273,7 @@ function Update-JulesSignatures {
         $go = $true
         if ($Ask) { $go = (Read-Host '  Diese Skripte mit dem Zertifikat dieses PCs signieren? Nur, wenn Sie oder Claude sie geändert haben. [j/n]') -match '^[jJyY]' }
         if ($go) { [void](Set-JulesSignature -Path $todo -Certificate $cert) } else { Write-SigningReport 'NOTE' 'nicht signiert: unter AllSigned laufen diese Skripte nicht' }
-    } else { Write-SigningReport 'OK' "Signaturen in Ordnung ($($files.Count) Skripte)" }
+    } else { Write-SigningReport 'OK' "Signaturen in Ordnung ($($files.Count) Skripte)" -Id 'signatur' }
     $added = @(Add-MicrosoftPublisherTrust)
     if ($added.Count) { Add-SigningStateEntries $added }
     if ($cert.NotAfter -lt (Get-Date).AddDays(60)) { Write-SigningReport 'NOTE' ("Signatur-Zertifikat läuft am {0:dd.MM.yyyy} ab: Jules Solutions erneuert es" -f $cert.NotAfter) }
@@ -431,55 +432,55 @@ function Write-ScriptPolicyReport($Facts) {
     foreach ($e in $Facts.Editions) {
         $scopes = ($e.Scopes.Keys | ForEach-Object { "$_=$($e.Scopes[$_])" }) -join ', '
         if (-not $e.ListRead) { Write-SigningReport 'NOTE' "$($e.Name): Get-ExecutionPolicy läuft nicht ($($e.ListError)); aus der Registry: $scopes" }
-        else { Write-SigningReport 'OK' "$($e.Name): Richtlinie $scopes" }
+        else { Write-SigningReport 'OK' "$($e.Name): Richtlinie $scopes" -Id "skripte-$($e.Name)-richtlinie" }
         if ($e.Gpo) { Write-SigningReport 'NOTE' "$($e.Name): per Gruppenrichtlinie ($($e.GpoScope)) gilt $($e.Gpo): $($words[$e.Gpo]); -ExecutionPolicy Bypass hebt das nicht auf" }
         $lang = "$($e.SessionLanguage)"
         if ($lang -match 'Constrained') { Write-SigningReport 'MISS' "$($e.Name): eingeschränkter Sprachmodus in einer neuen Sitzung ($lang): AppLocker oder App Control sperrt Skripte"; & $worst 'blocked' }
         if ($e.Probe -eq 'ConstrainedLanguage') { Write-SigningReport 'MISS' "$($e.Name): ein Skript aus einem Benutzerordner läuft nur eingeschränkt (ConstrainedLanguage): unsere Skripte scheitern daran"; & $worst 'blocked' }
-        elseif ($e.Probe -eq 'FullLanguage') { Write-SigningReport 'OK' "$($e.Name): Test-Skript aus %TEMP% läuft voll (FullLanguage)" }
+        elseif ($e.Probe -eq 'FullLanguage') { Write-SigningReport 'OK' "$($e.Name): Test-Skript aus %TEMP% läuft voll (FullLanguage)" -Id "skripte-$($e.Name)-test" }
         elseif ($e.Probe -eq 'skipped') { Write-SigningReport 'SKIP' "$($e.Name): Test-Skript nicht ausgeführt (-WhatIf)" }
         elseif ($e.Probe -eq 'refused-restricted') { Write-SigningReport 'MISS' "$($e.Name): Test-Skript abgelehnt: Skripte sind ganz gesperrt"; & $worst 'blocked' }
         elseif ($e.Probe -like 'refused-*') {
-            if ($e.ProbeSigned -eq 'FullLanguage') { Write-SigningReport 'OK' "$($e.Name): unsigniertes Test-Skript abgelehnt, signiert läuft es (FullLanguage)" }
+            if ($e.ProbeSigned -eq 'FullLanguage') { Write-SigningReport 'OK' "$($e.Name): unsigniertes Test-Skript abgelehnt, signiert läuft es (FullLanguage)" -Id "skripte-$($e.Name)-test" }
             else { Write-SigningReport 'NOTE' "$($e.Name): unsigniertes Test-Skript abgelehnt ($($e.Probe))$(if ($e.ProbeSigned) { ", signiert: $($e.ProbeSigned)" })" }
         }
         else { Write-SigningReport 'NOTE' "$($e.Name): Test-Skript: $($e.Probe)" }
         switch ("$($e.Gpo)") {
             'Restricted' { Write-SigningReport 'MISS' "$($e.Name): Skripte per Gruppenrichtlinie verboten, auch signierte: nur wer den PC verwaltet, kann das ändern"; & $worst 'blocked' }
             'AllSigned' {
-                if ($Facts.Cert -and $Facts.CertTrusted) { Write-SigningReport 'OK' "$($e.Name): unsere Skripte tragen die Signatur dieses PCs ($($Facts.Cert.Subject)) und laufen"; & $worst 'signed' }
+                if ($Facts.Cert -and $Facts.CertTrusted) { Write-SigningReport 'OK' "$($e.Name): unsere Skripte tragen die Signatur dieses PCs ($($Facts.Cert.Subject)) und laufen" -Id "skripte-$($e.Name)-lauf"; & $worst 'signed' }
                 elseif ($Facts.Cert) { Write-SigningReport 'MISS' "$($e.Name): Signatur-Zertifikat vorhanden, aber nicht vertraut (Stammzertifikat oder vertrauenswürdiger Herausgeber fehlt)"; & $worst 'needs-signing' }
                 else { Write-SigningReport 'MISS' "$($e.Name): noch kein Signatur-Zertifikat: Runbook, «Wenn Skripte blockiert sind», Fall A"; & $worst 'needs-signing' }
             }
             'RemoteSigned' {
                 if ($Facts.Marked.Count) { Write-SigningReport 'NOTE' "$($e.Name): RemoteSigned per Gruppenrichtlinie und $($Facts.Marked.Count) Dateien mit Download-Markierung: Invoke-ProSetup entfernt sie (Unblock-File)" }
-                else { Write-SigningReport 'OK' "$($e.Name): RemoteSigned per Gruppenrichtlinie; keine Datei mit Download-Markierung, alles läuft" }
+                else { Write-SigningReport 'OK' "$($e.Name): RemoteSigned per Gruppenrichtlinie; keine Datei mit Download-Markierung, alles läuft" -Id "skripte-$($e.Name)-lauf" }
             }
             '' {
-                if ($e.ProfilePolicy -in 'RemoteSigned', 'Unrestricted', 'Bypass') { Write-SigningReport 'OK' "$($e.Name): keine Gruppenrichtlinie; Profil und Launcher laufen ($($e.ProfilePolicy))" }
+                if ($e.ProfilePolicy -in 'RemoteSigned', 'Unrestricted', 'Bypass') { Write-SigningReport 'OK' "$($e.Name): keine Gruppenrichtlinie; Profil und Launcher laufen ($($e.ProfilePolicy))" -Id "skripte-$($e.Name)-lauf" }
                 else { Write-SigningReport 'NOTE' "$($e.Name): keine Gruppenrichtlinie, Profil-Richtlinie $($e.ProfilePolicy): Schritt 10 setzt CurrentUser auf RemoteSigned" }
             }
         }
     }
     if ($Facts.Marked.Count) { Write-SigningReport 'NOTE' "Download-Markierung auf $($Facts.Marked.Count) Dateien des Pakets (z. B. $($Facts.Marked[0])): Get-ChildItem -Recurse -File | Unblock-File" }
-    else { Write-SigningReport 'OK' 'keine Datei des Pakets trägt die Download-Markierung' }
-    if ($Facts.AdminMember) { Write-SigningReport 'OK' "Administrator: ja (jetzt erhöht: $(if ($Facts.Elevated) { 'ja' } else { 'nein' }))" }
+    else { Write-SigningReport 'OK' 'keine Datei des Pakets trägt die Download-Markierung' -Id 'skripte-markierung' }
+    if ($Facts.AdminMember) { Write-SigningReport 'OK' "Administrator: ja (jetzt erhöht: $(if ($Facts.Elevated) { 'ja' } else { 'nein' }))" -Id 'skripte-admin' }
     else { Write-SigningReport 'NOTE' 'Administrator: nein; Vertrauen für den ganzen PC (LocalMachine) und Ausnahmen in AppLocker kann nur ein Administrator einrichten' }
     $al = @{ none = 'keine Skript-Regeln'; audit = 'Skript-Regeln nur protokolliert'; enforced = 'Skript-Regeln erzwungen'; rules = 'Skript-Regeln vorhanden' }[$Facts.AppLockerScript]
     if (-not $al) { $al = $Facts.AppLockerScript }
     if ($Facts.AppLockerScript -eq 'enforced' -and $Facts.AppIdSvc -eq 'Running') { Write-SigningReport 'NOTE' "AppLocker: $al (Dienst AppIDSvc läuft): Skripte ausserhalb erlaubter Ordner laufen eingeschränkt" }
-    else { Write-SigningReport 'OK' "AppLocker: $al (AppIDSvc: $($Facts.AppIdSvc))" }
+    else { Write-SigningReport 'OK' "AppLocker: $al (AppIDSvc: $($Facts.AppIdSvc))" -Id 'skripte-applocker' }
     $wd = @{ off = 'aus'; audit = 'nur protokolliert'; enforced = 'erzwungen'; unknown = 'nicht lesbar' }[$Facts.Wdac]
-    if ($Facts.Wdac -eq 'enforced') { Write-SigningReport 'NOTE' "App Control (WDAC) für Benutzerprogramme: $wd" } else { Write-SigningReport 'OK' "App Control (WDAC) für Benutzerprogramme: $wd" }
+    if ($Facts.Wdac -eq 'enforced') { Write-SigningReport 'NOTE' "App Control (WDAC) für Benutzerprogramme: $wd" } else { Write-SigningReport 'OK' "App Control (WDAC) für Benutzerprogramme: $wd" -Id 'skripte-wdac' }
     if ($Facts.Lockdown) { Write-SigningReport 'NOTE' "__PSLockdownPolicy=$($Facts.Lockdown) gesetzt (erzwingt den eingeschränkten Sprachmodus, wenn 4)" }
     if ($Facts.ThisLanguage -ne 'FullLanguage') { Write-SigningReport 'MISS' "diese Sitzung läuft im Sprachmodus $($Facts.ThisLanguage)"; & $worst 'blocked' }
     $gpoAll = @($Facts.Editions | Where-Object { $_.Gpo -eq 'AllSigned' }).Count
     if ($Facts.UserRootsDisabled) {
         Write-SigningReport 'NOTE' 'Zertifikat-Richtlinie: eigene Stammzertifikate des Benutzers gelten nicht; das Signatur-Zertifikat muss in LocalMachine (Administrator)'
         if ($gpoAll -and -not ($Facts.AdminMember) -and -not $Facts.CertTrusted) { & $worst 'needs-admin' }
-    } else { Write-SigningReport 'OK' 'Zertifikat-Richtlinie: eigene Stammzertifikate des Benutzers erlaubt' }
+    } else { Write-SigningReport 'OK' 'Zertifikat-Richtlinie: eigene Stammzertifikate des Benutzers erlaubt' -Id 'signatur-richtlinie' }
     if ($Facts.PublisherTrust -ne 'user') { Write-SigningReport 'NOTE' "Zertifikat-Richtlinie: vertrauenswürdige Herausgeber bestimmt nur $(if ($Facts.PublisherTrust -eq 'admin') { 'ein Administrator' } else { 'die Firmen-IT' }); CurrentUser reicht dann vielleicht nicht" }
-    if ($Facts.Cert) { Write-SigningReport 'OK' ("Signatur-Zertifikat: {0}, gültig bis {1:dd.MM.yyyy}, vertraut: {2}" -f $Facts.Cert.Subject, $Facts.Cert.NotAfter, $(if ($Facts.CertTrusted) { 'ja' } else { 'nein' })) }
+    if ($Facts.Cert) { Write-SigningReport 'OK' ("Signatur-Zertifikat: {0}, gültig bis {1:dd.MM.yyyy}, vertraut: {2}" -f $Facts.Cert.Subject, $Facts.Cert.NotAfter, $(if ($Facts.CertTrusted) { 'ja' } else { 'nein' })) -Id 'signatur-zertifikat' }
     elseif ($gpoAll) { Write-SigningReport 'NOTE' 'Signatur-Zertifikat: keins (unter AllSigned nötig)' }
     $case = $st.case
     $say = @{

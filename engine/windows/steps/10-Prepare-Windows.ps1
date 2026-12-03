@@ -41,18 +41,18 @@ if ($Uninstall) {
     if ($machine) { }   # the execution policy is hers (HKCU): user scope reverts it
     elseif ($ep) {
         if ($PSCmdlet.ShouldProcess('CurrentUser execution policy', "restore $ep")) {
-            try { Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy $ep -Force -ErrorAction Stop; Add-Report 'OK' "Ausführungsrichtlinie CurrentUser zurückgestellt auf $ep" }
+            try { Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy $ep -Force -ErrorAction Stop; Add-Report 'OK' "Ausführungsrichtlinie CurrentUser zurückgestellt auf $ep" -Id 'skriptrichtlinie' }
             catch { Add-Report 'MISS' "Ausführungsrichtlinie nicht zurückgestellt: $($_.Exception.Message)" }
-        } else { Add-Report 'PLAN' "Ausführungsrichtlinie CurrentUser zurückstellen auf $ep" }
-    } elseif (-not $machine) { Add-Report 'OK' 'Ausführungsrichtlinie wurde von jules-setup nicht geändert' }
+        } else { Add-Report 'PLAN' "Ausführungsrichtlinie CurrentUser zurückstellen auf $ep" -Id 'skriptrichtlinie' }
+    } elseif (-not $machine) { Add-Report 'OK' 'Ausführungsrichtlinie wurde von jules-setup nicht geändert' -Id 'skriptrichtlinie' }
     $lp = Get-StateValue $prev 'longPathsBefore'
     if ($null -ne $lp) {
         if (-not (Test-IsElevated)) { Add-Report 'MISS' 'lange Pfade: das Zurückstellen braucht eine Shell mit Administratorrechten' }
         elseif ($PSCmdlet.ShouldProcess('HKLM LongPathsEnabled', "restore $lp")) {
             Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value ([int]$lp) -Type DWord
-            Add-Report 'OK' "lange Pfade zurückgestellt auf $lp"
-        } else { Add-Report 'PLAN' "LongPathsEnabled zurückstellen auf $lp" }
-    } else { Add-Report 'OK' 'lange Pfade wurden von jules-setup nicht geändert' }
+            Add-Report 'OK' "lange Pfade zurückgestellt auf $lp" -Id 'langpfade'
+        } else { Add-Report 'PLAN' "LongPathsEnabled zurückstellen auf $lp" -Id 'langpfade' }
+    } else { Add-Report 'OK' 'lange Pfade wurden von jules-setup nicht geändert' -Id 'langpfade' }
     # The per-machine signing certificate goes last, with everything it signed (RUNBOOK, 'Wenn Skripte blockiert
     # sind'). Removing it from Root makes Windows ask once more. Only with -RemoveSigning: under AllSigned nothing of
     # ours runs afterwards, this script included.
@@ -76,7 +76,7 @@ $eff = $e51.ProfilePolicy; $cu = $e51.Scopes['CurrentUser']
 if ($e51.Gpo -eq 'AllSigned') {
     # A group policy wins over -ExecutionPolicy Bypass: every script of ours must carry a trusted signature.
     $sc = Get-JulesSigningCert
-    if ($sc -and (Test-JulesCertTrusted $sc)) { Add-Report 'OK' "Ausführungsrichtlinie AllSigned per Gruppenrichtlinie ($($e51.GpoScope)): unsere Skripte sind mit dem Zertifikat dieses PCs signiert ($($sc.Subject), gültig bis $($sc.NotAfter.ToString('dd.MM.yyyy')))" }
+    if ($sc -and (Test-JulesCertTrusted $sc)) { Add-Report 'OK' "Ausführungsrichtlinie AllSigned per Gruppenrichtlinie ($($e51.GpoScope)): unsere Skripte sind mit dem Zertifikat dieses PCs signiert ($($sc.Subject), gültig bis $($sc.NotAfter.ToString('dd.MM.yyyy')))" -Id 'skriptrichtlinie' }
     else { Add-Report 'MISS' "Ausführungsrichtlinie AllSigned per Gruppenrichtlinie ($($e51.GpoScope)) und kein vertrauenswürdiges Signatur-Zertifikat: RUNBOOK, 'Wenn Skripte blockiert sind', Fall A" }
 }
 elseif ($e51.Gpo -and $e51.Gpo -notin 'RemoteSigned', 'Unrestricted', 'Bypass') {
@@ -110,15 +110,16 @@ elseif ($PSCmdlet.ShouldProcess($key, 'set LongPathsEnabled=1')) {
 else { Add-Report 'PLAN' 'lange Pfade einschalten (HKLM LongPathsEnabled=1)' -Id 'langpfade' -TextKey 'engine.10.lange_pfade_plan' }
 
 # ---------------------------------------------------------------- 3. winget (user scope)
+# The refreshed sources and the accepted agreements are kept on -Uninstall: their change lines carry no undo (contracts s1).
 if (-not $machine) {
 Write-Step 'winget'
 $wg = Get-Command winget -ErrorAction SilentlyContinue
 if (-not $wg) { Add-Report 'MISS' 'winget fehlt: Microsoft Store, "App-Installer" (ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1), dann nochmals ausführen' }
 elseif ($PSCmdlet.ShouldProcess('winget sources', 'refresh and accept the source agreements')) {
     $r = Invoke-Native $wg.Source @('source', 'update', '--disable-interactivity') 180
-    if ($r.Code -eq 0) { Add-Report 'OK' 'winget-Quellen aktualisiert' -Kind 'change' -Id 'winget-quellen' -Undo 'bleibt' } else { Add-Report 'NOTE' "Aktualisierung der winget-Quellen mit Code $($r.Code): $(($r.Out -split "`n" | Select-Object -Last 1))" }
+    if ($r.Code -eq 0) { Add-Report 'OK' 'winget-Quellen aktualisiert' -Kind 'change' -Id 'winget-quellen' } else { Add-Report 'NOTE' "Aktualisierung der winget-Quellen mit Code $($r.Code): $(($r.Out -split "`n" | Select-Object -Last 1))" }
     $r = Invoke-Native $wg.Source @('list', '--id', 'Microsoft.WindowsTerminal', '--accept-source-agreements', '--disable-interactivity') 120
-    Add-Report 'OK' 'Vereinbarungen der winget-Quellen angenommen' -Kind 'change' -Id 'winget-quellen' -Undo 'bleibt'
+    Add-Report 'OK' 'Vereinbarungen der winget-Quellen angenommen' -Kind 'change' -Id 'winget-quellen'
 }
 else { Add-Report 'PLAN' 'winget-Quellen aktualisieren und ihre Vereinbarungen annehmen' -Id 'winget-quellen' -TextKey 'engine.10.winget_plan' }
 }

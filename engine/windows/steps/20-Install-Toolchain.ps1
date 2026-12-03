@@ -47,7 +47,7 @@ $wg = Get-Command winget -ErrorAction SilentlyContinue
 
 if ($Uninstall) {
     Write-Step 'Programme: entfernen, was jules-setup installiert hat'
-    if (-not $installed.Count) { Add-Report 'OK' 'jules-setup hat auf diesem Computer kein Paket installiert; nichts zu entfernen' }
+    if (-not $installed.Count) { Add-Report 'OK' 'jules-setup hat auf diesem Computer kein Paket installiert; nichts zu entfernen' -Id 'pakete' }
     $keep = @()
     $newestFirst = @(); if ($installed.Count) { $newestFirst = $installed[($installed.Count - 1)..0] }
     foreach ($id in $newestFirst) {

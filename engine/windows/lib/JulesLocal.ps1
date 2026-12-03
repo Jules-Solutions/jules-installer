@@ -230,8 +230,8 @@ function Add-JulesLocalSettings {
     $add = @{}
     foreach ($k in 'enabled', 'allow', 'deny') { $add[$k] = @($jlSettings[$k] | Where-Object { $have[$k] -notcontains $_ }) }
     $all = @($add.enabled + $add.allow + $add.deny)
-    if (-not $all.Count) { Add-Report 'OK' 'settings.json: jules-local schon eingetragen (Server freigegeben, Erlaubt- und Verboten-Liste)'; return }
-    if (-not $PSCmdlet.ShouldProcess($claudeSettings, "add the jules-local entries ($($all -join ', '))")) { Add-Report 'PLAN' "settings.json: jules-local eintragen ($($all -join ', '))"; return }
+    if (-not $all.Count) { Add-Report 'OK' 'settings.json: jules-local schon eingetragen (Server freigegeben, Erlaubt- und Verboten-Liste)' -Id 'jules-local-einstellungen'; return }
+    if (-not $PSCmdlet.ShouldProcess($claudeSettings, "add the jules-local entries ($($all -join ', '))")) { Add-Report 'PLAN' "settings.json: jules-local eintragen ($($all -join ', '))" -Id 'jules-local-einstellungen'; return }
     $bak = "$claudeSettings.bak-jules-setup-jules-local"
     Copy-Item $claudeSettings $bak -Force
     $created = @()
@@ -249,7 +249,7 @@ function Add-JulesLocalSettings {
     }
     Write-TextFile $claudeSettings (($s | ConvertTo-Json -Depth 16) + "`n")
     Set-StateValue $state 'julesLocalSettings' ([pscustomobject]@{ file = $claudeSettings; backup = $bak; after = (Get-FileSha $claudeSettings); at = [DateTime]::UtcNow.Ticks; enabled = $add.enabled; allow = $add.allow; deny = $add.deny; created = $created }); Save-SetupState $state
-    Add-Report 'OK' "settings.json: jules-local eingetragen ($($all -join ', '); vorher: $bak)" -Kind 'change' -Id 'jules-local' -Undo '50-Set-McpConfig.ps1 -Uninstall'
+    Add-Report 'OK' "settings.json: jules-local eingetragen ($($all -join ', '); vorher: $bak)" -Kind 'change' -Id 'jules-local-einstellungen' -Undo '50-Set-McpConfig.ps1 -Uninstall'
 }
 
 function Undo-JulesLocalSettings {
@@ -257,12 +257,12 @@ function Undo-JulesLocalSettings {
     param($State)
     $state = $State
     $j = Get-StateValue $state 'julesLocalSettings'
-    if (-not $j) { Add-Report 'OK' 'settings.json: Schritt 50 hat dort nichts für jules-local nachgetragen, nichts zurückzunehmen'; return }
-    if (-not (Test-Path $j.file)) { Add-Report 'OK' 'settings.json schon weg'; Set-StateValue $state 'julesLocalSettings' $null; Save-SetupState $state; return }
-    if (-not $PSCmdlet.ShouldProcess($j.file, 'remove the jules-local entries')) { Add-Report 'PLAN' 'settings.json: die jules-local-Einträge entfernen'; return }
+    if (-not $j) { Add-Report 'OK' 'settings.json: Schritt 50 hat dort nichts für jules-local nachgetragen, nichts zurückzunehmen' -Id 'jules-local-einstellungen'; return }
+    if (-not (Test-Path $j.file)) { Add-Report 'OK' 'settings.json schon weg' -Id 'jules-local-einstellungen'; Set-StateValue $state 'julesLocalSettings' $null; Save-SetupState $state; return }
+    if (-not $PSCmdlet.ShouldProcess($j.file, 'remove the jules-local entries')) { Add-Report 'PLAN' 'settings.json: die jules-local-Einträge entfernen' -Id 'jules-local-einstellungen'; return }
     if ((Get-FileSha $j.file) -eq $j.after -and (Test-Path $j.backup)) {
         Copy-Item $j.backup $j.file -Force; Remove-Item $j.backup -Force
-        Add-Report 'OK' 'settings.json wieder wie vor jules-local (die Datei von vorher)'
+        Add-Report 'OK' 'settings.json wieder wie vor jules-local (die Datei von vorher)' -Id 'jules-local-einstellungen'
     }
     else {
         $s = Read-Utf8 $j.file | ConvertFrom-Json

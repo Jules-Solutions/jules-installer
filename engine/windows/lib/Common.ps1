@@ -102,11 +102,28 @@ function ConvertTo-AsciiJson($Value) {
     return $sb.ToString()
 }
 
+function Get-ReportKind([string]$Status, [string]$Kind) {
+    # A line's protocol kind: the one given (-Kind change), else the one its status maps to.
+    if ($Kind) { return $Kind }
+    if ($script:ReportKind.ContainsKey($Status)) { return $script:ReportKind[$Status] }
+    return 'note'
+}
+
+function ConvertTo-RowId([string]$Text) {
+    # A row id from a name: lower case, letters and digits, '-' between ('JS-MCP' gives 'js-mcp').
+    return (("$Text".ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-'))
+}
+
+# Each report line's kind and row, by its index in $global:JulesSetupReport: a step asks what it has changed or
+# planned so far (Get-ReportRows), for example step 50 before it plans the commit of the files it writes.
+$script:ReportRows = New-Object System.Collections.Generic.List[object]
+
+function Get-ReportRows([int]$Since = 0) { return @($script:ReportRows | Where-Object { $_.Index -ge $Since }) }
+
 function Write-ProtocolLine {
     param([string]$Status, [string]$Text, [string]$Kind, [string]$Id, [string]$TextKey, [hashtable]$Values, [string]$Undo)
     if (-not $script:Protocol.Json) { return }
-    $k = $Kind; if (-not $k) { $k = $script:ReportKind[$Status] }; if (-not $k) { $k = 'note' }
-    $o = [ordered]@{ v = 1; step = $script:Protocol.Step; kind = $k }
+    $o = [ordered]@{ v = 1; step = $script:Protocol.Step; kind = (Get-ReportKind $Status $Kind) }
     if ($Id) { $o.id = $Id }
     if ($TextKey) { $o.text_key = $TextKey }
     $a = [ordered]@{}
@@ -127,6 +144,7 @@ function Add-Report {
     param([string]$Status, [string]$Text, [string]$Kind, [string]$Id, [string]$TextKey, [hashtable]$Values, [string]$Undo)
     $line = '{0,-7} {1}' -f (Get-ReportLabel $Status), $Text
     $global:JulesSetupReport.Add($line)
+    $script:ReportRows.Add([pscustomobject]@{ Index = $global:JulesSetupReport.Count - 1; Kind = (Get-ReportKind $Status $Kind); Id = $Id })
     $color = 'Gray'
     switch ($Status) { 'OK' { $color = 'White' } 'MISS' { $color = 'Red' } 'NOTE' { $color = 'Yellow' } 'PLAN' { $color = 'Cyan' } }
     Write-Host "  $line" -ForegroundColor $color
@@ -261,11 +279,13 @@ function Uninstall-ToolchainPackage([string]$Id, [string]$Winget) {
 function Add-MissingToolReport {
     # A tool the step needs is not installed. Under -WhatIf, when step 20 installs it, the preview plans the action
     # with it (PLAN) and goes on: in the real run step 20 has installed it by then. Otherwise a MISS.
-    param([string]$Name, [string]$Action)
+    # -Id names the action's row (the plan is that row's); without it the row is the tool's.
+    param([string]$Name, [string]$Action, [string]$Id)
+    if (-not $Id) { $Id = ConvertTo-RowId $Name }
     $pkg = @($script:Toolchain | Where-Object { $_.Name -eq $Name -or $_.Cmd -eq $Name }) | Select-Object -First 1
-    if ($pkg -and $WhatIfPreference) { Add-Report 'PLAN' "$Action (mit $Name, das Schritt 20 vorher installiert: $($pkg.Id))"; return }
-    if ($pkg) { Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action (Schritt 20 installiert es: $($pkg.Id))"; return }
-    Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action"
+    if ($pkg -and $WhatIfPreference) { Add-Report 'PLAN' "$Action (mit $Name, das Schritt 20 vorher installiert: $($pkg.Id))" -Id $Id; return }
+    if ($pkg) { Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action (Schritt 20 installiert es: $($pkg.Id))" -Id $Id; return }
+    Add-Report 'MISS' "$Name nicht installiert, also nicht: $Action" -Id $Id
 }
 
 function Test-IsElevated {
@@ -327,15 +347,16 @@ function Remove-McpEntry {
     # stays, and the file goes when it then holds nothing. Step 50 removes its entries with it, step 45 jules-local's.
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([string]$Entry, [string]$StateKey, [string]$McpFile, $State)
-    if (-not (Get-StateValue $State $StateKey)) { Add-Report 'OK' "$Entry wurde nicht von jules-setup eingetragen"; return }
-    if (-not (Test-Path $McpFile)) { Add-Report 'OK' '.mcp.json schon weg'; return }
+    $rowId = ConvertTo-RowId $Entry   # the entry's row: js-mcp, jules-local, ms365
+    if (-not (Get-StateValue $State $StateKey)) { Add-Report 'OK' "$Entry wurde nicht von jules-setup eingetragen" -Id $rowId; return }
+    if (-not (Test-Path $McpFile)) { Add-Report 'OK' '.mcp.json schon weg' -Id $rowId; return }
     $cfg = Read-Utf8 $McpFile | ConvertFrom-Json
-    if (-not ($cfg.PSObject.Properties['mcpServers'] -and $cfg.mcpServers.PSObject.Properties[$Entry])) { Add-Report 'OK' "$Entry steht schon nicht mehr in .mcp.json"; Set-StateValue $State $StateKey $false; Save-SetupState $State; return }
-    if (-not $PSCmdlet.ShouldProcess($McpFile, "remove $Entry")) { Add-Report 'PLAN' "$Entry aus .mcp.json entfernen"; return }
+    if (-not ($cfg.PSObject.Properties['mcpServers'] -and $cfg.mcpServers.PSObject.Properties[$Entry])) { Add-Report 'OK' "$Entry steht schon nicht mehr in .mcp.json" -Id $rowId; Set-StateValue $State $StateKey $false; Save-SetupState $State; return }
+    if (-not $PSCmdlet.ShouldProcess($McpFile, "remove $Entry")) { Add-Report 'PLAN' "$Entry aus .mcp.json entfernen" -Id $rowId; return }
     $bak = Backup-Once $McpFile "bak-jules-setup-$($script:Today)"
     $cfg.mcpServers.PSObject.Properties.Remove($Entry)
-    if (@($cfg.mcpServers.PSObject.Properties).Count -eq 0 -and @($cfg.PSObject.Properties).Count -eq 1) { Remove-Item $McpFile; Add-Report 'OK' ".mcp.json entfernt (es stand nur $Entry darin; Sicherungskopie $bak)" }
-    else { Write-TextFile $McpFile (($cfg | ConvertTo-Json -Depth 16) + "`n"); Add-Report 'OK' "$Entry aus .mcp.json entfernt (Sicherungskopie $bak)" }
+    if (@($cfg.mcpServers.PSObject.Properties).Count -eq 0 -and @($cfg.PSObject.Properties).Count -eq 1) { Remove-Item $McpFile; Add-Report 'OK' ".mcp.json entfernt (es stand nur $Entry darin; Sicherungskopie $bak)" -Id $rowId }
+    else { Write-TextFile $McpFile (($cfg | ConvertTo-Json -Depth 16) + "`n"); Add-Report 'OK' "$Entry aus .mcp.json entfernt (Sicherungskopie $bak)" -Id $rowId }
     Set-StateValue $State $StateKey $false; Save-SetupState $State
 }
 
@@ -432,13 +453,13 @@ function Install-NewFile {
     if (Test-Path -LiteralPath $Path) {
         $have = (Read-TextFile $Path).Text
         if (Get-Command Remove-SignatureBlock -ErrorAction SilentlyContinue) { $have = Remove-SignatureBlock $have }   # lib\Signing.ps1: our signature is not content
-        if ($have.Replace("`r`n", "`n") -eq $Text.Replace("`r`n", "`n")) { Add-Report 'OK' "schon da: $Label"; return 'same' }
+        if ($have.Replace("`r`n", "`n") -eq $Text.Replace("`r`n", "`n")) { Add-Report 'OK' "schon da: $Label" -Id $(ConvertTo-RowId $Label); return 'same' }
         Add-Report 'NOTE' "existiert und weicht ab, bleibt, wie es ist: $Label"
         return 'kept'
     }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'create')) { Add-Report 'PLAN' "anlegen: $Label"; return 'planned' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'create')) { Add-Report 'PLAN' "anlegen: $Label" -Id $(ConvertTo-RowId $Label); return 'planned' }
     Write-TextFile $Path $Text $Encoding
-    Add-Report 'OK' "angelegt: $Label"
+    Add-Report 'OK' "angelegt: $Label" -Id $(ConvertTo-RowId $Label)
     return 'created'
 }
 
@@ -451,21 +472,21 @@ function Install-NewBinaryFile {
     if (-not $Label) { $Label = $Path }
     if (Test-Path -LiteralPath $Path) {
         $have = Get-FileSha $Path
-        if ($have -eq (Get-FileSha $Source)) { Add-Report 'OK' "schon da: $Label"; return 'same' }
+        if ($have -eq (Get-FileSha $Source)) { Add-Report 'OK' "schon da: $Label" -Id $(ConvertTo-RowId $Label); return 'same' }
         if ($OwnSha -and $have -eq $OwnSha) {
-            if (-not $PSCmdlet.ShouldProcess($Path, 'update (unchanged since setup)')) { Add-Report 'PLAN' "aktualisieren: $Label"; return 'planned' }
+            if (-not $PSCmdlet.ShouldProcess($Path, 'update (unchanged since setup)')) { Add-Report 'PLAN' "aktualisieren: $Label" -Id $(ConvertTo-RowId $Label); return 'planned' }
             Copy-Item -LiteralPath $Source -Destination $Path -Force
             Unblock-File -LiteralPath $Path -ErrorAction SilentlyContinue
-            Add-Report 'OK' "aktualisiert: $Label"
+            Add-Report 'OK' "aktualisiert: $Label" -Id $(ConvertTo-RowId $Label)
             return 'updated'
         }
         Add-Report 'NOTE' "existiert und weicht ab, bleibt, wie es ist: $Label"; return 'kept'
     }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'copy')) { Add-Report 'PLAN' "kopieren: $Label"; return 'planned' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'copy')) { Add-Report 'PLAN' "kopieren: $Label" -Id $(ConvertTo-RowId $Label); return 'planned' }
     $dir = Split-Path $Path; if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     Copy-Item -LiteralPath $Source -Destination $Path
     Unblock-File -LiteralPath $Path -ErrorAction SilentlyContinue
-    Add-Report 'OK' "angelegt: $Label"
+    Add-Report 'OK' "angelegt: $Label" -Id $(ConvertTo-RowId $Label)
     return 'created'
 }
 
@@ -499,22 +520,22 @@ function Remove-OwnFile {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([string]$Path, [string]$Sha, [string]$Label)
     if (-not $Label) { $Label = $Path }
-    if (-not (Test-Path -LiteralPath $Path)) { Add-Report 'OK' "schon weg: $Label"; return }
+    if (-not (Test-Path -LiteralPath $Path)) { Add-Report 'OK' "schon weg: $Label" -Id $(ConvertTo-RowId $Label); return }
     if ((Get-FileSha $Path) -ne $Sha) { Add-Report 'NOTE' "seit der Einrichtung geändert, bleibt: $Label"; return }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'remove (unchanged since setup)')) { Add-Report 'PLAN' "entfernen: $Label"; return }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'remove (unchanged since setup)')) { Add-Report 'PLAN' "entfernen: $Label" -Id $(ConvertTo-RowId $Label); return }
     Remove-Item -LiteralPath $Path -Force
-    Add-Report 'OK' "entfernt: $Label"
+    Add-Report 'OK' "entfernt: $Label" -Id $(ConvertTo-RowId $Label)
 }
 
 function Add-UserPath {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Dir)
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
     $parts = @(); if ($user) { $parts = $user -split ';' | Where-Object { $_ } }
-    if ($parts -contains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält schon $Dir"; return $false }
-    if (-not $PSCmdlet.ShouldProcess('user PATH', "append $Dir")) { Add-Report 'PLAN' "$Dir an den Benutzer-PATH anhängen"; return $false }
+    if ($parts -contains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält schon $Dir" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return $false }
+    if (-not $PSCmdlet.ShouldProcess('user PATH', "append $Dir")) { Add-Report 'PLAN' "$Dir an den Benutzer-PATH anhängen" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return $false }
     [Environment]::SetEnvironmentVariable('Path', (($parts + $Dir) -join ';'), 'User')
     Update-SessionPath
-    Add-Report 'OK' "Benutzer-PATH: $Dir angehängt"
+    Add-Report 'OK' "Benutzer-PATH: $Dir angehängt" -Id $('pfad-' + (ConvertTo-RowId $Dir))
     return $true
 }
 
@@ -522,10 +543,10 @@ function Remove-UserPath {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Dir)
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
     $parts = @(); if ($user) { $parts = $user -split ';' | Where-Object { $_ } }
-    if ($parts -notcontains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält kein $Dir"; return }
-    if (-not $PSCmdlet.ShouldProcess('user PATH', "remove $Dir")) { Add-Report 'PLAN' "$Dir aus dem Benutzer-PATH entfernen"; return }
+    if ($parts -notcontains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält kein $Dir" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return }
+    if (-not $PSCmdlet.ShouldProcess('user PATH', "remove $Dir")) { Add-Report 'PLAN' "$Dir aus dem Benutzer-PATH entfernen" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return }
     [Environment]::SetEnvironmentVariable('Path', (($parts | Where-Object { $_ -ne $Dir }) -join ';'), 'User')
-    Add-Report 'OK' "Benutzer-PATH: $Dir entfernt"
+    Add-Report 'OK' "Benutzer-PATH: $Dir entfernt" -Id $('pfad-' + (ConvertTo-RowId $Dir))
 }
 
 # ------------------------------------------------------------------ external commands

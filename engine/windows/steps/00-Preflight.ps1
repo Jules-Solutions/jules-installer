@@ -52,8 +52,8 @@ if (Test-MachineScope) {
     Write-SmartAppControlReport $sac
     $mfacts = [ordered]@{ when = (Get-Date).ToString('s'); computer = $env:COMPUTERNAME; targetUserSid = $TargetUserSid; smartAppControl = (Get-SacRecord $sac) }
     if (-not $OutFile) { $OutFile = Join-Path $env:ProgramData ("JulesSolutions\preflight-machine-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }
-    if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
-    else { Write-TextFile $OutFile ($mfacts | ConvertTo-Json -Depth 6) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
+    if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
+    else { Write-TextFile $OutFile ($mfacts | ConvertTo-Json -Depth 6) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
     exit (Get-StepExitCode $start)
 }
 
@@ -80,7 +80,7 @@ if ($sys) {
     else { Add-Report 'MISS' "frei auf ${env:SystemDrive}: $freeGb GB (die Programme brauchen etwa 3 GB, dazu Reserve)" -Id 'speicher' -TextKey 'engine.00.speicher_zu_wenig' -Values @{ frei = $frei; noetig = '8' } }
 }
 $facts.culture = (Get-Culture).Name; $facts.uiCulture = (Get-UICulture).Name
-Add-Report 'OK' "Region $($facts.culture), Anzeigesprache $($facts.uiCulture)"
+Add-Report 'OK' "Region $($facts.culture), Anzeigesprache $($facts.uiCulture)" -Id 'windows-region'
 
 # ---------------------------------------------------------------- rights and management
 Write-Step 'Rechte und Geräteverwaltung'
@@ -105,10 +105,10 @@ $pol = Get-ExecutionPolicy -List
 $facts.executionPolicy = (($pol | ForEach-Object { "$($_.Scope)=$($_.ExecutionPolicy)" }) -join ' ')
 $lp =(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
 $facts.longPaths = [bool]$lp
-if ($lp -eq 1) { Add-Report 'OK' 'lange Pfade eingeschaltet' } else { Add-Report 'NOTE' 'lange Pfade ausgeschaltet (Schritt 10 schaltet sie mit Administratorrechten ein)' }
+if ($lp -eq 1) { Add-Report 'OK' 'lange Pfade eingeschaltet' -Id 'langpfade' } else { Add-Report 'NOTE' 'lange Pfade ausgeschaltet (Schritt 10 schaltet sie mit Administratorrechten ein)' }
 $av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | ForEach-Object { $_.displayName })
 $facts.antivirus = ($av -join ', ')
-Add-Report 'OK' "Virenschutz: $(if ($av.Count) { $facts.antivirus } else { 'keiner gemeldet' })"
+Add-Report 'OK' "Virenschutz: $(if ($av.Count) { $facts.antivirus } else { 'keiner gemeldet' })" -Id 'virenschutz'
 
 # ---------------------------------------------------------------- scripts: may ours run here? (lib\Signing.ps1, German)
 # Execution policy per edition and scope (a group policy wins over -ExecutionPolicy Bypass), the download mark on
@@ -146,7 +146,7 @@ Write-Step 'Ordner'
 $docs = [Environment]::GetFolderPath('MyDocuments'); $desk = [Environment]::GetFolderPath('Desktop')
 $facts.documents = $docs; $facts.desktop = $desk
 if ($docs -match 'OneDrive' -or $desk -match 'OneDrive') { Add-Report 'NOTE' "Dokumente/Desktop liegen in OneDrive ($docs); der Arbeitsraum kommt nach $($p.VaultParent), ausserhalb von OneDrive; das PowerShell-Profil liegt unter Dokumente und wird synchronisiert" }
-else { Add-Report 'OK' "Dokumente: $docs" }
+else { Add-Report 'OK' "Dokumente: $docs" -Id 'dokumente' }
 $facts.vaultPath = $p.VaultPath
 $cloneFrom = "$($p.VaultCloneFrom)".Trim()
 if ($cloneFrom) {
@@ -154,12 +154,12 @@ if ($cloneFrom) {
     $facts.vaultCloneFrom = $cloneFrom
     if (Test-Path $p.VaultPath) {
         $n = @(Get-ChildItem -LiteralPath $p.VaultPath -Force -ErrorAction SilentlyContinue).Count
-        if (Test-Path (Join-Path $p.VaultPath '.jules\setup.json')) { Add-Report 'OK' "Arbeitsraum schon von jules-setup eingerichtet: $($p.VaultPath)" }
-        elseif ($n -eq 0) { Add-Report 'OK' "Ordner des Arbeitsraums existiert und ist leer: Schritt 30 klont $cloneFrom hinein" }
-        elseif (Test-Path (Join-Path $p.VaultPath '.git')) { Add-Report 'OK' "Ordner des Arbeitsraums ist ein Git-Repository: Schritt 30 prüft, ob es ein Klon von $cloneFrom ist, und lässt es, wie es ist" }
+        if (Test-Path (Join-Path $p.VaultPath '.jules\setup.json')) { Add-Report 'OK' "Arbeitsraum schon von jules-setup eingerichtet: $($p.VaultPath)" -Id 'vault' }
+        elseif ($n -eq 0) { Add-Report 'OK' "Ordner des Arbeitsraums existiert und ist leer: Schritt 30 klont $cloneFrom hinein" -Id 'vault' }
+        elseif (Test-Path (Join-Path $p.VaultPath '.git')) { Add-Report 'OK' "Ordner des Arbeitsraums ist ein Git-Repository: Schritt 30 prüft, ob es ein Klon von $cloneFrom ist, und lässt es, wie es ist" -Id 'vault' }
         else { Add-Report 'MISS' "Ordner des Arbeitsraums existiert mit $n Einträgen und ist kein Git-Repository: $($p.VaultPath); Schritt 30 kann $cloneFrom nicht hineinklonen. Einen anderen VaultParent wählen oder den Ordner beiseitelegen" }
     }
-    else { Add-Report 'OK' "Ordner des Arbeitsraums ist frei: $($p.VaultPath); Schritt 30 klont $cloneFrom dorthin" }
+    else { Add-Report 'OK' "Ordner des Arbeitsraums ist frei: $($p.VaultPath); Schritt 30 klont $cloneFrom dorthin" -Id 'vault' }
     $needGb = 0.0
     [void][double]::TryParse("$($p.VaultCloneSizeGB)", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$needGb)
     if ($needGb -gt 0 -and -not (Test-Path (Join-Path $p.VaultPath '.git'))) {
@@ -169,16 +169,16 @@ if ($cloneFrom) {
         $needAll = $needGb; if ($root.TrimEnd('\') -ieq $env:SystemDrive) { $needAll = $needGb + 3 }
         if ($null -eq $freeV) { Add-Report 'NOTE' "freier Platz auf $root nicht lesbar; der Klon von $cloneFrom braucht etwa $needGb GB" }
         elseif ($freeV -lt $needAll) { Add-Report 'MISS' "zu wenig Platz auf ${root}: $freeV GB frei, der Klon von $cloneFrom braucht etwa $needGb GB, mit den Programmen etwa $needAll GB" }
-        else { Add-Report 'OK' "Platz für den Klon auf ${root}: $freeV GB frei, nötig etwa $needAll GB (Klon $needGb GB)" }
+        else { Add-Report 'OK' "Platz für den Klon auf ${root}: $freeV GB frei, nötig etwa $needAll GB (Klon $needGb GB)" -Id 'speicher-klon' }
     }
 }
 elseif (Test-Path $p.VaultPath) {
     $n = @(Get-ChildItem -LiteralPath $p.VaultPath -Force -ErrorAction SilentlyContinue).Count
-    if (Test-Path (Join-Path $p.VaultPath '.jules\setup.json')) { Add-Report 'OK' "Arbeitsraum schon von jules-setup eingerichtet: $($p.VaultPath)" }
-    elseif ($n -eq 0) { Add-Report 'OK' "Ordner des Arbeitsraums existiert und ist leer: $($p.VaultPath)" }
+    if (Test-Path (Join-Path $p.VaultPath '.jules\setup.json')) { Add-Report 'OK' "Arbeitsraum schon von jules-setup eingerichtet: $($p.VaultPath)" -Id 'vault' }
+    elseif ($n -eq 0) { Add-Report 'OK' "Ordner des Arbeitsraums existiert und ist leer: $($p.VaultPath)" -Id 'vault' }
     else { Add-Report 'MISS' "Ordner des Arbeitsraums existiert mit $n Einträgen, die nicht von uns sind: $($p.VaultPath); einen anderen VaultParent/VaultName wählen oder Schritt 30 mit -Adopt ausführen" }
 }
-else { Add-Report 'OK' "Ordner des Arbeitsraums ist frei: $($p.VaultPath)" }
+else { Add-Report 'OK' "Ordner des Arbeitsraums ist frei: $($p.VaultPath)" -Id 'vault' }
 
 # ---------------------------------------------------------------- tools present
 Write-Step 'Installierte Programme'
@@ -199,38 +199,38 @@ $facts.tools = $found
 foreach ($t in $found.Keys) { if ($found[$t]) { Add-Report 'OK' "$t $($found[$t])" -Id $(if ($t -eq 'wt') { 'terminal' } else { $t }) -TextKey 'engine.00.programm_vorhanden' -Values @{ name = $t; found = "$($found[$t])" } } else { Add-Report 'NOTE' "$t nicht installiert" -Id $(if ($t -eq 'wt') { 'terminal' } else { $t }) -TextKey 'engine.00.programm_fehlt' -Values @{ name = $t } } }
 if (-not $found.winget) { Add-Report 'MISS' 'winget fehlt: "App-Installer" aus dem Microsoft Store installieren (ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1), dann nochmals ausführen' }
 $wtPkg = Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction SilentlyContinue
-if ($wtPkg) { Add-Report 'OK' "Windows Terminal, Paket $($wtPkg.Version)" } else { Add-Report 'NOTE' 'Windows Terminal nicht gefunden (Schritt 20 installiert es)' }
+if ($wtPkg) { Add-Report 'OK' "Windows Terminal, Paket $($wtPkg.Version)" -Id 'terminal' } else { Add-Report 'NOTE' 'Windows Terminal nicht gefunden (Schritt 20 installiert es)' }
 
 # ---------------------------------------------------------------- existing configuration a later step must respect
 Write-Step 'Vorhandene Einstellungen'
 $claudeDir = Join-Path $env:USERPROFILE '.claude'
 $facts.claudeHome = Test-Path $claudeDir
-if ($facts.claudeHome) { Add-Report 'NOTE' "~\.claude existiert (Claude Code wurde schon benutzt): Ihre Einstellungen bleiben unberührt; die Einrichtung schreibt nur Projektdateien in den Arbeitsraum" } else { Add-Report 'OK' 'noch kein ~\.claude (Claude Code zum ersten Mal)' }
+if ($facts.claudeHome) { Add-Report 'NOTE' "~\.claude existiert (Claude Code wurde schon benutzt): Ihre Einstellungen bleiben unberührt; die Einrichtung schreibt nur Projektdateien in den Arbeitsraum" } else { Add-Report 'OK' 'noch kein ~\.claude (Claude Code zum ersten Mal)' -Id 'claude-einstellungen' }
 foreach ($ed in @(@{ n = 'Windows PowerShell 5.1'; f = 'WindowsPowerShell' }, @{ n = 'PowerShell 7'; f = 'PowerShell' })) {
     $pf = Join-Path $docs "$($ed.f)\Microsoft.PowerShell_profile.ps1"
     if (Test-Path $pf) { $len = (Get-Item $pf).Length; Add-Report 'NOTE' "Profil von $($ed.n) existiert ($len Bytes): Schritt 60 fügt nach einer Sicherungskopie einen markierten Block an und ersetzt nie etwas" }
-    else { Add-Report 'OK' "Profil von $($ed.n): noch keines" }
+    else { Add-Report 'OK' "Profil von $($ed.n): noch keines" -Id $('profil-' + (ConvertTo-RowId $ed.n)) }
 }
 $wtSettings = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
 $facts.wtSettings = Test-Path $wtSettings
-if ($facts.wtSettings) { Add-Report 'OK' 'Windows Terminal: settings.json existiert' } else { Add-Report 'NOTE' 'Windows Terminal: settings.json fehlt; vor Schritt 60 Windows Terminal einmal öffnen' }
+if ($facts.wtSettings) { Add-Report 'OK' 'Windows Terminal: settings.json existiert' -Id 'terminal-einstellungen' } else { Add-Report 'NOTE' 'Windows Terminal: settings.json fehlt; vor Schritt 60 Windows Terminal einmal öffnen' }
 if ($found.git) {
     $gn = (Invoke-Native (Get-Command git).Source @('config', '--global', 'user.name') 10).Out
     $ge = (Invoke-Native (Get-Command git).Source @('config', '--global', 'user.email') 10).Out
     $facts.gitUser = "$gn <$ge>"
-    if ($gn) { Add-Report 'OK' "Git-Identität: $gn <$ge> (bleibt)" } else { Add-Report 'NOTE' 'keine globale Git-Identität (Schritt 30 setzt Name und E-Mail, wenn Sie möchten)' }
+    if ($gn) { Add-Report 'OK' "Git-Identität: $gn <$ge> (bleibt)" -Id 'git-identitaet' } else { Add-Report 'NOTE' 'keine globale Git-Identität (Schritt 30 setzt Name und E-Mail, wenn Sie möchten)' }
 }
 $sshd = Get-Service sshd -ErrorAction SilentlyContinue
 $facts.sshd = if ($sshd) { "$($sshd.Status)/$($sshd.StartType)" } else { 'not installed' }
-Add-Report 'OK' "OpenSSH-Server: $(if ($sshd) { (Get-StatusWord "$($sshd.Status)") + ', ' + (Get-StatusWord "$($sshd.StartType)") } else { 'nicht installiert' })"
+Add-Report 'OK' "OpenSSH-Server: $(if ($sshd) { (Get-StatusWord "$($sshd.Status)") + ', ' + (Get-StatusWord "$($sshd.StartType)") } else { 'nicht installiert' })" -Id 'openssh'
 $fod = Get-FodSource
 $facts.updateSource = if ($fod.Wsus) { "WSUS $($fod.Server)" } else { 'Windows Update' }
 # A guess from the policy values only (newer Windows templates do not set them all); step 80's install decides.
 if (-not $sshd -and $fod.Blocked) { Add-Report 'NOTE' "Updates kommen von $($facts.updateSource), und kein Richtlinienwert lässt optionale Features von Windows Update zu: der OpenSSH-Server aus Schritt 80 kann scheitern (0x800f0954); dann die IT des Unternehmens fragen oder Microsoft.OpenSSH.Preview mit winget installieren (Administrator)" }
-else { Add-Report 'OK' "Update-Quelle: $($facts.updateSource)$(if ($sshd) { ' (OpenSSH ist schon da)' } elseif ($fod.Wsus) { '; ein Richtlinienwert lässt optionale Features von Windows Update zu (Schritt 80 bestätigt es)' } else { '; keine Richtlinie hält optionale Features von Windows Update fern (Schritt 80 bestätigt es)' })" }
+else { Add-Report 'OK' "Update-Quelle: $($facts.updateSource)$(if ($sshd) { ' (OpenSSH ist schon da)' } elseif ($fod.Wsus) { '; ein Richtlinienwert lässt optionale Features von Windows Update zu (Schritt 80 bestätigt es)' } else { '; keine Richtlinie hält optionale Features von Windows Update fern (Schritt 80 bestätigt es)' })" -Id 'openssh-quelle' }
 $keys = @(Get-ChildItem (Join-Path $env:USERPROFILE '.ssh') -Filter '*.pub' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
 $facts.sshKeys = ($keys -join ', ')
-Add-Report 'OK' "eigene öffentliche SSH-Schlüssel: $(if ($keys.Count) { $facts.sshKeys } else { 'keine' })"
+Add-Report 'OK' "eigene öffentliche SSH-Schlüssel: $(if ($keys.Count) { $facts.sshKeys } else { 'keine' })" -Id 'ssh-schluessel'
 
 # ---------------------------------------------------------------- network
 if (-not $SkipNetwork) {
@@ -240,7 +240,7 @@ if (-not $SkipNetwork) {
     $facts.proxy = if ($ie.ProxyEnable -eq 1) { "Benutzer-Proxy $($ie.ProxyServer)" } elseif ($ie.AutoConfigURL) { "PAC $($ie.AutoConfigURL)" } else { 'keiner' }
     $facts.winhttpProxy = if ($wh) { $wh } else { 'direkt' }
     if ($facts.proxy -ne 'keiner' -or $wh) { Add-Report 'NOTE' "Proxy in Gebrauch: $($facts.proxy); WinHTTP: $($facts.winhttpProxy); Claude Code braucht dann HTTPS_PROXY" }
-    else { Add-Report 'OK' 'kein Proxy' }
+    else { Add-Report 'OK' 'kein Proxy' -Id 'netz-proxy' }
     $targets = [ordered]@{
         'Claude (api.anthropic.com)'      = 'https://api.anthropic.com'
         'Claude login (claude.ai)'        = 'https://claude.ai'
@@ -270,8 +270,8 @@ if (-not $SkipNetwork) {
 # ---------------------------------------------------------------- record
 $exit = Get-StepExitCode $start
 if (-not $OutFile) { $OutFile = Join-Path $env:LOCALAPPDATA ("JulesSolutions\preflight-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }
-if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
-else { Write-TextFile $OutFile ($facts | ConvertTo-Json -Depth 8) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
+if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
+else { Write-TextFile $OutFile ($facts | ConvertTo-Json -Depth 8) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
 Write-Host ''
 if ($exit) { Write-Host 'Die Vorprüfung hat ein Hindernis gefunden (FEHLT oben). Vor Schritt 10 beheben oder den Plan anpassen.' -ForegroundColor Red }
 else { Write-Host 'Vorprüfung: kein Hindernis. Lesen Sie die HINWEIS-Zeilen: sie bestimmen den Plan für den Termin.' -ForegroundColor White }
