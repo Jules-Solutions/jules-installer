@@ -15,10 +15,13 @@
 # Windows PowerShell 5.1 started from a shell that carries PowerShell 7's module folders (Git Bash, some terminals)
 # resolves Microsoft.PowerShell.Utility wrongly: Import-PowerShellDataFile is then missing (seen on 27 Nov; another
 # terminal kit saw the same on 26 Nov). Reset the module path to 5.1's own before the first cmdlet runs. .NET only up to here.
+# In the elevated phase (the program sets JULES_ENGINE_MACHINE) the user's Documents stays off the path: a step that
+# runs as an administrator loads modules only from folders an administrator alone can write to.
 if ($PSVersionTable.PSVersion.Major -lt 6) {
-    $__docs = [Environment]::GetFolderPath('MyDocuments')
-    $env:PSModulePath = [IO.Path]::Combine($__docs, 'WindowsPowerShell\Modules') + ';' + [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
-    Remove-Variable __docs -WhatIf:$false
+    $__mods = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    if ($env:JULES_ENGINE_MACHINE -ne '1') { $__mods = [IO.Path]::Combine([Environment]::GetFolderPath('MyDocuments'), 'WindowsPowerShell\Modules') + ';' + $__mods }
+    $env:PSModulePath = $__mods
+    Remove-Variable __mods -WhatIf:$false
 }
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
@@ -175,6 +178,29 @@ function Get-StatusWord([string]$Word) {
     return $Word
 }
 
+function Test-AdminOnlyFolder([string]$Dir) {
+    # $true when no standard user can put or change a program in $Dir: it is a folder, its owner is SYSTEM, the
+    # Administrators or TrustedInstaller, and no allow entry of its DACL (an entry only its files inherit included) gives
+    # anyone else a right to create, write, delete, or change the permissions or the owner. CREATOR OWNER counts as
+    # neither: it reaches only an entry its creator was already allowed to create. A folder that is missing or cannot be
+    # read is $false.
+    $admins = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    # WriteData, AppendData, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership, GENERIC_ALL, GENERIC_WRITE
+    $write = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    try {
+        if (-not [IO.Directory]::Exists($Dir)) { return $false }
+        $acl = Get-Acl -LiteralPath $Dir -ErrorAction Stop
+        if ($admins -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { return $false }
+        foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ("$($r.AccessControlType)" -ne 'Allow') { continue }
+            $sid = $r.IdentityReference.Value
+            if ($admins -contains $sid -or $sid -eq 'S-1-3-0') { continue }
+            if (([int64]$r.FileSystemRights -band $write) -ne 0) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+
 function Update-SessionPath {
     # This process's PATH, then every folder of the machine and user PATH (the registry) it does not have yet. A shell
     # opened before step 20 keeps its old PATH, and so does every step it starts; this makes the tools step 20 has
@@ -183,17 +209,41 @@ function Update-SessionPath {
     $exclude = @{}
     foreach ($d in ("$env:JULES_SETUP_PATH_EXCLUDE" -split ';')) { if ($d.Trim()) { $exclude[$d.Trim().TrimEnd('\').ToLowerInvariant()] = $true } }
     $seen = @{}; $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($src in @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'))) {
+    # In the elevated phase (the program sets JULES_ENGINE_MACHINE) an administrator's step finds no program in a folder a
+    # standard user can write to: the user PATH stays out, and of every other PATH folder only the ones Test-AdminOnlyFolder
+    # accepts are kept (a machine PATH folder such as C:\tools or an old C:\Python27 inherits C:\'s write for every
+    # signed-in user). Review of #13, finding 7.
+    $machine = $env:JULES_ENGINE_MACHINE -eq '1'
+    $sources = @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'))
+    if (-not $machine) { $sources += [Environment]::GetEnvironmentVariable('Path', 'User') }
+    foreach ($src in $sources) {
         foreach ($d in ("$src" -split ';')) {
             $d = $d.Trim(); if (-not $d) { continue }
             $k = $d.TrimEnd('\').ToLowerInvariant()
             if ($seen.ContainsKey($k) -or $exclude.ContainsKey($k)) { continue }
-            $seen[$k] = $true; $parts.Add($d)
+            $seen[$k] = $true
+            if ($machine -and -not (Test-AdminOnlyFolder ([Environment]::ExpandEnvironmentVariables($d)))) { continue }
+            $parts.Add($d)
         }
     }
     $env:Path = $parts -join ';'
 }
 Update-SessionPath   # every step starts with it, whether the orchestrator or a shell of his started the step
+
+function Get-WingetCommand {
+    # winget for this run. In the elevated phase (JULES_ENGINE_MACHINE) only App Installer's own winget.exe from its
+    # all-users folder under %ProgramFiles%\WindowsApps (written by TrustedInstaller), never the alias in a user's
+    # %LOCALAPPDATA%\Microsoft\WindowsApps, which that user can write. Elsewhere the one on PATH. -AppxQuery: tests.
+    param([scriptblock]$AppxQuery = { Get-AppxPackage -AllUsers -Name 'Microsoft.DesktopAppInstaller' -ErrorAction SilentlyContinue })
+    if ($env:JULES_ENGINE_MACHINE -ne '1') { return (Get-Command winget -ErrorAction SilentlyContinue) }
+    $apps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps'
+    $pkgs = @(try { & $AppxQuery } catch { }) | Where-Object { $_ -and $_.InstallLocation -and "$($_.InstallLocation)".StartsWith($apps + '\', [StringComparison]::OrdinalIgnoreCase) }
+    foreach ($pkg in @($pkgs | Sort-Object { try { [version]"$($_.Version)" } catch { [version]'0.0' } } -Descending)) {
+        $exe = Join-Path $pkg.InstallLocation 'winget.exe'
+        if (Test-Path -LiteralPath $exe) { return (Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue) }
+    }
+    return $null
+}
 
 function Test-Command([string]$Name) { return [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
 
@@ -417,10 +467,11 @@ function Get-Palette([string]$Theme) {
 # ------------------------------------------------------------------ state: what this toolkit did, for -Uninstall
 function Get-StatePath {
     # User scope: her %LOCALAPPDATA%\JulesSolutions\setup-state.json, as in jules-setup. Machine scope never writes her
-    # profile: its record is %ProgramData%\JulesSolutions\setup-state-machine.json (the elevated phase's), which the
-    # program folds into hers. JULES_SETUP_STATE overrides both (tests, the elevated runner).
-    if ($env:JULES_SETUP_STATE) { return $env:JULES_SETUP_STATE }
-    if (Test-MachineScope) { return (Join-Path $env:ProgramData 'JulesSolutions\setup-state-machine.json') }
+    # profile: its record is %ProgramData%\Jules Solutions\engine\setup-state-machine.json (the elevated phase's), which the
+    # program folds into hers. JULES_SETUP_STATE overrides both for tests, never in the elevated phase (the program sets
+    # JULES_ENGINE_MACHINE): there a planted variable would point an administrator's write at a path of her choosing.
+    if ($env:JULES_SETUP_STATE -and $env:JULES_ENGINE_MACHINE -ne '1') { return $env:JULES_SETUP_STATE }
+    if (Test-MachineScope) { return (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Jules Solutions\engine\setup-state-machine.json') }   # the known folder: her environment can set $env:ProgramData
     return (Join-Path $env:LOCALAPPDATA 'JulesSolutions\setup-state.json')
 }
 function Get-SetupState {
