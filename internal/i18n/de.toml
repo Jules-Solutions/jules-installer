@@ -217,6 +217,12 @@ sie = "Öffnen Sie {url} und geben Sie diesen Code ein: {code}"
 du = "Füge deinen Schlüssel hier ein. Er wird nicht angezeigt."
 sie = "Fügen Sie Ihren Schlüssel hier ein. Er wird nicht angezeigt."
 
+# Under the paste field: Windows keeps what she copied in the clipboard
+# history (Win+V), which the program cannot empty. Draft for his read at t52.
+[anmelden.zwischenablage_verlauf]
+du = "Danach entfernt das Programm den Schlüssel aus deiner Zwischenablage. Ist bei dir der Verlauf der Zwischenablage eingeschaltet (Windows-Taste und V), lösche ihn dort selbst."
+sie = "Danach entfernt das Programm den Schlüssel aus Ihrer Zwischenablage. Ist bei Ihnen der Verlauf der Zwischenablage eingeschaltet (Windows-Taste und V), löschen Sie ihn dort bitte selbst."
+
 [anmelden.schluessel_statt_browser]
 du = "Schlüssel einfügen"
 sie = "Schlüssel einfügen"
@@ -264,6 +270,16 @@ sie = "Der Schlüssel funktioniert nicht. Rufen Sie Jules an."
 [anmelden.widerruf_offen]
 du = "Der Schlüssel aus deiner Anmeldung ist noch gültig. Lösche ihn unter {url}, oder ruf Jules an."
 sie = "Der Schlüssel aus Ihrer Anmeldung ist noch gültig. Löschen Sie ihn unter {url}, oder rufen Sie Jules an."
+
+# The page her browser shows after the sign-in sends her back (the callback):
+# drafts for his read at t52.
+[anmelden.browser_fertig]
+du = "Du bist angemeldet. Du kannst dieses Fenster schliessen und im Programm weitermachen."
+sie = "Sie sind angemeldet. Sie können dieses Fenster schliessen und im Programm weitermachen."
+
+[anmelden.browser_fehler]
+du = "Die Anmeldung hat nicht geklappt. Schliess dieses Fenster, das Programm sagt dir, wie es weitergeht."
+sie = "Die Anmeldung hat nicht geklappt. Schliessen Sie dieses Fenster, das Programm sagt Ihnen, wie es weitergeht."
 
 # ---------------------------------------------------------------------------
 # 3. Prüfen (read-only)
