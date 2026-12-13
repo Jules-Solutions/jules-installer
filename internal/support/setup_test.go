@@ -323,3 +323,17 @@ func TestSetupPrepareWithoutAKeyStopsNothing(t *testing.T) {
 		t.Fatalf("err %v, calls %v", err, f.calls)
 	}
 }
+
+// The key file must come out owned by the Administrators with a protected DACL naming only SYSTEM and them: a file
+// that inherits her rights from its folder would let her, or anything running as her, add a key.
+func TestSetupRefusesAKeyFileOthersCanChange(t *testing.T) {
+	f := newFake(t)
+	f.lie["ACL"] = true // the write leaves the folder's inherited DACL on the file
+	_, err := runSetup(t, f, setupArgs())
+	if err == nil || !strings.Contains(err.Error(), "step schluessel:") || !strings.Contains(err.Error(), "inherits") {
+		t.Fatalf("err %v", err)
+	}
+	if f.called("SshdEffective") {
+		t.Error("setup went on past the key file")
+	}
+}
