@@ -71,6 +71,13 @@ sie = "**Achtung:** Die Fernwartung wurde verändert. Mit **Reparieren** stellen
 du = "Reparieren"
 sie = "Reparieren"
 
+# The tamper item Reparieren never changes: another enabled allow rule for
+# SSH, not the gate's (contracts.md section 6). Drafted by gp27-t31 for the
+# wording review (t52).
+[gate.fenster.fremde_regel]
+du = "**Achtung:** Eine andere Firewall-Regel lässt Verbindungen über SSH zu. Sie gehört nicht zur Fernwartung, darum ändert **Reparieren** sie nicht. Sag Jules Bescheid."
+sie = "**Achtung:** Eine andere Firewall-Regel lässt Verbindungen über SSH zu. Sie gehört nicht zur Fernwartung, darum ändert **Reparieren** sie nicht. Sagen Sie Jules Bescheid."
+
 # One label per field of the tamper check (gate.Fingerprint's json names),
 # plus the record and the check itself.
 [gate.feld.sshd_start_type]

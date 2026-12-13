@@ -63,6 +63,7 @@ const (
 	keyZurueck        i18n.Key = "common.zurueck"
 	keyAchtung        i18n.Key = "gate.fenster.achtung"
 	keyReparieren     i18n.Key = "gate.fenster.reparieren"
+	keyFremdeRegel    i18n.Key = "gate.fenster.fremde_regel"
 	keyFeldPrefix              = "gate.feld."
 	keyVerlaufLeer    i18n.Key = "gate.verlauf.leer"
 	keyAelter         i18n.Key = "gate.verlauf.aelter"
@@ -221,13 +222,14 @@ func buildMain(t *tr, m Model, vm *gui.ViewModel) {
 	}
 	vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockLead, Spans: gui.Rich(lead)})
 
-	if len(r.Drift) > 0 {
+	repair, foreign := splitDrift(r.Drift)
+	if len(repair) > 0 {
 		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockNote, Tone: gui.ToneStop, Spans: gui.Rich(t.k(keyAchtung))})
-		var rows []gui.Row
-		for _, d := range r.Drift {
-			rows = append(rows, gui.Row{Label: t.k(i18n.Key(keyFeldPrefix + d.Field)), Tone: gui.ToneStop})
-		}
-		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockList, Rows: rows})
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockList, Rows: driftRows(t, repair)})
+	}
+	if len(foreign) > 0 {
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockNote, Tone: gui.ToneStop, Spans: gui.Rich(t.k(keyFremdeRegel))})
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockList, Rows: driftRows(t, foreign)})
 	}
 
 	var modes []gate.Mode
@@ -250,7 +252,7 @@ func buildMain(t *tr, m Model, vm *gui.ViewModel) {
 	} else {
 		vm.Actions = append(vm.Actions, gui.Action{ID: ActHereinlassen, Label: t.k(keyHereinlassen), Primary: true})
 	}
-	if len(r.Drift) > 0 {
+	if len(repair) > 0 {
 		vm.Actions = append(vm.Actions, gui.Action{ID: ActReparieren, Label: t.k(keyReparieren)})
 	}
 	vm.Actions = append(vm.Actions,
@@ -266,6 +268,34 @@ func buildMain(t *tr, m Model, vm *gui.ViewModel) {
 			},
 		}
 	}
+}
+
+// fieldForeignRules is the tamper check's field for the other enabled
+// inbound allow rules for TCP 22 (gate.Fingerprint.OtherPort22Rules). Those
+// rules are not the gate's: Reparieren never changes them, and the item stays
+// shown until setup's re-run (t34) or Jules, in a session, clears its cause
+// (contracts.md section 6). So it is shown apart, under a text that promises
+// no repair.
+const fieldForeignRules = "other_port22_rules"
+
+// splitDrift separates what Reparieren restores from what it never changes.
+func splitDrift(all []gate.Drift) (repair, foreign []gate.Drift) {
+	for _, d := range all {
+		if d.Field == fieldForeignRules {
+			foreign = append(foreign, d)
+		} else {
+			repair = append(repair, d)
+		}
+	}
+	return repair, foreign
+}
+
+func driftRows(t *tr, ds []gate.Drift) []gui.Row {
+	rows := make([]gui.Row, 0, len(ds))
+	for _, d := range ds {
+		rows = append(rows, gui.Row{Label: t.k(i18n.Key(keyFeldPrefix + d.Field)), Tone: gui.ToneStop})
+	}
+	return rows
 }
 
 func modeKey(m gate.Mode) i18n.Key {

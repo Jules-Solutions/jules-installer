@@ -142,6 +142,55 @@ func TestBuildDrift(t *testing.T) {
 	}
 }
 
+// Another enabled allow rule for SSH is not the gate's: Reparieren never
+// changes it (contracts.md section 6). It is shown apart, under a text that
+// promises no repair, and alone it offers no Reparieren.
+func TestBuildForeignRuleApart(t *testing.T) {
+	ft, ok := reflect.TypeOf(gate.Fingerprint{}).FieldByName("OtherPort22Rules")
+	if !ok || ft.Tag.Get("json") != fieldForeignRules {
+		t.Fatalf("the tamper check reports the foreign rules as %q, the window looks for %q", ft.Tag.Get("json"), fieldForeignRules)
+	}
+	foreign := gate.Drift{Field: fieldForeignRules, Want: "", Got: "Mein SSH"}
+	repairable := gate.Drift{Field: "admin_members", Want: "a", Got: "a,b"}
+	notes := func(vm gui.ViewModel) (achtung, fremd []string) {
+		for i, b := range vm.Blocks {
+			if b.Kind != gui.BlockNote || b.Tone != gui.ToneStop {
+				continue
+			}
+			var rows []string
+			if i+1 < len(vm.Blocks) && vm.Blocks[i+1].Kind == gui.BlockList {
+				for _, r := range vm.Blocks[i+1].Rows {
+					rows = append(rows, r.Label)
+				}
+			}
+			if strings.Contains(text(b.Spans), "gehört nicht zur Fernwartung") {
+				fremd = rows
+			} else {
+				achtung = rows
+			}
+		}
+		return achtung, fremd
+	}
+
+	alone := build(t, Model{Resp: gate.Response{OK: true, State: gate.Zu, Drift: []gate.Drift{foreign}}})
+	achtung, fremd := notes(alone)
+	if achtung != nil || strings.Join(fremd, ",") != "Weitere Firewall-Regeln für SSH" {
+		t.Errorf("foreign rule alone: repairable rows %v, apart %v; want it apart only", achtung, fremd)
+	}
+	if ids := strings.Join(actionIDs(alone), ","); strings.Contains(ids, ActReparieren) {
+		t.Errorf("foreign rule alone offers %s: Reparieren would change nothing", ids)
+	}
+
+	both := build(t, Model{Resp: gate.Response{OK: true, State: gate.Zu, Drift: []gate.Drift{foreign, repairable}}})
+	achtung, fremd = notes(both)
+	if strings.Join(achtung, ",") != "Mitglieder der Gruppe Administratoren" || strings.Join(fremd, ",") != "Weitere Firewall-Regeln für SSH" {
+		t.Errorf("both: repairable rows %v, apart %v; want the administrators under Reparieren and the rule apart", achtung, fremd)
+	}
+	if ids := strings.Join(actionIDs(both), ","); !strings.Contains(ids, ActReparieren) {
+		t.Errorf("both: actions %s, want Reparieren for the repairable drift", ids)
+	}
+}
+
 // Every field the tamper check can report has its label, so a new field
 // cannot reach her as a missing text.
 func TestEveryDriftFieldHasALabel(t *testing.T) {
