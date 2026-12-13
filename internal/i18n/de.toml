@@ -1431,6 +1431,123 @@ du = "Der Ordner {link} führt schon zu {target}."
 sie = "Der Ordner {link} führt schon zu {target}."
 
 # ---------------------------------------------------------------------------
+# Fernwartung einrichten und entfernen (t32): the lines of the elevated
+# phase's steps "support" and "support-entfernen". Draft wording for the
+# wording review (t52).
+
+[engine.support.ordner.eingerichtet]
+du = "Der Ordner für die Fernwartung ist angelegt, nur für Administratoren lesbar."
+sie = "Der Ordner für die Fernwartung ist angelegt, nur für Administratoren lesbar."
+
+[engine.support.ordner.vorhanden]
+du = "Der Ordner für die Fernwartung ist schon da."
+sie = "Der Ordner für die Fernwartung ist schon da."
+
+[engine.support.openssh.eingerichtet]
+du = "Der SSH-Dienst von Windows ist installiert."
+sie = "Der SSH-Dienst von Windows ist installiert."
+
+[engine.support.openssh.vorhanden]
+du = "Der SSH-Dienst von Windows war schon installiert."
+sie = "Der SSH-Dienst von Windows war schon installiert."
+
+[engine.support.sperrregel.eingerichtet]
+du = "Die Firewall-Regel «Jules Fernwartung (SSH) sperren» ist angelegt und eingeschaltet: Der Zugang ist zu."
+sie = "Die Firewall-Regel «Jules Fernwartung (SSH) sperren» ist angelegt und eingeschaltet: Der Zugang ist zu."
+
+[engine.support.sperrregel.vorhanden]
+du = "Die Firewall-Regel «Jules Fernwartung (SSH) sperren» ist schon da und eingeschaltet."
+sie = "Die Firewall-Regel «Jules Fernwartung (SSH) sperren» ist schon da und eingeschaltet."
+
+[engine.support.konto.eingerichtet]
+du = "Das Konto jules-support ist angelegt, ohne bekanntes Passwort."
+sie = "Das Konto jules-support ist angelegt, ohne bekanntes Passwort."
+
+[engine.support.konto.vorhanden]
+du = "Das Konto jules-support ist schon da."
+sie = "Das Konto jules-support ist schon da."
+
+[engine.support.hostkeys.eingerichtet]
+du = "Der SSH-Dienst hat seine Schlüssel erzeugt, bei geschlossenem Zugang."
+sie = "Der SSH-Dienst hat seine Schlüssel erzeugt, bei geschlossenem Zugang."
+
+[engine.support.hostkeys.vorhanden]
+du = "Die Schlüssel des SSH-Diensts sind schon da."
+sie = "Die Schlüssel des SSH-Diensts sind schon da."
+
+[engine.support.sshd_config.eingerichtet]
+du = "Die Einstellungen des SSH-Diensts lassen nur noch jules-support mit Schlüssel herein. Das Original ist gesichert."
+sie = "Die Einstellungen des SSH-Diensts lassen nur noch jules-support mit Schlüssel herein. Das Original ist gesichert."
+
+[engine.support.sshd_config.vorhanden]
+du = "Die Einstellungen des SSH-Diensts sind schon so."
+sie = "Die Einstellungen des SSH-Diensts sind schon so."
+
+[engine.support.schluessel.eingerichtet]
+du = "Der öffentliche Schlüssel von Jules ist hinterlegt, nur für Administratoren änderbar."
+sie = "Der öffentliche Schlüssel von Jules ist hinterlegt, nur für Administratoren änderbar."
+
+[engine.support.schluessel.vorhanden]
+du = "Der öffentliche Schlüssel von Jules ist schon hinterlegt."
+sie = "Der öffentliche Schlüssel von Jules ist schon hinterlegt."
+
+[engine.support.wirksam.eingerichtet]
+du = "Geprüft: Der SSH-Dienst lässt nur jules-support mit Schlüssel herein, dich nicht."
+sie = "Geprüft: Der SSH-Dienst lässt nur jules-support mit Schlüssel herein, Sie nicht."
+
+[engine.support.wirksam.vorhanden]
+du = "Geprüft: Der SSH-Dienst lässt nur jules-support mit Schlüssel herein, dich nicht."
+sie = "Geprüft: Der SSH-Dienst lässt nur jules-support mit Schlüssel herein, Sie nicht."
+
+[engine.support.shell.eingerichtet]
+du = "Eine Fernwartungs-Sitzung öffnet PowerShell."
+sie = "Eine Fernwartungs-Sitzung öffnet PowerShell."
+
+[engine.support.shell.vorhanden]
+du = "Eine Fernwartungs-Sitzung öffnet schon PowerShell."
+sie = "Eine Fernwartungs-Sitzung öffnet schon PowerShell."
+
+[engine.support.dienst.eingerichtet]
+du = "Der Dienst «Jules Fernwartung» ist eingerichtet und startet mit Windows."
+sie = "Der Dienst «Jules Fernwartung» ist eingerichtet und startet mit Windows."
+
+[engine.support.dienst.vorhanden]
+du = "Der Dienst «Jules Fernwartung» ist schon eingerichtet."
+sie = "Der Dienst «Jules Fernwartung» ist schon eingerichtet."
+
+[engine.support.waechter.eingerichtet]
+du = "Der Wächter ist eingerichtet: Er prüft jede Minute, ob der Zugang noch so ist, wie du ihn eingestellt hast."
+sie = "Der Wächter ist eingerichtet: Er prüft jede Minute, ob der Zugang noch so ist, wie Sie ihn eingestellt haben."
+
+[engine.support.waechter.vorhanden]
+du = "Der Wächter ist schon eingerichtet."
+sie = "Der Wächter ist schon eingerichtet."
+
+[engine.support.startmenue.eingerichtet]
+du = "Im Startmenü steht jetzt «Jules Fernwartung»: hereinlassen, sperren, Verlauf, entfernen."
+sie = "Im Startmenü steht jetzt «Jules Fernwartung»: hereinlassen, sperren, Verlauf, entfernen."
+
+[engine.support.startmenue.vorhanden]
+du = "«Jules Fernwartung» steht schon im Startmenü."
+sie = "«Jules Fernwartung» steht schon im Startmenü."
+
+[engine.support.sshd_dienst.eingerichtet]
+du = "Der SSH-Dienst startet nur noch, wenn der Dienst «Jules Fernwartung» läuft."
+sie = "Der SSH-Dienst startet nur noch, wenn der Dienst «Jules Fernwartung» läuft."
+
+[engine.support.sshd_dienst.vorhanden]
+du = "Der SSH-Dienst hängt schon am Dienst «Jules Fernwartung»."
+sie = "Der SSH-Dienst hängt schon am Dienst «Jules Fernwartung»."
+
+[engine.support.tor.eingerichtet]
+du = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis du Jules hereinlässt."
+sie = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis Sie Jules hereinlassen."
+
+[engine.support.tor.vorhanden]
+du = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis du Jules hereinlässt."
+sie = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis Sie Jules hereinlassen."
+
+# ---------------------------------------------------------------------------
 # Picture captions. The file name of each picture is its key
 # (frontend/bilder/<key>.png); the pictures are taken on the fresh VM.
 
