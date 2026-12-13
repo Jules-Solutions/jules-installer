@@ -24,6 +24,8 @@ type RunConfig struct {
 	// Clipboard, when set, is bound to the window once it starts (the key
 	// paste clears it after reading).
 	Clipboard *Clipboard
+	// Resume is the page a resumed run starts on (Options.Resume); empty: page 1.
+	Resume PageID
 }
 
 // WebviewDataDir is where WebView2 keeps its data. It must sit inside
