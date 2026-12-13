@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,22 +105,49 @@ func (u *lineUpdater) Read(f func(st *gui.State)) {
 	f(u.st)
 }
 
-func checkLines() []string {
-	return []string{
+// plantRecord is step 00's record where step 00 writes it, %LOCALAPPDATA%\JulesSolutions, with LOCALAPPDATA moved
+// into the test's own folder.
+func plantRecord(t *testing.T) string {
+	t.Helper()
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	rec := filepath.Join(local, "JulesSolutions", "preflight-20261213-091500.json")
+	if err := os.MkdirAll(filepath.Dir(rec), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rec, []byte(`{"client":"beispiel"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// recordLine is step 00's line naming its record.
+func recordLine(rec string) string {
+	return js("00", "check", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec})
+}
+
+// checkLines is step 00's output: its rows, then the line naming its record (none when rec is "").
+func checkLines(rec string) []string {
+	lines := []string{
 		"OK      Windows: Windows 11 Pro 10.0.26100 build 26100 (AMD64)",
 		js("00", "check", "windows", "engine.00.windows", map[string]string{"os": "Windows 11 Pro"}),
 		js("00", "note", "sac", "engine.00.sac_auswertung", map[string]string{"state": "Evaluation", "source": "registry"}),
 		js("00", "note", "fernzugriff-anydesk", "engine.00.fernzugriff_programm", map[string]string{"name": "AnyDesk", "running": "True"}),
 		js("00", "note", "fernzugriff-rdp", "engine.00.fernzugriff_rdp", nil),
-		js("00", "check", "bestandesaufnahme", "engine.00.record", map[string]string{"path": `C:\x\preflight-1.json`}),
+		js("00", "note", "fernzugriff-port22", "engine.00.fernzugriff_port22", nil),
 	}
+	if rec != "" {
+		lines = append(lines, recordLine(rec))
+	}
+	return lines
 }
 
 // Page 3 runs step 00 with her client file, read-only, passes every line to the page, and names the other remote
 // access it found for page 4. Her client file is the only thing it writes; no report button without a sender.
 func TestCheckRunsTheCheck(t *testing.T) {
 	dir := t.TempDir()
-	steps := &fakeSteps{out: map[string][]string{preflightScript: checkLines()}}
+	rec := plantRecord(t)
+	steps := &fakeSteps{out: map[string][]string{preflightScript: checkLines(rec)}}
 	c := &CheckStage{Steps: steps, Bundle: func() *downloads.Bundle { return testBundle(t) }, Dir: func() (string, error) { return dir, nil }}
 	u := newLineUpdater()
 	if err := c.Enter(ctx(t), u); err != nil {
@@ -138,14 +166,16 @@ func TestCheckRunsTheCheck(t *testing.T) {
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("the profile folder holds %d files; want her client file only", len(entries))
 	}
-	if !slices.Equal(u.lines, checkLines()) {
-		t.Errorf("the page got %d of %d lines", len(u.lines), len(checkLines()))
+	if !slices.Equal(u.lines, checkLines(rec)) {
+		t.Errorf("the page got %d of %d lines", len(u.lines), len(checkLines(rec)))
 	}
 	want := []gui.Text{
 		{Key: "einverstanden.fernwartung.zugang_programm", Vars: map[string]string{"name": "AnyDesk"}},
 		{Key: "einverstanden.fernwartung.zugang_rdp"},
+		{Key: "einverstanden.fernwartung.zugang_port22"},
 	}
-	if len(u.st.Remote) != len(want) || u.st.Remote[0].Vars["name"] != "AnyDesk" || u.st.Remote[0].Key != want[0].Key || u.st.Remote[1].Key != want[1].Key {
+	if len(u.st.Remote) != len(want) || u.st.Remote[0].Vars["name"] != "AnyDesk" || u.st.Remote[0].Key != want[0].Key ||
+		u.st.Remote[1].Key != want[1].Key || u.st.Remote[2].Key != want[2].Key {
 		t.Errorf("remote access %+v; want %+v", u.st.Remote, want)
 	}
 	if !u.st.NoReport {
@@ -154,8 +184,14 @@ func TestCheckRunsTheCheck(t *testing.T) {
 }
 
 // The outcomes of flow.md page 3: notes go on; an obstacle she can fix fails the page with «Nochmals versuchen»; a
-// script policy or Smart App Control stops it; a step Windows did not run at all stops it too.
+// script policy or Smart App Control stops it; a step Windows did not run at all, or ended midway without naming
+// an obstacle, stops it too. Done only with step 00's record, written inside our folder.
 func TestCheckOutcomes(t *testing.T) {
+	rec := plantRecord(t)
+	outside := filepath.Join(t.TempDir(), "preflight-elsewhere.json")
+	if err := os.WriteFile(outside, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name  string
 		lines []string
@@ -163,7 +199,13 @@ func TestCheckOutcomes(t *testing.T) {
 		phase gui.Phase
 		note  i18n.Key
 	}{
-		{"notes only", []string{js("00", "note", "sac", "engine.00.sac_auswertung", nil)}, 0, gui.PhaseDone, ""},
+		{"notes only", []string{js("00", "note", "sac", "engine.00.sac_auswertung", nil), recordLine(rec)}, 0, gui.PhaseDone, ""},
+		// #18 review, finding 4
+		{"rows, then ended without a FEHLT row", []string{js("00", "check", "windows", "engine.00.windows", nil)}, 1, gui.PhaseStopped, notePruefenAbbruch},
+		{"no line at all, exit 0", nil, 0, gui.PhaseFailed, notePruefenKeinBericht},
+		{"rows, exit 0, no record line", []string{js("00", "check", "windows", "engine.00.windows", nil)}, 0, gui.PhaseFailed, notePruefenKeinBericht},
+		{"a record named but not there", []string{recordLine(filepath.Join(filepath.Dir(rec), "preflight-gone.json"))}, 0, gui.PhaseFailed, notePruefenKeinBericht},
+		{"a record outside our folder", []string{recordLine(outside)}, 0, gui.PhaseFailed, notePruefenKeinBericht},
 		{"disk space", []string{js("00", "miss", "speicher", "engine.00.speicher_zu_wenig", map[string]string{"frei": "3", "noetig": "8"})}, 1, gui.PhaseFailed, notePruefenHindernis},
 		{"a miss without a row", []string{js("00", "miss", "", "", nil)}, 1, gui.PhaseFailed, notePruefenHindernis},
 		{"script policy", []string{js("00", "miss", "skripte-windows-powershell-5-1-lauf", "", nil), js("00", "miss", "skripte", "engine.00.skripte_gesperrt", map[string]string{"grund": "AllSigned"})}, 1, gui.PhaseStopped, notePruefenStopp},
@@ -189,7 +231,7 @@ func TestCheckTextsInCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []i18n.Key{notePruefenHindernis, notePruefenStopp, notePruefenStart, notePlanFehler,
+	for _, k := range []i18n.Key{notePruefenHindernis, notePruefenStopp, notePruefenStart, notePruefenAbbruch, notePruefenKeinBericht, notePlanFehler, noteSpeichernFehler,
 		"einverstanden.fernwartung.zugang_programm", "einverstanden.fernwartung.zugang_rdp", "einverstanden.fernwartung.zugang_port22"} {
 		if !cat.Has(k) {
 			t.Errorf("%s is not in the catalog", k)
@@ -205,9 +247,10 @@ func (f *fakeSender) Send(_ context.Context, r Report) error { f.got = append(f.
 // of its run. Without a sender the action does nothing.
 func TestCheckReport(t *testing.T) {
 	dir := t.TempDir()
+	rec := plantRecord(t)
 	s := &fakeSender{}
 	var read []string
-	c := &CheckStage{Steps: &fakeSteps{out: map[string][]string{preflightScript: checkLines()}}, Report: s,
+	c := &CheckStage{Steps: &fakeSteps{out: map[string][]string{preflightScript: checkLines(rec)}}, Report: s,
 		Bundle: func() *downloads.Bundle { return testBundle(t) }, Dir: func() (string, error) { return dir, nil },
 		Read: func(p string) ([]byte, error) { read = append(read, p); return []byte(`{"client":"beispiel"}`), nil }}
 	u := newLineUpdater()
@@ -220,11 +263,27 @@ func TestCheckReport(t *testing.T) {
 	if handled, err := c.Act(ctx(t), gui.ActBericht); !handled || err != nil {
 		t.Fatalf("bericht: handled %v, err %v", handled, err)
 	}
-	if len(s.got) != 1 || string(s.got[0].Record) != `{"client":"beispiel"}` || len(s.got[0].Log) != len(checkLines()) || !slices.Equal(read, []string{`C:\x\preflight-1.json`}) {
+	if len(s.got) != 1 || string(s.got[0].Record) != `{"client":"beispiel"}` || len(s.got[0].Log) != len(checkLines(rec)) || !slices.Equal(read, []string{rec}) {
 		t.Errorf("sent %+v from %v", s.got, read)
 	}
 	if handled, err := (&CheckStage{}).Act(ctx(t), gui.ActBericht); !handled || err != nil {
 		t.Errorf("without a sender: handled %v, err %v", handled, err)
+	}
+	// The report reads only inside %LOCALAPPDATA%\JulesSolutions (#18 review, finding 6): a record named
+	// elsewhere is never read.
+	elsewhere := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(elsewhere, []byte("not hers to send"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read = nil
+	c2 := &CheckStage{Steps: &fakeSteps{out: map[string][]string{preflightScript: {recordLine(elsewhere)}}}, Report: s,
+		Bundle: func() *downloads.Bundle { return testBundle(t) }, Dir: func() (string, error) { return dir, nil },
+		Read: func(p string) ([]byte, error) { read = append(read, p); return os.ReadFile(p) }}
+	if err := c2.Enter(ctx(t), newLineUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := c2.Act(ctx(t), gui.ActBericht); !handled || !errors.Is(err, ErrNoRecord) || len(read) != 0 {
+		t.Errorf("a record outside our folder: err %v, read %v; want ErrNoRecord and nothing read", err, read)
 	}
 }
 
@@ -426,7 +485,7 @@ func TestConsentNotGivenWithoutTheRecord(t *testing.T) {
 	}
 	b := testBundle(t)
 	steps := &fakeSteps{out: planLines()}
-	steps.out[preflightScript] = checkLines()
+	steps.out[preflightScript] = checkLines(plantRecord(t))
 	d := &Driver{
 		SignIn:  &SignIn{Auth: &fakeAuth{}, Profiles: bundleProfiles{b}, Poll: time.Millisecond},
 		Check:   &CheckStage{Steps: steps, Bundle: func() *downloads.Bundle { return b }, Dir: func() (string, error) { return dir, nil }},
@@ -440,6 +499,29 @@ func TestConsentNotGivenWithoutTheRecord(t *testing.T) {
 	if c.Consented() || c.Current() != gui.PageEinverstanden {
 		t.Errorf("consented %v, at %s; want no consent, still on page 4", c.Consented(), c.Current())
 	}
+	// She is told, and can try again (#18 review, finding 5).
+	vm, err := c.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, _ := i18n.Default()
+	want, _ := cat.For(i18n.Sie).T(noteSpeichernFehler, nil)
+	ja, ok := action(vm, gui.ActEinverstanden)
+	if !ok || ja.Disabled || !strings.Contains(viewText(vm), want) {
+		t.Errorf("after a failed record: button offered %v disabled %v, note shown %v", ok, ja.Disabled, strings.Contains(viewText(vm), want))
+	}
+}
+
+// viewText is the page's text, its notes included.
+func viewText(vm gui.ViewModel) string {
+	var b strings.Builder
+	for _, bl := range vm.Blocks {
+		for _, sp := range bl.Spans {
+			b.WriteString(sp.Text)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // «Abbrechen» on page 4 does what its text says: nothing changed, and her key is gone, revoked (it was minted for
@@ -449,7 +531,7 @@ func TestAbbrechenDropsHerKey(t *testing.T) {
 	b := testBundle(t)
 	a := &fakeAuth{}
 	steps := &fakeSteps{out: planLines()}
-	steps.out[preflightScript] = checkLines()
+	steps.out[preflightScript] = checkLines(plantRecord(t))
 	si := &SignIn{Auth: a, Profiles: bundleProfiles{b}, Poll: time.Millisecond}
 	d := &Driver{SignIn: si,
 		Check:   &CheckStage{Steps: steps, Bundle: si.Bundle, Dir: func() (string, error) { return dir, nil }},
@@ -466,5 +548,21 @@ func TestAbbrechenDropsHerKey(t *testing.T) {
 	}
 	if si.Key() != nil {
 		t.Error("her key is still in memory after «Abbrechen»")
+	}
+}
+
+// The vault alias is named only when her old path differs from her clone's folder as Windows compares paths:
+// without regard to case, with either slash, with or without a trailing one (#18 review, finding 9).
+func TestVaultAliasComparesAsWindows(t *testing.T) {
+	t.Setenv("USERPROFILE", `C:\Users\anna`)
+	for _, tc := range []struct{ legacy, dir, want string }{
+		{`C:\Users\Anna\Beispiel.Life`, `c:/users/anna/beispiel.life/`, ""},
+		{`%USERPROFILE%\Beispiel.Life`, `C:\USERS\ANNA\BEISPIEL.LIFE`, ""},
+		{`C:\Users\anna\Beispiel_Alt`, `%USERPROFILE%\Beispiel.Life`, `C:\Users\anna\Beispiel_Alt`},
+		{"", `C:\x`, ""},
+	} {
+		if got := vaultAlias(tc.legacy, tc.dir); got != tc.want {
+			t.Errorf("vaultAlias(%q, %q) = %q; want %q", tc.legacy, tc.dir, got, tc.want)
+		}
 	}
 }

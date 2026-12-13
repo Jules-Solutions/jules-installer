@@ -93,3 +93,26 @@ func TestEinverstandenNamesPlanAndRemote(t *testing.T) {
 		t.Error("no «Nochmals versuchen» after a failed pass")
 	}
 }
+
+// Page 4's list of what leaves this computer names the report only while «Bericht an Jules senden» is offered
+// (#18 review, finding 6).
+func TestEinverstandenNamesTheReportOnlyWithItsButton(t *testing.T) {
+	cat := catalog(t)
+	s := richState(t, i18n.Du)
+	s.Phases[PageEinverstanden] = PhaseDone
+	bericht, err := cat.For(i18n.Du).T("einverstanden.verlaesst.bericht", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(bericht, "«")
+	for _, noReport := range []bool{true, false} {
+		s.NoReport = noReport
+		vm, err := SceneView(cat, s, PageEinverstanden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(flatten(vm), first); got == noReport {
+			t.Errorf("NoReport %v: the report is named %v", noReport, got)
+		}
+	}
+}
