@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -312,22 +313,19 @@ func statNoFollow(p string) (exists, isDir, isReparse bool, err error) {
 	return true, a&windows.FILE_ATTRIBUTE_DIRECTORY != 0, a&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
 }
 
-// CopySelf puts this program at dst: kept when it is already the same bytes, else the old one moved aside (a running
-// gate service holds it open) and the new one written next to it, read back and checked, then renamed into place.
+// CopySelf puts the file this process runs from at dst (openImage: the image UAC started, never whatever sits at its
+// path now): kept when dst already has the same bytes (also when the program runs from dst), else the old one moved
+// aside (a running gate service holds it open) and the new one written next to it, read back and checked against the
+// sha256 of the image as held, then renamed into place and checked once more.
 func (systemEnv) CopySelf(dst string) error {
-	src, err := os.Executable()
+	img, err := openImage(imageName)
 	if err != nil {
 		return err
 	}
-	if s, err := filepath.EvalSymlinks(src); err == nil {
-		src = s
-	}
-	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) {
-		return nil
-	}
-	b, err := os.ReadFile(src)
+	defer img.Close()
+	b, err := io.ReadAll(img)
 	if err != nil {
-		return err
+		return fmt.Errorf("the program's own file: %w", err)
 	}
 	want := sha256.Sum256(b)
 	if cur, err := os.ReadFile(dst); err == nil && sha256.Sum256(cur) == want {
@@ -350,7 +348,13 @@ func (systemEnv) CopySelf(dst string) error {
 			return err
 		}
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	if got, err := os.ReadFile(dst); err != nil || sha256.Sum256(got) != want {
+		return fmt.Errorf("%s does not read back as the program's own file", dst)
+	}
+	return nil
 }
 
 func (systemEnv) PowerShell() (string, error) {

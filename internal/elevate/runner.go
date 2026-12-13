@@ -55,7 +55,8 @@ type Env interface {
 	// DataDir prepares %ProgramData%\Jules Solutions and its runs folder for this run: a real folder owned by
 	// Administrators or SYSTEM, nothing planted in it, a protected DACL that lets her read. It refuses otherwise.
 	DataDir(userSID string) (string, error)
-	// CopySelf puts this program at dst, verified by its sha256.
+	// CopySelf puts the file this process was started from at dst, verified by its sha256: the image UAC approved,
+	// never whatever file sits at the program's path by then (a program running as her can rename a running download).
 	CopySelf(dst string) error
 	// PowerShell is Windows PowerShell 5.1 by its absolute path in System32.
 	PowerShell() (string, error)
