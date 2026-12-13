@@ -88,10 +88,13 @@ type State struct {
 	Notes   map[PageID]Text // one status sentence per page, set by its stage
 	Consent Consent
 
-	SignIn    SignIn
-	Check     []CheckRow
+	SignIn SignIn
+	Check  []CheckRow // the preview's rows of page 3; the program shows step 00's lines (Progress) instead
+	// NoReport: «Bericht an Jules senden» is not offered, because no sender is wired (jules-api has no route for
+	// the report yet). The preview offers it.
+	NoReport  bool
 	PlanIDs   []string // program ids from the PLAN lines, for the consent page
-	Remote    []string // other remote access found by the check (names)
+	Remote    []Text   // other remote access found by the check, for the consent page
 	NeedAdmin bool     // the plan holds machine steps (one admin prompt)
 	// VaultAlias is the old path her files name, when the plan makes it a
 	// junction to her clone (contracts r4.2, the vault alias); empty otherwise.

@@ -30,9 +30,11 @@ func (l Logf) printf(format string, args ...any) {
 
 // Driver is the gui.Driver of the program.
 type Driver struct {
-	SignIn *SignIn    // page 2
-	Key    *KeyStage  // page 5a, 1Password and her key
-	Next   gui.Driver // every other page, until its stage is built here
+	SignIn  *SignIn       // page 2
+	Check   *CheckStage   // page 3, the read-only check
+	Consent *ConsentStage // page 4, the -WhatIf pass and her consent
+	Key     *KeyStage     // page 5a, 1Password and her key
+	Next    gui.Driver    // every other page, until its stage is built here
 }
 
 var _ gui.Driver = (*Driver)(nil)
@@ -42,6 +44,10 @@ func (d *Driver) Enter(ctx context.Context, page gui.PageID, u *gui.Updater) err
 	switch {
 	case page == gui.PageAnmelden && d.SignIn != nil:
 		return d.SignIn.Enter(ctx, u)
+	case page == gui.PagePruefen && d.Check != nil:
+		return d.Check.Enter(ctx, u)
+	case page == gui.PageEinverstanden && d.Consent != nil:
+		return d.Consent.Enter(ctx, u)
 	case page == gui.PageProgramme && d.Key != nil:
 		if err := d.Key.Enter(ctx, u); err != nil {
 			return err
@@ -57,6 +63,21 @@ func (d *Driver) Enter(ctx context.Context, page gui.PageID, u *gui.Updater) err
 func (d *Driver) Act(ctx context.Context, page gui.PageID, action, value string, u *gui.Updater) error {
 	if page == gui.PageAnmelden && d.SignIn != nil {
 		if handled, err := d.SignIn.Act(ctx, action, value, u); handled {
+			return err
+		}
+	}
+	if page == gui.PagePruefen && d.Check != nil {
+		if handled, err := d.Check.Act(ctx, action); handled {
+			return err
+		}
+	}
+	if page == gui.PageEinverstanden && d.Consent != nil {
+		if action == gui.ActAbbrechen && d.SignIn != nil {
+			// «Abbrechen» says nothing was changed and her key is deleted (einverstanden.abgebrochen): it is,
+			// before the page says so. Her consent is not given, so a minted key is revoked.
+			d.SignIn.Close(false)
+		}
+		if handled, err := d.Consent.Act(action, u, u); handled {
 			return err
 		}
 	}

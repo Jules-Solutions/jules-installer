@@ -412,6 +412,28 @@ sie = "Keiner gefunden"
 du = "Gefunden: {programme}. Das Programm lässt das, wie es ist. Auf der nächsten Seite steht, was das für die Fernwartung bedeutet."
 sie = "Gefunden: {programme}. Das Programm lässt das, wie es ist. Auf der nächsten Seite steht, was das für die Fernwartung bedeutet."
 
+# The check's outcomes, as page 3's note (t24, drafts for his read at t52).
+
+[pruefen.hindernis]
+du = "Ein Punkt oben steht der Einrichtung im Weg. Behebe ihn, dann prüft «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+sie = "Ein Punkt oben steht der Einrichtung im Weg. Beheben Sie ihn, dann prüft «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+
+[pruefen.stopp]
+du = "Das Programm kann auf diesem Laptop nicht weitermachen. Der Grund steht oben. Es wird nichts installiert. Ruf Jules an, er sagt dir, was zu tun ist."
+sie = "Das Programm kann auf diesem Computer nicht weitermachen. Der Grund steht oben. Es wird nichts installiert. Rufen Sie Jules an, er sagt Ihnen, was zu tun ist."
+
+[pruefen.stopp_start]
+du = "Windows lässt die Prüfung auf diesem Laptop nicht laufen. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Laptop verwaltet. Es wird nichts installiert. Ruf Jules an."
+sie = "Windows lässt die Prüfung auf diesem Computer nicht laufen. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Computer verwaltet. Es wird nichts installiert. Rufen Sie Jules an."
+
+[pruefen.stopp_abbruch]
+du = "Windows hat die Prüfung auf diesem Laptop mittendrin beendet. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Laptop verwaltet. Es wird nichts installiert. Ruf Jules an."
+sie = "Windows hat die Prüfung auf diesem Computer mittendrin beendet. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Computer verwaltet. Es wird nichts installiert. Rufen Sie Jules an."
+
+[pruefen.kein_bericht]
+du = "Die Prüfung ist durchgelaufen, aber ihr Ergebnis wurde nicht gespeichert. Versuch es mit «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+sie = "Die Prüfung ist durchgelaufen, aber ihr Ergebnis wurde nicht gespeichert. Versuchen Sie es mit «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+
 # ---------------------------------------------------------------------------
 # 4. Einverstanden?
 
@@ -502,6 +524,14 @@ sie = "Einverstanden, los"
 [einverstanden.nein]
 du = "Abbrechen"
 sie = "Abbrechen"
+
+[einverstanden.speichern_fehler]
+du = "Das Programm konnte dein Einverständnis nicht speichern, und ohne das geht es nicht weiter. Es wurde nichts geändert. Versuch es noch einmal. Geht es wieder nicht, ruf Jules an."
+sie = "Das Programm konnte Ihr Einverständnis nicht speichern, und ohne das geht es nicht weiter. Es wurde nichts geändert. Versuchen Sie es noch einmal. Geht es wieder nicht, rufen Sie Jules an."
+
+[einverstanden.plan_fehler]
+du = "Das Programm konnte nicht zusammenstellen, was es einrichten würde. Es wurde nichts geändert. Versuch es mit «Nochmals versuchen» noch einmal."
+sie = "Das Programm konnte nicht zusammenstellen, was es einrichten würde. Es wurde nichts geändert. Versuchen Sie es mit «Nochmals versuchen» noch einmal."
 
 [einverstanden.abgebrochen]
 du = "Es wurde nichts geändert, und der Schlüssel aus deiner Anmeldung ist wieder gelöscht. Du kannst das Programm jederzeit wieder starten."
@@ -598,6 +628,21 @@ sie = "**Sie sehen jede Verbindung**, wie oben. Ist niemand verbunden, sehen Sie
 [einverstanden.fernwartung.nicht]
 du = "Ohne Fernwartung kann Jules nicht auf deinen Laptop zugreifen. Du kannst sie später mit diesem Programm noch einrichten."
 sie = "Ohne Fernwartung kann Jules nicht auf Ihren Computer zugreifen. Sie können sie später mit diesem Programm noch einrichten."
+
+# The other remote access the check found, named in {programme} above (t24, drafts for his read at t52). A program
+# keeps its own name.
+
+[einverstanden.fernwartung.zugang_programm]
+du = "{name}"
+sie = "{name}"
+
+[einverstanden.fernwartung.zugang_rdp]
+du = "Remotedesktop von Windows"
+sie = "Remotedesktop von Windows"
+
+[einverstanden.fernwartung.zugang_port22]
+du = "eine Firewall-Regel für Port 22 (SSH)"
+sie = "eine Firewall-Regel für Port 22 (SSH)"
 
 [einverstanden.fernwartung.anderer_zugang]
 du = "Auf diesem Laptop ist schon ein anderer Fernzugriff eingeschaltet: {programme}. Darüber kann man sich ohne «Jules hereinlassen» verbinden. Das Programm lässt ihn, wie er ist. Brauchst du ihn nicht mehr, schalte ihn aus oder frag Jules."
