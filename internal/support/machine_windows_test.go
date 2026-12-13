@@ -123,3 +123,19 @@ func TestShortcutStartsMinimized(t *testing.T) {
 		t.Fatalf("the link header's ShowCommand is %d, want 7 (SW_SHOWMINNOACTIVE)", show)
 	}
 }
+
+// The answer of a PowerShell call is its stdout alone: a progress record, a warning or an error record on stderr
+// (CLIXML when no console is attached, as on the CI runner) must not become part of it.
+func TestPowerShellAnswerIsStdoutAlone(t *testing.T) {
+	out, err := ps(psRead, `Write-Progress -Activity 'x' -Status 'y'
+Write-Warning 'w'
+Write-Error 'e' -ErrorAction Continue
+'{"ok":true}'`)
+	if err != nil || out != `{"ok":true}` {
+		t.Fatalf("answer %q (%v)", out, err)
+	}
+	// a failure keeps what stderr said
+	if _, err := ps(psRead, `throw 'kaputt'`); err == nil || !strings.Contains(err.Error(), "kaputt") {
+		t.Fatalf("a failure: %v", err)
+	}
+}

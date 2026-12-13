@@ -3,6 +3,7 @@
 package support
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -76,19 +77,26 @@ func ps(timeout time.Duration, script string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", EncodeCommand(script))
+	// Progress records off: without a console, PowerShell writes them to stderr as CLIXML ("Preparing modules for
+	// first use" on a fresh machine).
+	cmd := exec.CommandContext(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+		EncodeCommand("$ProgressPreference = 'SilentlyContinue'\n"+script))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = time.Second
-	out, err := cmd.CombinedOutput()
-	s := strings.TrimSpace(string(out))
+	// The answer is stdout alone; stderr (errors, warnings, any CLIXML) only explains a failure.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	s := strings.TrimSpace(stdout.String())
 	if ctx.Err() != nil {
 		return s, fmt.Errorf("powershell: no answer within %s", timeout)
 	}
 	if err != nil {
-		if len(s) > 600 {
-			s = s[:600]
+		e := strings.TrimSpace(stderr.String() + "\n" + s)
+		if len(e) > 600 {
+			e = e[:600]
 		}
-		return s, fmt.Errorf("powershell: %w: %s", err, s)
+		return s, fmt.Errorf("powershell: %w: %s", err, e)
 	}
 	return s, nil
 }
