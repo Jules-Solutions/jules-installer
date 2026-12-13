@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
@@ -24,28 +26,34 @@ const apiURL = "https://api.jules.solutions"
 // calls it: 5a installs it while the program runs.
 const opBin = "op"
 
-// windowFlag opens the window instead of the terminal installer.
+// windowFlag asks for the window on any OS; on Windows it is the default (useWindow).
 var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags desktop,production)")
 
-// runWindow opens the guided installer's window and blocks until it closes.
-// It is opt-in (--window) until t27 makes it the default and retires the
-// terminal installer: pages 3 and 4 come with t21's engine, 5b onward with
-// t26, and until then those pages say so instead of passing.
-func runWindow(logw io.Writer) error {
+// runWindow opens the guided installer's window and blocks until it closes:
+// the program's default on Windows (useWindow). Its log goes to stderr and to
+// %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt; resume starts at the
+// first stage after her consent not marked done (resumeAt).
+func runWindow(stderr io.Writer, resume bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	logw := openRunLog(stderr, time.Now())
+	defer logw.close()
 	cfg, err := windowConfig(exe, logw)
 	if err != nil {
 		return err
+	}
+	if resume {
+		resumeAt(&cfg, func(format string, args ...any) { fmt.Fprintf(logw, format+"\n", args...) })
 	}
 	return gui.Run(cfg)
 }
 
 // windowConfig assembles the window: her name and form of address from the
 // download's mark (flow.md page 1), page 2's sign-in with the key paste
-// fallback, and page 5a's key store.
+// fallback, page 3's check, page 4's -WhatIf pass and her consent, and page
+// 5a's key store.
 func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 	cat, err := i18n.Default()
 	if err != nil {
@@ -75,10 +83,21 @@ func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 		Forget: si.ForgetKey,
 		Log:    logf,
 	}
+	// Pages 3 and 4 run before her consent: the engine's steps keep their temporary files inside
+	// %LOCALAPPDATA%\JulesSolutions as well (REQ-GI-003).
+	before := &stages.Engine{Version: version.Version, Log: logf}
+	if idir, err := stages.InstallerDir(); err == nil {
+		before.Temp = filepath.Join(idir, "temp")
+	}
+	check := &stages.CheckStage{Steps: before, Bundle: si.Bundle, Log: logf} // no report sender: jules-api has no route yet
+	consent := &stages.ConsentStage{Steps: before, Bundle: si.Bundle, Catalog: cat.Version(),
+		Installer: version.Version + "+" + version.Commit, Log: logf}
+	drv := &stages.Driver{SignIn: si, Check: check, Consent: consent, Key: key, Next: stages.Unbuilt{}}
+	afterConsent(drv, exe, logw, logf) // pages 5 to 10 (after.go)
 	return gui.RunConfig{
 		Catalog:   cat,
 		State:     gui.NewState(addr, hint.Name),
-		Driver:    &stages.Driver{SignIn: si, Key: key, Next: stages.Unbuilt{}},
+		Driver:    drv,
 		Log:       logw,
 		Clipboard: clip,
 	}, nil

@@ -1,0 +1,252 @@
+package stages
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/Jules-Solutions/jules-installer/internal/downloads"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/keystore"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
+)
+
+// Stage is one page's stage after her consent (flow.md pages 5 to 10). Enter runs it and says how the state record
+// marks it: StageDone, or StagePartial when a part of it is not done (it waits for her, for an admin, or for a part
+// of the installer not built yet). A failed step is an error: the page fails, its mark stays partial, and «Nochmals
+// versuchen» runs the stage again (every step is idempotent). Act takes her clicks on the page; handled is false
+// for anything else.
+type Stage interface {
+	Enter(ctx context.Context, u PageUpdater) (mark string, err error)
+	Act(ctx context.Context, action, value string, u PageUpdater) (handled bool, err error)
+}
+
+// PageUpdater is what a stage after her consent reports through and reads her choices with (*gui.Updater).
+type PageUpdater interface {
+	LineUpdater
+	StateReader
+}
+
+// The stage marks of the state record (contracts.md section 5).
+const (
+	StageDone    = setupstate.StageDone
+	StagePartial = setupstate.StagePartial
+)
+
+// ErrStepFailed: a step ended with exit code 1 (its FEHLT lines on the page say what failed).
+var ErrStepFailed = errors.New("stages: a step failed")
+
+// ErrNoKeyRef: a stage needs her key's item in 1Password, and there is none (page 5a did not store it).
+var ErrNoKeyRef = errors.New("stages: her key is not in 1Password")
+
+// Setup is what the stages after her consent share: her bundle on disk, her key's reference in 1Password, and the
+// state record they mark.
+type Setup struct {
+	Profiles func() (string, error)   // the profile folder; nil: %LOCALAPPDATA%\JulesSolutions\installer\profile
+	Memory   func() *downloads.Bundle // her bundle, in memory since page 2; nil, or nil returned, on a resumed run
+	// FindKey finds her key's item in 1Password when page 5a did not store it in this run (a resumed run).
+	FindKey func(ctx context.Context) (keystore.Ref, error)
+	State   func() (string, error) // the state record; nil: setupstate.Path
+	Log     Logf
+
+	mu  sync.Mutex
+	ref keystore.Ref
+}
+
+// Disk is her bundle on disk: unpacked from memory in a run that signed in, from the earlier run's zip in a
+// resumed one. Each call checks every file again and writes back what changed, so no stage runs a stale file.
+func (s *Setup) Disk() (*OnDisk, error) {
+	base, err := profileDir(s.Profiles)
+	if err != nil {
+		return nil, err
+	}
+	if s.Memory != nil {
+		if b := s.Memory(); b != nil {
+			return Unpack(base, b)
+		}
+	}
+	return LoadOnDisk(base)
+}
+
+// SetKeyRef records where page 5a stored her key.
+func (s *Setup) SetKeyRef(r keystore.Ref) {
+	s.mu.Lock()
+	s.ref = r
+	s.mu.Unlock()
+}
+
+// KeyRef is her key's item in 1Password: where page 5a stored it, or, in a resumed run, the item FindKey finds.
+func (s *Setup) KeyRef(ctx context.Context) (keystore.Ref, error) {
+	s.mu.Lock()
+	r := s.ref
+	s.mu.Unlock()
+	if r != "" {
+		return r, nil
+	}
+	if s.FindKey == nil {
+		return "", ErrNoKeyRef
+	}
+	r, err := s.FindKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	if r == "" {
+		return "", ErrNoKeyRef
+	}
+	s.SetKeyRef(r)
+	return r, nil
+}
+
+func (s *Setup) statePath() (string, error) {
+	if s.State != nil {
+		return s.State()
+	}
+	return setupstate.Path()
+}
+
+// Mark writes a page's stage mark into the state record. It runs only between stages: before a stage's first
+// step and after its last (contracts.md section 5).
+func (s *Setup) Mark(page gui.PageID, mark string) error {
+	p, err := s.statePath()
+	if err != nil {
+		return err
+	}
+	res, err := setupstate.Update(p, func(r *setupstate.Record) error {
+		r.Stages[string(page)] = mark
+		return nil
+	})
+	if res.MovedAside != "" {
+		s.Log.printf("stages: the state record did not parse; kept as %s, a new one started", res.MovedAside)
+	}
+	if err != nil {
+		return err
+	}
+	s.Log.printf("stages: %s marked %s", page, mark)
+	return nil
+}
+
+// Unmark takes pages' marks out of the state record: after «Rückgängig machen», their stages run again.
+func (s *Setup) Unmark(pages ...gui.PageID) error {
+	p, err := s.statePath()
+	if err != nil {
+		return err
+	}
+	_, err = setupstate.Update(p, func(r *setupstate.Record) error {
+		for _, pg := range pages {
+			delete(r.Stages, string(pg))
+		}
+		return nil
+	})
+	return err
+}
+
+// The engine's steps after her consent, by file name.
+const (
+	step10 = "10-Prepare-Windows.ps1"
+	step20 = "20-Install-Toolchain.ps1"
+	step45 = "45-Install-JulesLocal.ps1"
+	step50 = "50-Set-McpConfig.ps1"
+)
+
+// keyEnv is the variable step 45 reads her key from for the logged-in download (-KeyEnv): op run fills it from
+// 1Password for that one process.
+const keyEnv = "JULES_INSTALLER_KEY"
+
+// JulesLocalPath is jules-api's logged-in download of jules-local, latest (contracts.md section 3).
+const JulesLocalPath = "/api/vault/jules-local"
+
+// julesLocalSteps is page 6: jules-local from the logged-in download (step 45). whatIf is page 4's pass: no key,
+// nothing fetched.
+func julesLocalSteps(d *OnDisk, channel string, ref keystore.Ref, whatIf bool) []Step {
+	s := Step{ID: "45", Script: step45, Args: []string{"-Client", d.Client, "-Channel", channel}}
+	if whatIf {
+		s.Args = append(s.Args, "-WhatIf")
+		return []Step{s}
+	}
+	s.Args = append(s.Args, "-KeyEnv", keyEnv)
+	s.Refs = map[string]string{keyEnv: string(ref)}
+	return []Step{s}
+}
+
+// profilSteps is page 7: the profile's steps and engine step 50 in their number order (30, 40, 50, 60, 70). Step 50
+// writes .mcp.json into her vault, so it runs after step 30 has made or cloned it; with -KeyItem it writes her key's
+// reference into her client file, which step 70's launcher reads. whatIf is page 4's pass: 50 without -KeyItem and
+// -TestKey, so nothing in her 1Password is read before her consent.
+func profilSteps(d *OnDisk, lib string, whatIf bool) ([]Step, error) {
+	ps, err := d.ProfileSteps()
+	if err != nil {
+		return nil, err
+	}
+	for i := range ps {
+		ps[i].Args = append([]string{"-Client", d.Client, "-EngineLib", lib, "-ProfileJson", d.ProfileJSON()}, ps[i].Args...)
+		if whatIf {
+			ps[i].Args = append(ps[i].Args, "-WhatIf")
+		}
+	}
+	s50 := Step{ID: "50", Script: step50, Args: []string{"-Client", d.Client}}
+	if whatIf {
+		s50.Args = append(s50.Args, "-WhatIf")
+	} else {
+		s50.Args = append(s50.Args, "-KeyItem", keystore.ItemTitle, "-TestKey")
+	}
+	out := make([]Step, 0, len(ps)+1)
+	placed := false
+	for _, s := range ps {
+		if !placed && stepLess(s50.ID, s.ID) {
+			out, placed = append(out, s50), true
+		}
+		out = append(out, s)
+	}
+	if !placed {
+		out = append(out, s50)
+	}
+	return out, nil
+}
+
+// runSteps runs steps in order, each line to the page. A step that exits 1 stops the list: ErrStepFailed.
+func runSteps(ctx context.Context, r Runner, steps []Step, u LineUpdater, before func(Step), log Logf) error {
+	for _, s := range steps {
+		if before != nil {
+			before(s)
+		}
+		exit, stderr, err := r.RunStep(ctx, s, u.Line)
+		if err != nil {
+			return err
+		}
+		if exit != 0 {
+			log.printf("stages: step %s ended with %d; stderr: %s", s.ID, exit, stderr)
+			return fmt.Errorf("%w: step %s ended with %d", ErrStepFailed, s.ID, exit)
+		}
+	}
+	return nil
+}
+
+// expandWin expands %NAME% references in a Windows path, as the engine does ([Environment]::ExpandEnvironmentVariables).
+func expandWin(p string) string {
+	p = winVar.ReplaceAllStringFunc(p, func(m string) string {
+		if v := os.Getenv(m[1 : len(m)-1]); v != "" {
+			return v
+		}
+		return m
+	})
+	return strings.TrimRight(filepath.FromSlash(p), `\/`)
+}
+
+// VaultDir is her vault's folder, as the profile's steps resolve vault.dir.
+func (d *OnDisk) VaultDir() string { return expandWin(d.Profile.Vault.Dir) }
+
+// setting is a string value of the profile's settings (contracts.md section 2), or def.
+func (d *OnDisk) setting(name, def string) string {
+	if v, ok := d.Profile.Settings[name].(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return def
+}
+
+// envName is a Windows environment variable name a setting may give.
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

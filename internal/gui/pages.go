@@ -67,28 +67,30 @@ func (t *tr) action(id string, k i18n.Key, primary bool) Action {
 
 // Action ids the frontend sends back.
 const (
-	ActWeiter        = "weiter"
-	ActZurueck       = "zurueck"
-	ActLos           = "los"
-	ActEinverstanden = "einverstanden"
-	ActAbbrechen     = "abbrechen"
-	ActWahl          = "wahl"     // value: the support mode
-	ActOptional      = "optional" // value: "<name>=true|false"
-	ActBericht       = "bericht"
-	ActNochmals      = "nochmals"
-	ActBrowser       = "browser"
-	ActEinfuegen     = "einfuegen"  // page 2: the key paste instead of the browser
-	ActSchluessel    = "schluessel" // value: the pasted key
-	ActSpaeter       = "spaeter"
-	ActZweiGeraeteOK = "zwei_geraete_ok"
-	ActEntfernen     = "entfernen"
-	ActLoeschenJa    = "loeschen_ja"
-	ActLoeschenNein  = "loeschen_nein"
-	ActSchliessen    = "schliessen"
-	ActSchliessenJa  = "schliessen_ja"
-	ActSchliessenNo  = "schliessen_nein"
-	ActRueckgaengig  = "rueckgaengig"
-	ActUebersicht    = "uebersicht" // "Was wird installiert?"
+	ActWeiter           = "weiter"
+	ActZurueck          = "zurueck"
+	ActLos              = "los"
+	ActEinverstanden    = "einverstanden"
+	ActAbbrechen        = "abbrechen"
+	ActWahl             = "wahl"     // value: the support mode
+	ActOptional         = "optional" // value: "<name>=true|false"
+	ActBericht          = "bericht"
+	ActNochmals         = "nochmals"
+	ActBrowser          = "browser"
+	ActEinfuegen        = "einfuegen"  // page 2: the key paste instead of the browser
+	ActSchluessel       = "schluessel" // value: the pasted key
+	ActSpaeter          = "spaeter"
+	ActZweiGeraeteOK    = "zwei_geraete_ok"
+	ActEntfernen        = "entfernen"
+	ActLoeschenJa       = "loeschen_ja"
+	ActLoeschenNein     = "loeschen_nein"
+	ActSchliessen       = "schliessen"
+	ActSchliessenJa     = "schliessen_ja"
+	ActSchliessenNo     = "schliessen_nein"
+	ActRueckgaengig     = "rueckgaengig"
+	ActRueckgaengigJa   = "rueckgaengig_ja"   // page 10: revert what the list names
+	ActRueckgaengigNein = "rueckgaengig_nein" // page 10: keep everything
+	ActUebersicht       = "uebersicht"        // "Was wird installiert?"
 )
 
 // pageNav tells Build where the page sits in her run.
@@ -267,25 +269,36 @@ func buildAnmelden(t *tr, s *State, vm *ViewModel) {
 func buildPruefen(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("pruefen.titel")
 	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "pruefen.laeuft", nil))
-	if len(s.Check) > 0 {
-		rows := make([]Row, 0, len(s.Check))
-		notes := false
+	// The program's rows are step 00's lines, one per row id; the preview's are prepared check rows.
+	var rows []Row
+	if pr, ok := s.Progress[PagePruefen]; ok && pr.Len() > 0 {
+		var unknown []string
+		rows, unknown = pr.Rows(t.v)
+		if len(unknown) > 0 {
+			logUnknown(PagePruefen, unknown)
+		}
+	} else {
 		for _, r := range s.Check {
 			rows = append(rows, Row{Label: t.text(r.Label), Value: Rich(t.text(r.Value)), Tone: r.Tone})
-			if r.Tone == ToneNote || r.Tone == ToneStop {
+		}
+	}
+	if len(rows) > 0 {
+		notes := false
+		for _, r := range rows {
+			if r.Tone == ToneNote || r.Tone == ToneStop || r.Tone == ToneFail {
 				notes = true
 			}
 		}
 		vm.Blocks = append(vm.Blocks, Block{Kind: BlockList, Rows: rows})
-		switch {
-		case s.Phases[PagePruefen] == PhaseStopped:
-		case notes:
-			vm.Blocks = append(vm.Blocks, t.note(ToneNote, "pruefen.mit_hinweisen", nil))
-		case s.Phases[PagePruefen] == PhaseDone:
-			vm.Blocks = append(vm.Blocks, t.note(ToneOK, "pruefen.alles_bereit", nil))
+		if s.Phases[PagePruefen] == PhaseDone { // a stop or an obstacle says so in the page's note
+			if notes {
+				vm.Blocks = append(vm.Blocks, t.note(ToneNote, "pruefen.mit_hinweisen", nil))
+			} else {
+				vm.Blocks = append(vm.Blocks, t.note(ToneOK, "pruefen.alles_bereit", nil))
+			}
 		}
 	}
-	if s.Phases[PagePruefen] == PhaseDone || s.Phases[PagePruefen] == PhaseStopped {
+	if !s.NoReport && (s.Phases[PagePruefen] == PhaseDone || s.Phases[PagePruefen] == PhaseStopped) {
 		vm.Actions = append(vm.Actions, Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true})
 	}
 }
@@ -294,11 +307,20 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("einverstanden.titel")
 	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "einverstanden.intro", nil))
 
-	// Programme, by name, from the PLAN lines.
+	// Programme, by name, from the PLAN lines. A row id without a name in the
+	// catalog (by its shorter forms too, as the progress rows find them) goes
+	// to the log, never to the page as an id.
 	vm.Blocks = append(vm.Blocks, t.group("einverstanden.gruppe.programme"))
-	var names []string
+	var names, unnamed []string
 	for _, id := range s.PlanIDs {
-		names = append(names, t.k(i18n.Key("programme."+id+".name")))
+		if n, ok := t.v.RowLabel(id); ok {
+			names = append(names, n)
+		} else {
+			unnamed = append(unnamed, id)
+		}
+	}
+	if len(unnamed) > 0 {
+		logUnknown(PageEinverstanden, unnamed)
 	}
 	if len(names) > 0 {
 		items := make([][]Span, 0, len(names))
@@ -369,8 +391,12 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 		}
 		vm.Blocks = append(vm.Blocks, Block{Kind: BlockBullets, Items: items})
 		if len(s.Remote) > 0 {
+			found := make([]string, 0, len(s.Remote))
+			for _, r := range s.Remote {
+				found = append(found, t.text(r))
+			}
 			vm.Blocks = append(vm.Blocks, t.note(ToneNote, "einverstanden.fernwartung.anderer_zugang",
-				map[string]string{"programme": strings.Join(s.Remote, ", ")}))
+				map[string]string{"programme": strings.Join(found, ", ")}))
 		}
 	}
 
@@ -401,7 +427,9 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	if s.Profile != nil && contains(s.Profile.Extras, "index") {
 		leaves = append(leaves, "einverstanden.verlaesst.index")
 	}
-	leaves = append(leaves, "einverstanden.verlaesst.bericht")
+	if !s.NoReport { // the report leaves only by its button, which is not offered without a sender
+		leaves = append(leaves, "einverstanden.verlaesst.bericht")
+	}
 	items := make([][]Span, 0, len(leaves))
 	for _, k := range leaves {
 		items = append(items, Rich(t.k(k)))
@@ -412,7 +440,11 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	ready := s.Phases[PageEinverstanden] == PhaseDone
 	ja := t.action(ActEinverstanden, "einverstanden.ja", true)
 	ja.Disabled = !ready
-	vm.Actions = append(vm.Actions, t.action(ActAbbrechen, "einverstanden.nein", false), ja)
+	vm.Actions = append(vm.Actions, t.action(ActAbbrechen, "einverstanden.nein", false))
+	if s.Phases[PageEinverstanden] == PhaseFailed { // the -WhatIf pass failed: its note asks for another try
+		vm.Actions = append(vm.Actions, t.action(ActNochmals, "common.nochmals", false))
+	}
+	vm.Actions = append(vm.Actions, ja)
 	if s.Phases[PageEinverstanden] == PhaseStopped {
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "einverstanden.abgebrochen", nil))
 		vm.Actions = []Action{t.action(ActSchliessen, "common.schliessen", true)}
@@ -440,6 +472,14 @@ func buildProgramme(t *tr, s *State, vm *ViewModel) {
 	case "admin":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "programme.uac", nil), t.picture("uac-ja"),
 			t.para(BlockText, "programme.uac_taskleiste", nil), t.picture("uac-taskleiste"))
+	case "ohne_admin":
+		// The machine part is not built in this version: the page names what waits for it.
+		names := rowNames(t, s.Programmes.Missing)
+		if len(names) == 0 {
+			names = []string{t.k("programme.admin_teile")}
+		}
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "programme.admin_nicht_gebaut",
+			map[string]string{"liste": strings.Join(names, ", ")}))
 	case "done":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "programme.fertig", nil))
 	}
@@ -458,9 +498,27 @@ func buildJulesLocal(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("jules_local.titel")
 	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "jules_local.text", nil))
 	appendProgress(t, s, PageJulesLocal, vm)
-	if s.Phases[PageJulesLocal] == PhaseDone {
+	// Claude is connected once step 50 has checked her key against JS-MCP; it runs on page 7, after her vault is
+	// there, so the line shows where that check passed.
+	if s.Phases[PageJulesLocal] == PhaseDone && s.MCPConnected {
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "jules_local.verbunden", nil))
 	}
+}
+
+// rowNames are the catalog's names of engine row ids; an id without one goes to the log, never to the page.
+func rowNames(t *tr, ids []string) []string {
+	var names, unnamed []string
+	for _, id := range ids {
+		if n, ok := t.v.RowLabel(id); ok {
+			names = append(names, n)
+		} else {
+			unnamed = append(unnamed, id)
+		}
+	}
+	if len(unnamed) > 0 {
+		logUnknown(PageProgramme, unnamed)
+	}
+	return names
 }
 
 func buildProfil(t *tr, s *State, vm *ViewModel) {
@@ -478,6 +536,10 @@ func buildProfil(t *tr, s *State, vm *ViewModel) {
 		vm.Actions = append(vm.Actions, t.action(ActZweiGeraeteOK, "profil.zwei_geraete_ok", true))
 	case "github":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "profil.github", nil), t.picture("github-anmelden"))
+		if s.Profil.Code != "" {
+			vm.Blocks = append(vm.Blocks, t.para(BlockText, "profil.github_code",
+				map[string]string{"code": s.Profil.Code, "url": s.Profil.URL}))
+		}
 	case "klon":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "profil.klon", map[string]string{"ordner": folder, "groesse": size}))
 	case "umgebung":
@@ -486,6 +548,9 @@ func buildProfil(t *tr, s *State, vm *ViewModel) {
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "profil.einrichtung", nil))
 	case "fertig":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "profil.fertig", nil))
+		if s.MCPConnected {
+			vm.Blocks = append(vm.Blocks, t.note(ToneOK, "jules_local.verbunden", nil))
+		}
 	}
 	appendProgress(t, s, PageProfil, vm)
 }
@@ -511,6 +576,11 @@ func buildClaude(t *tr, s *State, vm *ViewModel) {
 
 func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fernwartung.titel")
+	if s.Support.Step == "nicht_gebaut" {
+		// Not built in this version: the page says so, and there is nothing set up to remove.
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.nicht_gebaut", nil))
+		return
+	}
 	switch s.Support.Step {
 	case "falsches_netz":
 		vm.Blocks = append(vm.Blocks, t.note(ToneStop, "fernwartung.falsches_netz", nil))
@@ -560,12 +630,43 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 	if s.Fertig.LogPath != "" {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "common.protokoll", map[string]string{"pfad": s.Fertig.LogPath}))
 	}
-	vm.Blocks = append(vm.Blocks, t.group("fertig.loeschen_frage"))
-	vm.Actions = append(vm.Actions,
-		Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: true},
-		Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true},
-		t.action(ActLoeschenNein, "fertig.loeschen_nein", false),
-		t.action(ActLoeschenJa, "fertig.loeschen_ja", true))
+	// «Rückgängig machen»: the rows of its -Uninstall pass, while it runs and after.
+	if s.Undo != "" && s.Undo != "liste" {
+		appendProgress(t, s, PageFertig, vm)
+	}
+	undo := Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: true, Disabled: s.Undo == "laeuft"}
+	vm.Actions = append(vm.Actions, undo)
+	if !s.NoReport {
+		vm.Actions = append(vm.Actions, Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true})
+	}
+	if s.Fertig.CanDelete {
+		vm.Blocks = append(vm.Blocks, t.group("fertig.loeschen_frage"))
+		vm.Actions = append(vm.Actions,
+			t.action(ActLoeschenNein, "fertig.loeschen_nein", false),
+			t.action(ActLoeschenJa, "fertig.loeschen_ja", true))
+	} else {
+		// No installed copy yet: the download is what «Rückgängig machen» runs from later, so it stays.
+		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.installer_behalten", nil))
+		vm.Actions = append(vm.Actions, t.action(ActSchliessen, "common.schliessen", true))
+	}
+	if s.Undo == "liste" {
+		var rows []Row
+		if pr, ok := s.Progress[PageFertig]; ok {
+			var unknown []string
+			rows, unknown = pr.Rows(t.v)
+			if len(unknown) > 0 {
+				logUnknown(PageFertig, unknown)
+			}
+		}
+		vm.Dialog = &Dialog{
+			Spans:  Rich(t.k("rueckgaengig.frage")),
+			Blocks: []Block{{Kind: BlockList, Rows: rows}},
+			Actions: []Action{
+				t.action(ActRueckgaengigNein, "common.abbrechen", false),
+				t.action(ActRueckgaengigJa, "common.rueckgaengig", true),
+			},
+		}
+	}
 }
 
 func appendProgress(t *tr, s *State, page PageID, vm *ViewModel) {

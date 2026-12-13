@@ -1,0 +1,1025 @@
+package stages
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/downloads"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/keystore"
+	"github.com/Jules-Solutions/jules-installer/internal/profile"
+	"github.com/Jules-Solutions/jules-installer/internal/secret"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
+)
+
+// afterProfile is a profile.json with the four profile steps, in an order other than their numbers.
+func afterProfile(twoMachines bool) string {
+	tm := "false"
+	if twoMachines {
+		tm = "true"
+	}
+	return `{"v":1,"client":"beispiel","name":"Anna","address":"du",` +
+		`"vault":{"mode":"clone","repo":"Beispiel/Beispiel.Life","dir":"%BEISPIEL_VAULT%","two_machines":` + tm + `},` +
+		`"steps":[{"id":"70","script":"setup/steps/70-Install-Launcher.ps1"},` +
+		`{"id":"30","script":"setup/steps/30-New-Vault.ps1","args":{"Mode":"clone"}},` +
+		`{"id":"60","script":"setup/steps/60-Install-Terminal.ps1"},` +
+		`{"id":"40","script":"setup/steps/40-Set-ClaudeConfig.ps1"}],` +
+		`"texts":"i18n/profile.de.toml","support":{"offer":true,"modes":["auf-anfrage"]},` +
+		`"settings":{"LauncherName":"js","ShortcutName":"Beispiel","PlatformKeyEnv":"JULES_API_KEY"}}`
+}
+
+// zipOf is a zip of files, by name.
+func zipOf(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		w, err := zw.Create(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(files[n])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// afterBundle is her bundle as page 2 holds it, with a true sha256.
+func afterBundle(t *testing.T, pj string, extra map[string]string) *downloads.Bundle {
+	t.Helper()
+	files := map[string]string{"profile.json": pj, "clients/beispiel.psd1": psd1,
+		"setup/profile/Protocol.ps1": "# protocol", "i18n/profile.de.toml": "",
+		"setup/steps/30-New-Vault.ps1": "# 30", "setup/steps/40-Set-ClaudeConfig.ps1": "# 40",
+		"setup/steps/60-Install-Terminal.ps1": "# 60", "setup/steps/70-Install-Launcher.ps1": "# 70"}
+	for k, v := range extra {
+		files[k] = v
+	}
+	data := zipOf(t, files)
+	p, err := profile.Parse([]byte(pj))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &downloads.Bundle{Zip: data, Sha256: hashBytes(data), Profile: p, Version: "1"}
+}
+
+// fakeRunner answers each step by its id and mode with scripted lines and an exit code, and records the runs.
+type fakeRunner struct {
+	mu    sync.Mutex
+	out   map[string][]string // by mode(step)
+	exit  map[string]int
+	runs  []Step
+	block map[string]chan struct{} // a step that waits until the channel closes or the run ends
+}
+
+// mode is a step's id with -Uninstall as "u" and -WhatIf as "w": "30", "30w", "30u", "30uw".
+func mode(s Step) string {
+	m := s.ID
+	if slices.Contains(s.Args, "-Uninstall") {
+		m += "u"
+	}
+	if slices.Contains(s.Args, "-WhatIf") {
+		m += "w"
+	}
+	return m
+}
+
+func (f *fakeRunner) RunStep(ctx context.Context, s Step, line func(string)) (int, string, error) {
+	f.mu.Lock()
+	f.runs = append(f.runs, s)
+	out, exit, wait := f.out[mode(s)], f.exit[mode(s)], f.block[mode(s)]
+	f.mu.Unlock()
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return 0, "", ctx.Err()
+		}
+	}
+	for _, l := range out {
+		line(l)
+	}
+	return exit, "", nil
+}
+
+func (f *fakeRunner) Lib() (string, error) { return `C:\engine\lib`, nil }
+
+func (f *fakeRunner) modes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var m []string
+	for _, s := range f.runs {
+		m = append(m, mode(s))
+	}
+	return m
+}
+
+func (f *fakeRunner) run(m string) (Step, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.runs {
+		if mode(s) == m {
+			return s, true
+		}
+	}
+	return Step{}, false
+}
+
+// newSetup is the shared part of the stages: her bundle in memory, the state record and the profile folder in a
+// temp folder, her key's item found as op://v/i/f.
+func newSetup(t *testing.T, b *downloads.Bundle) (*Setup, string) {
+	t.Helper()
+	dir := t.TempDir()
+	state := filepath.Join(dir, "setup-state.json")
+	s := &Setup{
+		Profiles: func() (string, error) { return filepath.Join(dir, "profile"), nil },
+		Memory:   func() *downloads.Bundle { return b },
+		FindKey:  func(context.Context) (keystore.Ref, error) { return "op://v/i/f", nil },
+		State:    func() (string, error) { return state, nil },
+	}
+	return s, state
+}
+
+func stagesOf(t *testing.T, state string) map[string]string {
+	t.Helper()
+	r, err := setupstate.Read(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Stages
+}
+
+// Her bundle goes to disk once she signed in and comes back from disk in a resumed run: each file is checked again
+// and a changed one written back; a member outside the bundle refuses the whole bundle.
+func TestBundleOnDisk(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "profile")
+	b := afterBundle(t, afterProfile(false), nil)
+	d, err := Unpack(base, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(d.Root, "setup", "steps", "30-New-Vault.ps1")); err != nil || string(got) != "# 30" {
+		t.Fatalf("step 30 unpacked as %q, %v", got, err)
+	}
+	if _, err := os.Stat(d.Client); err != nil {
+		t.Errorf("her client file: %v", err)
+	}
+	// A resumed run: nothing in memory. A changed script is written back from the zip.
+	if err := os.WriteFile(filepath.Join(d.Root, "setup", "steps", "30-New-Vault.ps1"), []byte("# changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Step 50 wrote her key's reference into the client file: it stays.
+	if err := os.WriteFile(d.Client, []byte("PlatformKeyRef = 'op://v/i/f'"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	again, err := LoadOnDisk(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Root != d.Root || again.Profile.Client != "beispiel" || again.Sha256 != b.Sha256 {
+		t.Errorf("loaded %+v, want the bundle of %s", again, d.Root)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d.Root, "setup", "steps", "30-New-Vault.ps1")); string(got) != "# 30" {
+		t.Errorf("a changed step stays %q", got)
+	}
+	if got, _ := os.ReadFile(d.Client); !strings.Contains(string(got), "op://v/i/f") {
+		t.Errorf("her client file was rewritten: %q", got)
+	}
+	// No bundle of an earlier run.
+	if _, err := LoadOnDisk(t.TempDir()); !errors.Is(err, ErrNoBundleOnDisk) {
+		t.Errorf("empty folder: %v, want ErrNoBundleOnDisk", err)
+	}
+	// A member outside the bundle.
+	evil := afterBundle(t, afterProfile(false), map[string]string{"../evil.ps1": "# outside"})
+	if _, err := Unpack(filepath.Join(t.TempDir(), "profile"), evil); err == nil {
+		t.Error("a bundle with ../evil.ps1 unpacked")
+	}
+	// A bundle whose bytes are not its sha256.
+	bad := afterBundle(t, afterProfile(false), nil)
+	bad.Sha256 = strings.Repeat("0", 64)
+	if _, err := Unpack(filepath.Join(t.TempDir(), "profile"), bad); err == nil {
+		t.Error("a bundle that does not match its sha256 unpacked")
+	}
+}
+
+// Page 7 runs the profile's steps and step 50 in their number order, each with the protocol's arguments; page 4's
+// pass runs the same list with -WhatIf, step 50 without -KeyItem. A profile argument that would set one of the
+// protocol's own parameters, or a script outside the bundle, refuses the list.
+func TestProfilStepsOrder(t *testing.T) {
+	d, err := Unpack(filepath.Join(t.TempDir(), "profile"), afterBundle(t, afterProfile(false), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := profilSteps(d, `C:\engine\lib`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, s := range steps {
+		ids = append(ids, s.ID)
+	}
+	if !slices.Equal(ids, []string{"30", "40", "50", "60", "70"}) {
+		t.Fatalf("order %v, want 30 40 50 60 70", ids)
+	}
+	s30 := steps[0]
+	if s30.File != filepath.Join(d.Root, "setup", "steps", "30-New-Vault.ps1") || argAfter(s30.Args, "-EngineLib") != `C:\engine\lib` ||
+		argAfter(s30.Args, "-ProfileJson") != d.ProfileJSON() || argAfter(s30.Args, "-Client") != d.Client || argAfter(s30.Args, "-Mode") != "clone" {
+		t.Errorf("step 30: %+v", s30)
+	}
+	s50 := steps[2]
+	if s50.Script != step50 || argAfter(s50.Args, "-KeyItem") != keystore.ItemTitle || !slices.Contains(s50.Args, "-TestKey") {
+		t.Errorf("step 50: %+v", s50)
+	}
+	plan, err := profilSteps(d, `C:\engine\lib`, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range plan {
+		if !slices.Contains(s.Args, "-WhatIf") || slices.Contains(s.Args, "-KeyItem") || slices.Contains(s.Args, "-TestKey") {
+			t.Errorf("-WhatIf pass: step %s %v", s.ID, s.Args)
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(afterProfile(false), `"args":{"Mode":"clone"}`, `"args":{"Force":"true"}`, 1),
+		strings.Replace(afterProfile(false), `setup/steps/60-Install-Terminal.ps1`, `../60.ps1`, 1),
+		strings.Replace(afterProfile(false), `setup/steps/60-Install-Terminal.ps1`, `setup/steps/61-Missing.ps1`, 1),
+	} {
+		db, err := Unpack(filepath.Join(t.TempDir(), "profile"), afterBundle(t, bad, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := profilSteps(db, `C:\engine\lib`, false); err == nil {
+			t.Errorf("profile refused nothing: %s", bad)
+		}
+	}
+}
+
+// A stage after her consent is marked partial before its first step and with its own mark after its last; a stage
+// that fails, or is killed mid-step, keeps partial, and a restart resumes there (the task's definition of done).
+func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
+	order := []gui.PageID{gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude, gui.PageFernwartung, gui.PageFertig}
+	for kill := range order {
+		setup, state := newSetup(t, nil)
+		if _, err := setupstate.Update(state, func(r *setupstate.Record) error {
+			r.Consent = setupstate.NewConsent(time.Now(), "cafe01", setupstate.SupportOnRequest, true)
+			r.Stages[string(gui.PageEinverstanden)] = StageDone
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		d := &Driver{Setup: setup}
+		for i, page := range order {
+			st := &stubStage{mark: StageDone}
+			if i == kill {
+				st.block = true
+			}
+			d.setStage(page, st)
+		}
+		for i, page := range order[:kill+1] {
+			c, cancel := context.WithCancel(context.Background())
+			st := d.stage(page).(*stubStage)
+			done := make(chan error, 1)
+			go func() { done <- d.enterStage(c, page, st, nil) }()
+			if i == kill {
+				<-st.entered
+				if got := stagesOf(t, state)[string(page)]; got != StagePartial {
+					t.Errorf("kill at %s: mark %q while its step runs, want partial", page, got)
+				}
+				cancel() // the program is killed mid-step
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Errorf("kill at %s: %v", page, err)
+				}
+				break
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			cancel()
+		}
+		rec, err := setupstate.Read(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, err := ResumePage(rec)
+		if err != nil || at != order[kill] {
+			t.Errorf("killed at %s: resumes at %q (%v); stages %v", order[kill], at, err, rec.Stages)
+		}
+	}
+}
+
+// stubStage blocks when told to, until its run ends, and answers with its mark.
+type stubStage struct {
+	mark    string
+	block   bool
+	entered chan struct{}
+}
+
+func (s *stubStage) Enter(ctx context.Context, _ PageUpdater) (string, error) {
+	if s.block {
+		close(s.entered)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return s.mark, nil
+}
+
+func (s *stubStage) Act(context.Context, string, string, PageUpdater) (bool, error) {
+	return false, nil
+}
+
+func (d *Driver) setStage(page gui.PageID, s *stubStage) {
+	s.entered = make(chan struct{})
+	switch page {
+	case gui.PageProgramme:
+		d.Programmes = s
+	case gui.PageJulesLocal:
+		d.JulesLocal = s
+	case gui.PageProfil:
+		d.Profil = s
+	case gui.PageClaude:
+		d.Claude = s
+	case gui.PageFernwartung:
+		d.Support = s
+	case gui.PageFertig:
+		d.Fertig = s
+	}
+}
+
+// --resume starts at the first page after her consent not marked done; page 9 only when she chose support; all
+// done: page 10. Without her consent there is nothing to resume.
+func TestResumePage(t *testing.T) {
+	consent := func(support string) *setupstate.Consent {
+		return setupstate.NewConsent(time.Now(), "cafe01", support, true)
+	}
+	done := func(pages ...gui.PageID) map[string]string {
+		m := map[string]string{string(gui.PageEinverstanden): StageDone}
+		for _, p := range pages {
+			m[string(p)] = StageDone
+		}
+		return m
+	}
+	for _, c := range []struct {
+		name string
+		rec  setupstate.Record
+		want gui.PageID
+	}{
+		{"nothing after consent", setupstate.Record{Consent: consent(setupstate.SupportOnRequest), Stages: done()}, gui.PageProgramme},
+		{"partial programme", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: map[string]string{"einverstanden": StageDone, "programme": StagePartial}}, gui.PageProgramme},
+		{"to claude", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil)}, gui.PageClaude},
+		{"support chosen", setupstate.Record{Consent: consent(setupstate.SupportStanding),
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, gui.PageFernwartung},
+		{"no support", setupstate.Record{Consent: consent(setupstate.SupportNone),
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, gui.PageFertig},
+		{"all done", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: done(AfterConsent...)}, gui.PageFertig},
+	} {
+		got, err := ResumePage(c.rec)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q, %v; want %s", c.name, got, err, c.want)
+		}
+	}
+	if _, err := ResumePage(setupstate.Record{Stages: done(gui.PageProgramme)}); !errors.Is(err, ErrNothingToResume) {
+		t.Errorf("no consent: %v", err)
+	}
+	if _, err := ResumePage(setupstate.Record{Consent: consent(setupstate.SupportNone), Stages: map[string]string{}}); !errors.Is(err, ErrNothingToResume) {
+		t.Errorf("consent without page 4 marked done: %v", err)
+	}
+}
+
+// machineLine is a line of step 20 naming a package for the machine scope.
+func machineLine(id string) string {
+	return js("20", "plan", id, "engine.20.installieren", map[string]string{"scope": "Machine"})
+}
+
+// Page 5: the 1Password app and CLI first, her key into 1Password, then steps 10 and 20 in her scope. The machine
+// part is not built in this version: the page names what waits for it, and the stage is partial.
+func TestProgrammeStage(t *testing.T) {
+	b := afterBundle(t, afterProfile(false), nil)
+	setup, _ := newSetup(t, b)
+	r := &fakeRunner{out: map[string][]string{
+		"20": {js("20", "change", "git", "engine.20.installiert", nil), machineLine("node"), machineLine("tailscale")},
+	}}
+	key := secret.New([]byte("dck_stage_test_key"))
+	var stored keystore.Ref
+	k := &KeyStage{Store: &keystore.Fake{}, Poll: time.Millisecond, Key: func() *secret.Secret { return key },
+		Forget: key.Wipe, Stored: func(ref keystore.Ref) { stored = ref }}
+	p := &ProgrammeStage{Steps: r, Setup: setup, Key: k, ProgramInstalled: func() bool { return true }}
+	u := newLineUpdater()
+	mark, err := p.Enter(ctx(t), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mark != StagePartial || u.st.Programmes.Part != "ohne_admin" || !slices.Equal(u.st.Programmes.Missing, []string{"node", "tailscale"}) {
+		t.Errorf("mark %q, part %q, missing %v; want partial, ohne_admin, node and tailscale", mark, u.st.Programmes.Part, u.st.Programmes.Missing)
+	}
+	if got := r.modes(); !slices.Equal(got, []string{"20", "10", "20"}) {
+		t.Errorf("steps %v, want 20 (1Password), 10, 20", got)
+	}
+	if first := r.runs[0]; argAfter(first.Args, "-Only") != "1password,op" {
+		t.Errorf("5a runs step 20 with %v, want -Only 1password,op", first.Args)
+	}
+	if stored == "" || !key.Empty() {
+		t.Errorf("5a: stored %q, key wiped %v", stored, key.Empty())
+	}
+	// Nothing for the machine: done.
+	r2 := &fakeRunner{}
+	p2 := &ProgrammeStage{Steps: r2, Setup: setup, ProgramInstalled: func() bool { return true }}
+	none := newLineUpdater()
+	none.st.Consent.Support = gui.SupportNone // support chosen needs the machine part too
+	if mark, err := p2.Enter(ctx(t), none); err != nil || mark != StageDone {
+		t.Errorf("no machine part: %q, %v; want done", mark, err)
+	}
+	// A failed step fails the page.
+	r3 := &fakeRunner{exit: map[string]int{"10": 1}}
+	p3 := &ProgrammeStage{Steps: r3, Setup: setup, ProgramInstalled: func() bool { return true }}
+	if _, err := p3.Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrStepFailed) {
+		t.Errorf("step 10 failed: %v, want ErrStepFailed", err)
+	}
+}
+
+// fakeElevated answers the machine part.
+type fakeElevated struct {
+	cancelled bool
+	got       MachineNeeds
+}
+
+func (f *fakeElevated) Run(_ context.Context, need MachineNeeds, _ func(string)) (bool, error) {
+	f.got = need
+	return f.cancelled, nil
+}
+
+// With the elevated phase (part 2): done when it runs; when she says no at the prompt, the page waits for «Später
+// mit Administrator» and the stage is partial.
+func TestProgrammeMachinePart(t *testing.T) {
+	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	r := &fakeRunner{out: map[string][]string{"20": {machineLine("node")}}}
+	m := &fakeElevated{}
+	p := &ProgrammeStage{Steps: r, Setup: setup, Machine: m, ProgramInstalled: func() bool { return true }}
+	u := newLineUpdater()
+	u.st.Consent.Support = gui.SupportOnRequest
+	if mark, err := p.Enter(ctx(t), u); err != nil || mark != StageDone {
+		t.Errorf("elevated phase ran: %q, %v", mark, err)
+	}
+	if !slices.Equal(m.got.Packages, []string{"node"}) || m.got.Support != gui.SupportOnRequest {
+		t.Errorf("the elevated phase got %+v", m.got)
+	}
+	no := &ProgrammeStage{Steps: r, Setup: setup, Machine: &fakeElevated{cancelled: true}, ProgramInstalled: func() bool { return true }}
+	u2 := newLineUpdater()
+	res := make(chan string, 1)
+	c := ctx(t)
+	go func() { mark, _ := no.Enter(c, u2); res <- mark }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		u2.mu.Lock()
+		waiting := u2.st.Programmes.AdminCancelled
+		u2.mu.Unlock()
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the page never offered «Später mit Administrator»")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if handled, err := no.Act(ctx(t), gui.ActSpaeter, "", u2); !handled || err != nil {
+		t.Fatalf("Später: %v %v", handled, err)
+	}
+	if mark := <-res; mark != StagePartial {
+		t.Errorf("without the admin: %q, want partial", mark)
+	}
+}
+
+// Page 6: step 45 from the logged-in download; her key comes from 1Password through op run, as a reference, never
+// as a value on the step's arguments.
+func TestJulesLocalStage(t *testing.T) {
+	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	r := &fakeRunner{}
+	j := &JulesLocalStage{Steps: r, Setup: setup, APIURL: "https://api.jules.solutions/"}
+	if mark, err := j.Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone {
+		t.Fatalf("%q, %v", mark, err)
+	}
+	s, ok := r.run("45")
+	if !ok {
+		t.Fatal("step 45 did not run")
+	}
+	if argAfter(s.Args, "-Channel") != "https://api.jules.solutions/api/vault/jules-local" || argAfter(s.Args, "-KeyEnv") != keyEnv {
+		t.Errorf("step 45 args %v", s.Args)
+	}
+	if s.Refs[keyEnv] != "op://v/i/f" {
+		t.Errorf("step 45 refs %v, want %s from 1Password", s.Refs, keyEnv)
+	}
+	// Without her key in 1Password the page fails before any step.
+	setup2, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	setup2.FindKey = func(context.Context) (keystore.Ref, error) { return "", nil }
+	r2 := &fakeRunner{}
+	if _, err := (&JulesLocalStage{Steps: r2, Setup: setup2}).Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrNoKeyRef) || len(r2.modes()) > 0 {
+		t.Errorf("no key: %v, runs %v", err, r2.modes())
+	}
+}
+
+// fakeGitHub answers the sign-in and the last commit.
+type fakeGitHub struct {
+	mu       sync.Mutex
+	signedIn bool
+	signIns  int
+	at       time.Time
+}
+
+func (g *fakeGitHub) SignedIn(context.Context) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.signedIn, nil
+}
+
+func (g *fakeGitHub) SignIn(_ context.Context, show func(code, url string)) error {
+	show("ABCD-1234", GitHubDevice)
+	g.mu.Lock()
+	g.signedIn = true
+	g.signIns++
+	g.mu.Unlock()
+	return nil
+}
+
+func (g *fakeGitHub) LastCommit(context.Context, string) (time.Time, error) { return g.at, nil }
+
+type fakeGit struct {
+	branch string
+	clean  bool
+}
+
+func (g fakeGit) Status(context.Context, string) (string, bool, error) { return g.branch, g.clean, nil }
+
+// Page 7 for a client with two machines: before the clone, her GitHub sign-in, then the date of origin's last
+// commit, and nothing runs until her «Erledigt, weiter»; then 30, 40, 50, 60 and 70, and done when git is clean on
+// main.
+func TestProfilTwoMachines(t *testing.T) {
+	vault := filepath.Join(t.TempDir(), "Beispiel.Life")
+	t.Setenv("BEISPIEL_VAULT", vault)
+	setup, _ := newSetup(t, afterBundle(t, afterProfile(true), nil))
+	r := &fakeRunner{out: map[string][]string{"50": {js("50", "check", "js-mcp", "engine.50.mcp_mit_schluessel", map[string]string{"code": "200"})}}}
+	gh := &fakeGitHub{at: time.Date(2026, 12, 12, 18, 5, 0, 0, time.UTC)}
+	p := &ProfilStage{Steps: r, Setup: setup, GitHub: gh, Git: fakeGit{"main", true}}
+	u := newLineUpdater()
+	res := make(chan error, 1)
+	var mark string
+	c := ctx(t)
+	go func() {
+		m, err := p.Enter(c, u)
+		mark = m
+		res <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		u.mu.Lock()
+		step, date := u.st.Profil.Step, u.st.Profil.OriginDate
+		u.mu.Unlock()
+		if step == "zwei_geraete" {
+			if date != formatDate(gh.at) || date == "" {
+				t.Errorf("origin date %q, want %q", date, formatDate(gh.at))
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("page 7 never asked about the other machine")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	gh.mu.Lock()
+	signIns := gh.signIns
+	gh.mu.Unlock()
+	if signIns != 1 {
+		t.Errorf("GitHub sign-ins %d before the date, want 1", signIns)
+	}
+	if got := r.modes(); len(got) > 0 {
+		t.Errorf("steps ran before her «Erledigt, weiter»: %v", got)
+	}
+	if handled, err := p.Act(ctx(t), gui.ActZweiGeraeteOK, "", u); !handled || err != nil {
+		t.Fatal(handled, err)
+	}
+	if err := <-res; err != nil {
+		t.Fatal(err)
+	}
+	if got := r.modes(); !slices.Equal(got, []string{"30", "40", "50", "60", "70"}) {
+		t.Errorf("steps %v, want 30 40 50 60 70", got)
+	}
+	if mark != StageDone || u.st.Profil.Step != "fertig" || !u.st.MCPConnected {
+		t.Errorf("mark %q, step %q, connected %v", mark, u.st.Profil.Step, u.st.MCPConnected)
+	}
+}
+
+// Without two machines, or once her vault is cloned, page 7 asks nothing; git not clean on main fails the page.
+func TestProfilWithoutTheQuestion(t *testing.T) {
+	vault := filepath.Join(t.TempDir(), "Beispiel.Life")
+	t.Setenv("BEISPIEL_VAULT", vault)
+	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	r := &fakeRunner{}
+	gh := &fakeGitHub{signedIn: true}
+	p := &ProfilStage{Steps: r, Setup: setup, GitHub: gh, Git: fakeGit{"main", true}}
+	if mark, err := p.Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone {
+		t.Errorf("one machine: %q, %v", mark, err)
+	}
+	// Two machines, but the clone is there (a resumed run): no question.
+	if err := os.MkdirAll(filepath.Join(vault, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setup2, _ := newSetup(t, afterBundle(t, afterProfile(true), nil))
+	p2 := &ProfilStage{Steps: &fakeRunner{}, Setup: setup2, GitHub: &fakeGitHub{}, Git: fakeGit{"main", true}}
+	if mark, err := p2.Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone {
+		t.Errorf("cloned already: %q, %v", mark, err)
+	}
+	// Not clean.
+	u := newLineUpdater()
+	p3 := &ProfilStage{Steps: &fakeRunner{}, Setup: setup, GitHub: gh, Git: fakeGit{"main", false}}
+	if mark, err := p3.Enter(ctx(t), u); err != nil || mark != StagePartial || u.last() != gui.PhaseFailed {
+		t.Errorf("dirty vault: %q, %v, phase %v; want partial and failed", mark, err, u.last())
+	}
+	if u.st.Notes[gui.PageProfil].Key != noteProfilNichtSauber {
+		t.Errorf("note %+v", u.st.Notes[gui.PageProfil])
+	}
+}
+
+// fakeClaude answers `claude mcp list` from a script, one answer per call, the last one again.
+type fakeClaude struct {
+	mu      sync.Mutex
+	opened  [][]string
+	answers []map[string]bool
+	calls   int
+	refs    map[string]string
+}
+
+func (c *fakeClaude) Open(_ string, argv []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.opened = append(c.opened, argv)
+	return nil
+}
+
+func (c *fakeClaude) Servers(_ context.Context, _ string, refs map[string]string) (map[string]bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refs = refs
+	a := c.answers[min(c.calls, len(c.answers)-1)]
+	c.calls++
+	return a, nil
+}
+
+// Page 8 opens the terminal through her launcher and waits until JS-MCP and jules-local are both connected; the
+// check gets her key as a reference under the profile's variable name.
+func TestClaudeStage(t *testing.T) {
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	shim := filepath.Join(local, "JulesSolutions", "bin", "js.cmd")
+	if err := os.MkdirAll(filepath.Dir(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("@echo off"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEISPIEL_VAULT", t.TempDir())
+	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	cl := &fakeClaude{answers: []map[string]bool{{"JS-MCP": true, "jules-local": false}, {"JS-MCP": true, "jules-local": true}}}
+	c := &ClaudeStage{Setup: setup, Claude: cl, Poll: time.Millisecond}
+	u := newLineUpdater()
+	if mark, err := c.Enter(ctx(t), u); err != nil || mark != StageDone {
+		t.Fatalf("%q, %v", mark, err)
+	}
+	if len(cl.opened) != 1 || !slices.Equal(cl.opened[0], []string{shim, "claude"}) {
+		t.Errorf("terminal %v, want her launcher's claude", cl.opened)
+	}
+	if cl.calls != 2 || cl.refs["JULES_API_KEY"] != "op://v/i/f" {
+		t.Errorf("calls %d, refs %v", cl.calls, cl.refs)
+	}
+	for _, s := range u.st.Servers {
+		if !s.Checked || !s.Connected {
+			t.Errorf("server %+v", s)
+		}
+	}
+	// «Nochmals versuchen» asks again and opens no second terminal; a server that never connects fails the page.
+	never := &ClaudeStage{Setup: setup, Claude: &fakeClaude{answers: []map[string]bool{{"JS-MCP": true}}}, Poll: time.Millisecond, Wait: 20 * time.Millisecond}
+	if _, err := never.Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrNotConnected) {
+		t.Errorf("never connected: %v", err)
+	}
+	if _, err := c.Enter(ctx(t), newLineUpdater()); err != nil || len(cl.opened) != 1 {
+		t.Errorf("again: %v, terminals %d", err, len(cl.opened))
+	}
+}
+
+func TestParseMCPList(t *testing.T) {
+	out := "Checking MCP server health...\r\n\r\nJS-MCP: https://api.jules.solutions/mcp (HTTP) - ✓ Connected\r\n" +
+		"jules-local: C:\\Users\\anna\\.local\\bin\\jules-mcp.exe  - ✗ Failed to connect\r\nother: x - ✓ Connected\r\n"
+	got := parseMCPList(out)
+	if !got["JS-MCP"] || got["jules-local"] || !got["other"] || len(got) != 3 {
+		t.Errorf("parsed %v", got)
+	}
+}
+
+// «Rückgängig machen»: first the list (-Uninstall -WhatIf), then her second click reverts, both in reverse step
+// order; step 30 never gets -Force, so her vault and her repository stay; the marks after her consent go once every
+// step reverted, and a failed step does not stop the others.
+func TestUndoReverseOrder(t *testing.T) {
+	setup, state := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	for _, p := range append([]gui.PageID{gui.PageEinverstanden}, AfterConsent...) {
+		if err := setup.Mark(p, StageDone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marked := len(AfterConsent) + 1
+	r := &fakeRunner{out: map[string][]string{"45uw": {js("45", "plan", "jules-local", "engine.45.installieren", nil)}}}
+	f := &FertigStage{Steps: r, Setup: setup}
+	u := newLineUpdater()
+	if handled, err := f.Act(ctx(t), gui.ActRueckgaengig, "", u); !handled || err != nil {
+		t.Fatal(handled, err)
+	}
+	want := []string{"70", "60", "50", "45", "40", "30", "20", "10"}
+	var w []string
+	for _, id := range want {
+		w = append(w, id+"uw")
+	}
+	if got := r.modes(); !slices.Equal(got, w) {
+		t.Errorf("the list ran %v, want %v", got, w)
+	}
+	if u.st.Undo != "liste" || len(stagesOf(t, state)) != marked {
+		t.Errorf("after the list: undo %q, stages %v; want the list and nothing changed", u.st.Undo, stagesOf(t, state))
+	}
+	r.runs = nil
+	if handled, err := f.Act(ctx(t), gui.ActRueckgaengigJa, "", u); !handled || err != nil {
+		t.Fatal(handled, err)
+	}
+	var wu []string
+	for _, id := range want {
+		wu = append(wu, id+"u")
+	}
+	if got := r.modes(); !slices.Equal(got, wu) {
+		t.Errorf("the revert ran %v, want %v", got, wu)
+	}
+	for _, s := range r.runs {
+		if slices.Contains(s.Args, "-Force") {
+			t.Errorf("step %s ran with -Force", s.ID)
+		}
+	}
+	if got := stagesOf(t, state); u.st.Undo != "fertig" || len(got) != 1 || got[string(gui.PageEinverstanden)] != StageDone {
+		t.Errorf("after the revert: undo %q, stages %v; want fertig and only her consent's mark", u.st.Undo, got)
+	}
+	// A failed step: the others still run, the marks stay, the page says which.
+	for _, p := range AfterConsent {
+		if err := setup.Mark(p, StageDone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r2 := &fakeRunner{exit: map[string]int{"50u": 1}}
+	f2 := &FertigStage{Steps: r2, Setup: setup}
+	u2 := newLineUpdater()
+	if _, err := f2.Act(ctx(t), gui.ActRueckgaengigJa, "", u2); err != nil {
+		t.Fatal(err)
+	}
+	if got := r2.modes(); !slices.Equal(got, wu) {
+		t.Errorf("after a failure the revert ran %v, want all of %v", got, wu)
+	}
+	if u2.st.Undo != "teilweise" || u2.st.Notes[gui.PageFertig].Vars["schritte"] != "50" || len(stagesOf(t, state)) != marked {
+		t.Errorf("failed step: undo %q, note %+v, stages %v", u2.st.Undo, u2.st.Notes[gui.PageFertig], stagesOf(t, state))
+	}
+	// Nothing recorded: the list says so instead of an empty dialog.
+	f3 := &FertigStage{Steps: &fakeRunner{}, Setup: setup}
+	u3 := newLineUpdater()
+	if _, err := f3.Act(ctx(t), gui.ActRueckgaengig, "", u3); err != nil {
+		t.Fatal(err)
+	}
+	if u3.st.Undo != "" || u3.st.Notes[gui.PageFertig].Key != noteUndoNichts {
+		t.Errorf("nothing to revert: undo %q, note %+v", u3.st.Undo, u3.st.Notes[gui.PageFertig])
+	}
+}
+
+// Page 10: the download may go only with the installed copy there and the program running from her Downloads; it
+// goes to the Recycle Bin, never deleted.
+func TestFertigDeletesOnlyHerDownload(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BEISPIEL_VAULT", filepath.Join(home, "Beispiel.Life"))
+	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	exe := filepath.Join(home, "Downloads", "Jules-Solutions-Installer.exe")
+	var recycled []string
+	installed := false
+	f := &FertigStage{Steps: &fakeRunner{}, Setup: setup, Installer: exe, LogPath: `C:\log.txt`,
+		ProgramInstalled: func() bool { return installed }, Recycle: func(p string) error { recycled = append(recycled, p); return nil }}
+	u := newLineUpdater()
+	if mark, err := f.Enter(ctx(t), u); err != nil || mark != StageDone {
+		t.Fatal(mark, err)
+	}
+	if u.st.Fertig.CanDelete || !u.st.NoReport || u.st.Fertig.Shortcut != "Beispiel" || u.st.Fertig.LogPath != `C:\log.txt` {
+		t.Errorf("fertig %+v, no report %v", u.st.Fertig, u.st.NoReport)
+	}
+	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || len(recycled) > 0 {
+		t.Errorf("no installed copy: %v, recycled %v", err, recycled)
+	}
+	installed = true
+	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || !slices.Equal(recycled, []string{exe}) {
+		t.Errorf("installed copy: %v, recycled %v", err, recycled)
+	}
+	f.Installer = filepath.Join(home, "Desktop", "Jules-Solutions-Installer.exe")
+	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || len(recycled) != 1 {
+		t.Errorf("not in Downloads: %v, recycled %v", err, recycled)
+	}
+}
+
+// Page 4 with her bundle: steps 45, 50 and the profile's steps join the -WhatIf pass, each with -WhatIf, 45 without
+// her key and 50 without -KeyItem; their names reach the page.
+func TestConsentPlansTheStepsAfterIt(t *testing.T) {
+	b := afterBundle(t, afterProfile(false), nil)
+	setup, _ := newSetup(t, b)
+	steps := &fakeSteps{out: planLines()}
+	after := &fakeRunner{out: map[string][]string{"45w": {js("45", "plan", "jules-local", "engine.45.laden_und_installieren", nil)}}}
+	c := &ConsentStage{Steps: steps, Bundle: func() *downloads.Bundle { return b },
+		Dir: setup.Profiles, After: after, Setup: setup, Channel: "https://api.jules.solutions" + JulesLocalPath,
+		ProgramInstalled: func() bool { return true }}
+	u := newLineUpdater()
+	if err := c.Enter(ctx(t), u); err != nil {
+		t.Fatal(err)
+	}
+	if got := after.modes(); !slices.Equal(got, []string{"45w", "30w", "40w", "50w", "60w", "70w"}) {
+		t.Errorf("after-consent -WhatIf pass %v", got)
+	}
+	for _, s := range after.runs {
+		if len(s.Refs) > 0 || slices.Contains(s.Args, "-KeyItem") || slices.Contains(s.Args, "-TestKey") {
+			t.Errorf("step %s reads her key before her consent: %v %v", s.ID, s.Args, s.Refs)
+		}
+	}
+	if !slices.Contains(u.st.PlanIDs, "jules-local") {
+		t.Errorf("plan ids %v, want jules-local", u.st.PlanIDs)
+	}
+	// A FEHLT line of a step after it fails the pass.
+	bad := &fakeRunner{out: map[string][]string{"30w": {js("30", "miss", "", "", nil)}}}
+	c2 := &ConsentStage{Steps: &fakeSteps{out: planLines()}, Bundle: func() *downloads.Bundle { return b },
+		Dir: setup.Profiles, After: bad, Setup: setup, ProgramInstalled: func() bool { return true }}
+	u2 := newLineUpdater()
+	if err := c2.Enter(ctx(t), u2); err != nil || u2.last() != gui.PhaseFailed {
+		t.Errorf("a FEHLT line in step 30's plan: %v, phase %v", err, u2.last())
+	}
+}
+
+// A resumed run has no key in memory: 5a is done when her 1Password holds the item of an earlier run, and fails
+// with its note when it does not.
+func TestKeyStageResumed(t *testing.T) {
+	var stored keystore.Ref
+	k := &KeyStage{Store: &keystore.Fake{}, Poll: time.Millisecond, Key: func() *secret.Secret { return nil },
+		Find:   func(context.Context) (keystore.Ref, error) { return "op://v/i/f", nil },
+		Stored: func(r keystore.Ref) { stored = r }}
+	u := newUpdater()
+	if err := k.Enter(ctx(t), u); err != nil || stored != "op://v/i/f" || u.st.Programmes.OnePassword != "fertig" {
+		t.Errorf("resumed with the item: %v, stored %q, 5a %q", err, stored, u.st.Programmes.OnePassword)
+	}
+	k.Find = func(context.Context) (keystore.Ref, error) { return "", nil }
+	u2 := newUpdater()
+	if err := k.Enter(ctx(t), u2); !errors.Is(err, ErrNoKey) || u2.st.Notes[gui.PageProgramme].Key != noteKeinSchluessel {
+		t.Errorf("resumed without the item: %v, note %+v", err, u2.st.Notes[gui.PageProgramme])
+	}
+}
+
+// Every catalog key the stages after her consent name exists, with the placeholders they fill.
+func TestAfterTextsInCatalog(t *testing.T) {
+	cat, err := i18n.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, vars := range map[i18n.Key][]string{
+		noteProfilNichtSauber: {"zweig"}, noteUndoFertig: nil, noteUndoTeilweise: {"schritte"},
+		noteUndoNichts: nil, noteUndoListe: nil, noteKeinSchluessel: nil,
+	} {
+		if !cat.Has(k) {
+			t.Errorf("%s is not in the catalog", k)
+			continue
+		}
+		if got := cat.Placeholders(k); !slices.Equal(got, vars) && !(len(got) == 0 && len(vars) == 0) {
+			t.Errorf("%s needs %v, the stage gives %v", k, got, vars)
+		}
+	}
+}
+
+// A profile step runs by its path in the bundle with the protocol's arguments; a step with references runs under
+// op run, which gets the references in its environment and never a value; a value that is not a reference, or a
+// profile path that is not absolute, never runs.
+func TestEngineRunStep(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "Local"))
+	t.Setenv("SystemRoot", filepath.Join(root, "Windows"))
+	old := lookOp
+	lookOp = func() (string, error) { return filepath.Join(root, "op", "op.exe"), nil }
+	t.Cleanup(func() { lookOp = old })
+	var calls, envs [][]string
+	e := &Engine{Version: "1.2.3", Exec: func(_ context.Context, exe string, args, env []string, _ func(string)) (int, string, error) {
+		calls = append(calls, append([]string{exe}, args...))
+		envs = append(envs, env)
+		return 0, "", nil
+	}}
+	ps := filepath.Join(root, "Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	file := filepath.Join(root, "bundle", "setup", "steps", "30-New-Vault.ps1")
+	if _, _, err := e.RunStep(ctx(t), Step{ID: "30", File: file, Args: []string{"-Mode", "clone"}}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file,
+		"-Report", "json", "-Scope", "User", "-Mode", "clone"}
+	if !slices.Equal(calls[0], want) {
+		t.Errorf("profile step ran %q\nwant %q", calls[0], want)
+	}
+	if _, _, err := e.RunStep(ctx(t), Step{ID: "45", Script: step45, Args: []string{"-KeyEnv", keyEnv},
+		Refs: map[string]string{keyEnv: "op://v/i/f"}}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	copyDir := filepath.Join(root, "Local", "JulesSolutions", "installer", "engine", "1.2.3")
+	wantOp := []string{filepath.Join(root, "op", "op.exe"), "run", "--", ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+		"Bypass", "-File", filepath.Join(copyDir, "steps", step45), "-Report", "json", "-Scope", "User", "-KeyEnv", keyEnv}
+	if len(calls) != 2 || !slices.Equal(calls[1], wantOp) {
+		t.Fatalf("op run %q\nwant %q", calls, wantOp)
+	}
+	if envOf(envs[1], keyEnv) != "op://v/i/f" {
+		t.Errorf("%s in the step's environment: %q, want the reference", keyEnv, envOf(envs[1], keyEnv))
+	}
+	for _, bad := range []Step{
+		{ID: "45", Script: step45, Refs: map[string]string{keyEnv: "dck_not_a_reference"}},
+		{ID: "30", File: filepath.Join("bundle", "30.ps1")},
+		{ID: "30", Script: step45, File: file},
+		{ID: "99", Script: "99-Nope.ps1"},
+	} {
+		if _, _, err := e.RunStep(ctx(t), bad, func(string) {}); err == nil {
+			t.Errorf("step %+v ran", bad)
+		}
+	}
+	if len(calls) != 2 {
+		t.Errorf("%d runs, want 2", len(calls))
+	}
+	if lib, err := e.Lib(); err != nil || lib != filepath.Join(copyDir, "lib") {
+		t.Errorf("Lib %q, %v", lib, err)
+	}
+}
+
+// git's porcelain status with --branch: the branch from its first line, clean when no other line follows.
+func TestParseStatus(t *testing.T) {
+	for out, want := range map[string]struct {
+		branch string
+		clean  bool
+	}{
+		"## main...origin/main\n":               {"main", true},
+		"## main...origin/main [ahead 1]\r\n":   {"main", true},
+		"## main...origin/main\n M .mcp.json\n": {"main", false},
+		"## feature/x\n?? new.txt\n":            {"feature/x", false},
+		"## No commits yet on main\n":           {"main", true},
+		"## HEAD (no branch)\n":                 {"HEAD", true},
+	} {
+		b, c, err := parseStatus([]byte(out))
+		if err != nil || b != want.branch || c != want.clean {
+			t.Errorf("%q: %q %v %v; want %q %v", out, b, c, err, want.branch, want.clean)
+		}
+	}
+	if _, _, err := parseStatus([]byte(" M x\n")); err == nil {
+		t.Error("a status without its branch line read")
+	}
+}
+
+// The date of origin's last commit comes from the newest commit of GET /repos/{repo}/commits.
+func TestLastCommitTime(t *testing.T) {
+	body := `[{"sha":"a","commit":{"committer":{"date":"2026-12-12T18:05:00Z"}}},{"sha":"b","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}]`
+	at, err := lastCommitTime([]byte(body))
+	if err != nil || !at.Equal(time.Date(2026, 12, 12, 18, 5, 0, 0, time.UTC)) {
+		t.Errorf("%v, %v", at, err)
+	}
+	if _, err := lastCommitTime([]byte(`[]`)); err == nil {
+		t.Error("an empty repository gave a date")
+	}
+	for _, repo := range []string{"Beispiel/Beispiel.Life", "a-b/c_d.e"} {
+		if !repoName.MatchString(repo) {
+			t.Errorf("%q refused", repo)
+		}
+	}
+	for _, repo := range []string{"../x", "a/b/c", "a b/c", "-a/b", "a/b?per_page=100"} {
+		if repoName.MatchString(repo) {
+			t.Errorf("%q taken as owner/name", repo)
+		}
+	}
+}
+
+// The one-time code is read from the GitHub CLI's line.
+func TestOneTimeCode(t *testing.T) {
+	m := oneTimeCode.FindStringSubmatch("! First copy your one-time code: A1F4-3B3C")
+	if m == nil || m[1] != "A1F4-3B3C" {
+		t.Errorf("%v", m)
+	}
+}

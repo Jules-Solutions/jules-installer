@@ -36,11 +36,13 @@ type Controller struct {
 	cur      int
 	confirm  bool
 	overview bool
+	owner    map[PageID]*Updater // the run whose updater last set each page's phase
 	ctx      context.Context
 	cancel   context.CancelFunc
 	notify   func(ViewModel)
 	quit     func()
 	logw     io.Writer
+	start    PageID
 }
 
 // Options configures a Controller.
@@ -48,6 +50,9 @@ type Options struct {
 	Notify func(ViewModel) // called after every change, outside the lock
 	Quit   func()          // closes the window
 	Log    io.Writer       // engine lines that are not ##JS lines, and errors
+	// Resume is the page a resumed run starts on (--resume, contracts.md section 5): a page after the consent
+	// page, taken only when her consent is in the state (State.Consent.Given). Empty: page 1.
+	Resume PageID
 }
 
 // NewController starts on page 1.
@@ -62,8 +67,8 @@ func NewController(cat *i18n.Catalog, st *State, drv Driver, o Options) *Control
 	if o.Log == nil {
 		o.Log = io.Discard
 	}
-	return &Controller{cat: cat, st: st, drv: drv, ctx: ctx, cancel: cancel,
-		notify: o.Notify, quit: o.Quit, logw: o.Log}
+	return &Controller{cat: cat, st: st, drv: drv, owner: map[PageID]*Updater{}, ctx: ctx, cancel: cancel,
+		notify: o.Notify, quit: o.Quit, logw: o.Log, start: o.Resume}
 }
 
 // visible lists the pages of her run: page 9 only if she chose support.
@@ -121,9 +126,16 @@ func (c *Controller) changed() {
 	c.notify(vm)
 }
 
-// Start enters page 1.
+// Start enters page 1, or a resumed run's page (Options.Resume). A page after the consent page is never entered
+// before her consent is in the state (REQ-GI-003): without it the run starts at page 1.
 func (c *Controller) Start() {
-	c.enter(Pages[0])
+	c.mu.Lock()
+	if i := indexOf(c.start); i > consentIndex && c.st.Consent.Given {
+		c.cur = i
+	}
+	page := Pages[c.cur]
+	c.mu.Unlock()
+	c.enter(page)
 	c.changed()
 }
 
@@ -287,11 +299,15 @@ func (c *Controller) goTo(i int) error {
 	return nil
 }
 
-// enter runs a page's stage, once, unless it is retried.
+// enter runs a page's stage, once, unless it is retried. The stage's answer
+// ends the page only while its run still owns the page's phase: once a later
+// run of the page (an action of hers, «Nochmals versuchen») has set the
+// phase, that run reports, and this run's answer is only logged.
 func (c *Controller) enter(page PageID) {
 	if c.drv == nil {
 		return
 	}
+	u := c.updater(page)
 	c.mu.Lock()
 	ph := c.st.Phases[page]
 	if ph == PhaseRunning || ph == PhaseDone {
@@ -299,20 +315,23 @@ func (c *Controller) enter(page PageID) {
 		return
 	}
 	c.st.Phases[page] = PhaseRunning
+	c.owner[page] = u
 	delete(c.st.Notes, page)
 	c.mu.Unlock()
-	u := c.updater(page)
 	go func() {
 		err := c.drv.Enter(c.ctx, page, u)
 		c.mu.Lock()
+		owns := c.owner[page] == u
 		switch {
 		case err != nil && !errors.Is(err, context.Canceled):
-			c.st.Phases[page] = PhaseFailed
-			if _, ok := c.st.Notes[page]; !ok {
-				c.st.Notes[page] = T("common.fehler")
-			}
 			fmt.Fprintf(c.logw, "%s: %v\n", page, err)
-		case err == nil && c.st.Phases[page] == PhaseRunning:
+			if owns {
+				c.st.Phases[page] = PhaseFailed
+				if _, ok := c.st.Notes[page]; !ok {
+					c.st.Notes[page] = T("common.fehler")
+				}
+			}
+		case err == nil && owns && c.st.Phases[page] == PhaseRunning:
 			c.st.Phases[page] = PhaseDone
 		}
 		c.mu.Unlock()
@@ -381,9 +400,22 @@ func (u *Updater) Update(f func(s *State)) {
 	u.c.changed()
 }
 
-// Phase sets the page's phase.
+// Read hands f the state under the controller's lock, without a redraw: a
+// stage reads her choices with it (page 4 records her support choice).
+func (u *Updater) Read(f func(s *State)) {
+	u.c.mu.Lock()
+	defer u.c.mu.Unlock()
+	f(u.c.st)
+}
+
+// Phase sets the page's phase, and makes this updater's run the page's
+// owner: only the owner's answer ends the page (Controller.enter).
 func (u *Updater) Phase(p Phase) {
-	u.Update(func(s *State) { s.Phases[u.page] = p })
+	u.c.mu.Lock()
+	u.c.st.Phases[u.page] = p
+	u.c.owner[u.page] = u
+	u.c.mu.Unlock()
+	u.c.changed()
 }
 
 // Note sets the page's status sentence.

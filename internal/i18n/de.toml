@@ -412,6 +412,28 @@ sie = "Keiner gefunden"
 du = "Gefunden: {programme}. Das Programm lässt das, wie es ist. Auf der nächsten Seite steht, was das für die Fernwartung bedeutet."
 sie = "Gefunden: {programme}. Das Programm lässt das, wie es ist. Auf der nächsten Seite steht, was das für die Fernwartung bedeutet."
 
+# The check's outcomes, as page 3's note (t24, drafts for his read at t52).
+
+[pruefen.hindernis]
+du = "Ein Punkt oben steht der Einrichtung im Weg. Behebe ihn, dann prüft «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+sie = "Ein Punkt oben steht der Einrichtung im Weg. Beheben Sie ihn, dann prüft «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+
+[pruefen.stopp]
+du = "Das Programm kann auf diesem Laptop nicht weitermachen. Der Grund steht oben. Es wird nichts installiert. Ruf Jules an, er sagt dir, was zu tun ist."
+sie = "Das Programm kann auf diesem Computer nicht weitermachen. Der Grund steht oben. Es wird nichts installiert. Rufen Sie Jules an, er sagt Ihnen, was zu tun ist."
+
+[pruefen.stopp_start]
+du = "Windows lässt die Prüfung auf diesem Laptop nicht laufen. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Laptop verwaltet. Es wird nichts installiert. Ruf Jules an."
+sie = "Windows lässt die Prüfung auf diesem Computer nicht laufen. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Computer verwaltet. Es wird nichts installiert. Rufen Sie Jules an."
+
+[pruefen.stopp_abbruch]
+du = "Windows hat die Prüfung auf diesem Laptop mittendrin beendet. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Laptop verwaltet. Es wird nichts installiert. Ruf Jules an."
+sie = "Windows hat die Prüfung auf diesem Computer mittendrin beendet. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Computer verwaltet. Es wird nichts installiert. Rufen Sie Jules an."
+
+[pruefen.kein_bericht]
+du = "Die Prüfung ist durchgelaufen, aber ihr Ergebnis wurde nicht gespeichert. Versuch es mit «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+sie = "Die Prüfung ist durchgelaufen, aber ihr Ergebnis wurde nicht gespeichert. Versuchen Sie es mit «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+
 # ---------------------------------------------------------------------------
 # 4. Einverstanden?
 
@@ -502,6 +524,14 @@ sie = "Einverstanden, los"
 [einverstanden.nein]
 du = "Abbrechen"
 sie = "Abbrechen"
+
+[einverstanden.speichern_fehler]
+du = "Das Programm konnte dein Einverständnis nicht speichern, und ohne das geht es nicht weiter. Es wurde nichts geändert. Versuch es noch einmal. Geht es wieder nicht, ruf Jules an."
+sie = "Das Programm konnte Ihr Einverständnis nicht speichern, und ohne das geht es nicht weiter. Es wurde nichts geändert. Versuchen Sie es noch einmal. Geht es wieder nicht, rufen Sie Jules an."
+
+[einverstanden.plan_fehler]
+du = "Das Programm konnte nicht zusammenstellen, was es einrichten würde. Es wurde nichts geändert. Versuch es mit «Nochmals versuchen» noch einmal."
+sie = "Das Programm konnte nicht zusammenstellen, was es einrichten würde. Es wurde nichts geändert. Versuchen Sie es mit «Nochmals versuchen» noch einmal."
 
 [einverstanden.abgebrochen]
 du = "Es wurde nichts geändert, und der Schlüssel aus deiner Anmeldung ist wieder gelöscht. Du kannst das Programm jederzeit wieder starten."
@@ -599,6 +629,21 @@ sie = "**Sie sehen jede Verbindung**, wie oben. Ist niemand verbunden, sehen Sie
 du = "Ohne Fernwartung kann Jules nicht auf deinen Laptop zugreifen. Du kannst sie später mit diesem Programm noch einrichten."
 sie = "Ohne Fernwartung kann Jules nicht auf Ihren Computer zugreifen. Sie können sie später mit diesem Programm noch einrichten."
 
+# The other remote access the check found, named in {programme} above (t24, drafts for his read at t52). A program
+# keeps its own name.
+
+[einverstanden.fernwartung.zugang_programm]
+du = "{name}"
+sie = "{name}"
+
+[einverstanden.fernwartung.zugang_rdp]
+du = "Remotedesktop von Windows"
+sie = "Remotedesktop von Windows"
+
+[einverstanden.fernwartung.zugang_port22]
+du = "eine Firewall-Regel für Port 22 (SSH)"
+sie = "eine Firewall-Regel für Port 22 (SSH)"
+
 [einverstanden.fernwartung.anderer_zugang]
 du = "Auf diesem Laptop ist schon ein anderer Fernzugriff eingeschaltet: {programme}. Darüber kann man sich ohne «Jules hereinlassen» verbinden. Das Programm lässt ihn, wie er ist. Brauchst du ihn nicht mehr, schalte ihn aus oder frag Jules."
 sie = "Auf diesem Computer ist schon ein anderer Fernzugriff eingeschaltet: {programme}. Darüber kann man sich ohne «Jules hereinlassen» verbinden. Das Programm lässt ihn, wie er ist. Brauchen Sie ihn nicht mehr, schalten Sie ihn aus oder fragen Sie Jules."
@@ -658,6 +703,21 @@ sie = "Später mit Administrator"
 [programme.fertig]
 du = "Alle Programme sind da."
 sie = "Alle Programme sind da."
+
+# Drafts of t26 part 1 (his read at t52): the machine part waits for the
+# elevated phase, which comes with part 2.
+
+[programme.admin_nicht_gebaut]
+du = "Was einen Administrator braucht, kommt mit der nächsten Version dieses Programms: {liste}. Alles für dein Konto ist eingerichtet. Ruf Jules an, er richtet den Rest mit dir ein."
+sie = "Was einen Administrator braucht, kommt mit der nächsten Version dieses Programms: {liste}. Alles für Ihr Konto ist eingerichtet. Rufen Sie Jules an, er richtet den Rest mit Ihnen ein."
+
+[programme.admin_teile]
+du = "die Einstellungen für den ganzen Laptop"
+sie = "die Einstellungen für den ganzen Computer"
+
+[programme.1p_kein_schluessel]
+du = "Dein Schlüssel für Jules Solutions ist nicht in deinem 1Password. Schliess das Programm und starte es nochmals: Dann meldest du dich zuerst wieder an."
+sie = "Ihr Schlüssel für Jules Solutions ist nicht in Ihrem 1Password. Schliessen Sie das Programm und starten Sie es nochmals: Dann melden Sie sich zuerst wieder an."
 
 # Program names, one per id the engine reports (step 20, step 45 and the
 # elevated phase). Names are the same in both variants.
@@ -824,6 +884,16 @@ sie = "Claude-Einstellungen, Farben und das Startprogramm werden eingerichtet."
 du = "Dein Arbeitsbereich ist bereit."
 sie = "Ihr Arbeitsbereich ist bereit."
 
+# Drafts of t26 part 1 (his read at t52).
+
+[profil.github_code]
+du = "Gib auf der Seite von GitHub diesen Code ein: **{code}**"
+sie = "Geben Sie auf der Seite von GitHub diesen Code ein: **{code}**"
+
+[profil.nicht_sauber]
+du = "Dein Arbeitsbereich ist eingerichtet, aber git meldet noch Änderungen oder einen anderen Zweig als «{zweig}». Ruf Jules an, bevor du weitermachst."
+sie = "Ihr Arbeitsbereich ist eingerichtet, aber git meldet noch Änderungen oder einen anderen Zweig als «{zweig}». Rufen Sie Jules an, bevor Sie weitermachen."
+
 # ---------------------------------------------------------------------------
 # 8. Claude
 
@@ -906,6 +976,12 @@ sie = "Wollen Sie doch keine Fernwartung? Mit «Fernwartung entfernen» ist sie 
 du = "Fernwartung entfernen"
 sie = "Fernwartung entfernen"
 
+# A draft of t26 part 1 (his read at t52): page 9 until part 2 builds it.
+
+[fernwartung.nicht_gebaut]
+du = "Die Fernwartung kommt mit der nächsten Version dieses Programms. Bis dahin ist auf diesem Laptop nichts dafür eingerichtet, und niemand kann sich verbinden."
+sie = "Die Fernwartung kommt mit der nächsten Version dieses Programms. Bis dahin ist auf diesem Computer nichts dafür eingerichtet, und niemand kann sich verbinden."
+
 # The gate's error answers (package task t30, gi-gate-1's drafts; the key
 # names are the ErrKey* constants of internal/gate/protocol.go).
 
@@ -979,6 +1055,33 @@ sie = "Löschen"
 [fertig.loeschen_nein]
 du = "Behalten"
 sie = "Behalten"
+
+# Drafts of t26 part 1 (his read at t52): «Rückgängig machen» and the
+# installer that stays while no installed copy exists.
+
+[fertig.installer_behalten]
+du = "Behalte das Programm in «Downloads»: Mit ihm machst du die Einrichtung später rückgängig."
+sie = "Behalten Sie das Programm in «Downloads»: Mit ihm machen Sie die Einrichtung später rückgängig."
+
+[rueckgaengig.frage]
+du = "Das wird rückgängig gemacht. Dein Arbeitsbereich, dein Repository auf GitHub und deine eigenen Dateien bleiben."
+sie = "Das wird rückgängig gemacht. Ihr Arbeitsbereich, Ihr Repository auf GitHub und Ihre eigenen Dateien bleiben."
+
+[rueckgaengig.fertig]
+du = "Alles, was dieses Programm eingerichtet hat, ist rückgängig gemacht. Dein Arbeitsbereich bleibt erhalten."
+sie = "Alles, was dieses Programm eingerichtet hat, ist rückgängig gemacht. Ihr Arbeitsbereich bleibt erhalten."
+
+[rueckgaengig.teilweise]
+du = "Nicht alles liess sich rückgängig machen (Schritt {schritte}). Der Rest ist rückgängig gemacht. Ruf Jules an."
+sie = "Nicht alles liess sich rückgängig machen (Schritt {schritte}). Der Rest ist rückgängig gemacht. Rufen Sie Jules an."
+
+[rueckgaengig.liste_fehler]
+du = "Das Programm konnte nicht zusammenstellen, was es rückgängig machen würde. Es wurde nichts geändert. Ruf Jules an."
+sie = "Das Programm konnte nicht zusammenstellen, was es rückgängig machen würde. Es wurde nichts geändert. Rufen Sie Jules an."
+
+[rueckgaengig.nichts]
+du = "Es gibt nichts rückgängig zu machen: Dieses Programm hat hier nichts eingerichtet."
+sie = "Es gibt nichts rückgängig zu machen: Dieses Programm hat hier nichts eingerichtet."
 
 # ---------------------------------------------------------------------------
 # Engine lines, step 00 (the read-only check, page 3). A row's label is

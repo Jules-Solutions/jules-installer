@@ -88,10 +88,13 @@ type State struct {
 	Notes   map[PageID]Text // one status sentence per page, set by its stage
 	Consent Consent
 
-	SignIn    SignIn
-	Check     []CheckRow
+	SignIn SignIn
+	Check  []CheckRow // the preview's rows of page 3; the program shows step 00's lines (Progress) instead
+	// NoReport: «Bericht an Jules senden» is not offered, because no sender is wired (jules-api has no route for
+	// the report yet). The preview offers it.
+	NoReport  bool
 	PlanIDs   []string // program ids from the PLAN lines, for the consent page
-	Remote    []string // other remote access found by the check (names)
+	Remote    []Text   // other remote access found by the check, for the consent page
 	NeedAdmin bool     // the plan holds machine steps (one admin prompt)
 	// VaultAlias is the old path her files name, when the plan makes it a
 	// junction to her clone (contracts r4.2, the vault alias); empty otherwise.
@@ -104,6 +107,11 @@ type State struct {
 	Servers    []Server
 	Support    SupportStage
 	Fertig     FertigInfo
+	// MCPConnected: step 50 checked her key against JS-MCP (HTTP 200): Claude is connected to Jules Solutions.
+	MCPConnected bool
+	// Undo is «Rückgängig machen» on page 10: "" (not asked), "liste" (the list to confirm), "laeuft", "fertig",
+	// "teilweise" (a step failed).
+	Undo string
 }
 
 // Consent is her answer on page 4.
@@ -124,7 +132,7 @@ type SignIn struct {
 
 // Programmes is page 5's sub-state: 5a 1Password, 5b her tools, 5c the admin prompt.
 type Programmes struct {
-	Part           string // "1p", "user", "admin", "done"
+	Part           string // "1p", "user", "admin", "ohne_admin" (the machine part is not built in this version), "done"
 	OnePassword    string // "installieren", "anleitung", "hello", "fertig"
 	AdminCancelled bool
 	Missing        []string // program ids that wait for an admin
@@ -134,6 +142,8 @@ type Programmes struct {
 type ProfilStage struct {
 	Step       string // "zwei_geraete", "github", "klon", "umgebung", "einrichtung", "fertig"
 	OriginDate string // for a two-machine client: the date of origin's last commit
+	Code       string // "github": the one-time code she types on GitHub's page
+	URL        string // "github": that page
 }
 
 // Server is one MCP server in `claude mcp list` (page 8).
@@ -155,6 +165,9 @@ type FertigInfo struct {
 	Folder   string
 	Shortcut string
 	LogPath  string
+	// CanDelete: the question whether the downloaded installer goes is asked (the installed copy is there, and the
+	// running program is her download).
+	CanDelete bool
 }
 
 // NewState is the state at launch: her name and form of address from the

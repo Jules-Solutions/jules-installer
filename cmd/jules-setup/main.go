@@ -5,14 +5,17 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Jules-Solutions/jules-installer/internal/config"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/runner"
 	"github.com/Jules-Solutions/jules-installer/internal/tui"
 	"github.com/Jules-Solutions/jules-installer/internal/update"
@@ -28,7 +31,8 @@ func main() {
 	// --- CLI flags ---
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 	vFlag := flag.Bool("v", false, "Print version and exit (short)")
-	resumeFlag := flag.Bool("resume", false, "Resume from existing config, skipping completed steps")
+	resumeFlag := flag.Bool("resume", false, "Resume: the window at the first stage after her consent not marked done; the terminal from its config")
+	headlessFlag := flag.Bool("headless", false, "The terminal installer instead of the window (the window is the default on Windows)")
 	// --tier skips the interactive Tier picker. Accepts '1'/'2' (friendly),
 	// 'tier1'/'tier2' (canonical), or 'full'/'remote' (descriptive).
 	tierFlag := flag.String("tier", "", "Skip tier picker: 1|tier1|full (local install) or 2|tier2|remote (MCP-only)")
@@ -51,13 +55,19 @@ func main() {
 		os.Exit(runEngineExtract(os.Stdout, os.Stderr))
 	}
 
-	// --window: the guided installer's window (gi-ui, window.go).
-	if *windowFlag {
-		if err := runWindow(os.Stderr); err != nil {
+	// The guided installer's window (window.go): the default on Windows; --headless keeps the terminal installer.
+	// A build without the window (gui.ErrNoWindow) falls back to the terminal unless --window asked for it.
+	if useWindow(runtime.GOOS, *windowFlag, *headlessFlag, *yesFlag, *tierFlag) {
+		err := runWindow(os.Stderr, *resumeFlag)
+		switch {
+		case err == nil:
+			os.Exit(0)
+		case errors.Is(err, gui.ErrNoWindow) && !*windowFlag:
+			fmt.Fprintf(os.Stderr, "window: %v; the terminal installer starts\n", err)
+		default:
 			fmt.Fprintf(os.Stderr, "window: %v\n", err)
 			os.Exit(1)
 		}
-		os.Exit(0)
 	}
 
 	// Resolve --tier flag → canonical config.Tier value.

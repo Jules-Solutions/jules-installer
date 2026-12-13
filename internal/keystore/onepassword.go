@@ -189,3 +189,35 @@ func (o *OnePassword) Check(ctx context.Context, ref Ref, key *secret.Secret) er
 	}
 	return nil
 }
+
+// Find returns the reference of her key's item when an earlier run stored it (a resumed run, which has no key in
+// memory): the one API credential item titled ItemTitle, its first CONCEALED field, read from `op item get`'s
+// answer by id only. The answer carries the value; it is wiped and never returned. No item: an empty Ref and no
+// error.
+func (o *OnePassword) Find(ctx context.Context) (Ref, error) {
+	items, err := o.existing(ctx)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case len(items) == 0:
+		return "", nil
+	case len(items) > 1:
+		return "", fmt.Errorf("keystore: %d items carry the title %q", len(items), ItemTitle)
+	}
+	it := items[0]
+	if !opID.MatchString(it.ID) || !opID.MatchString(it.Vault.ID) {
+		return "", fmt.Errorf("keystore: op item list: unusable ids for %q", ItemTitle)
+	}
+	out, err := o.Run.Run(ctx, o.Bin, []string{"item", "get", it.ID, "--vault", it.Vault.ID, "--format", "json"}, nil)
+	defer secret.Zero(out)
+	if err != nil {
+		return "", err
+	}
+	ref, _, err := refFromAnswer(out)
+	if err != nil {
+		return "", err
+	}
+	o.logf("keystore: her key is in 1Password as %s (an earlier run stored it)", ref)
+	return ref, nil
+}

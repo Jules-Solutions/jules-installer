@@ -59,7 +59,8 @@ func Run(cfg RunConfig) error {
 				runtime.Quit(app.ctx)
 			}
 		},
-		Log: cfg.Log,
+		Log:    cfg.Log,
+		Resume: cfg.Resume,
 	})
 	defer app.ctl.Finish()
 	return wails.Run(&options.App{
