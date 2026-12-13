@@ -138,6 +138,14 @@ func TestProfileRefusesBadBundles(t *testing.T) {
 		"absolute":     {zipOf(t, map[string]string{"/profile.json": neutralProfile}), ""},
 		"dir entry":    {zipOf(t, map[string]string{"profile.json": neutralProfile, "setup/": ""}), ""},
 		"dot segments": {zipOf(t, map[string]string{"profile.json": neutralProfile, "setup/./x.ps1": "x"}), ""},
+		// #12 review, finding 15: names Windows would write elsewhere than they read.
+		"drive letter":   {zipOf(t, map[string]string{"profile.json": neutralProfile, "C:/Users/x.ps1": "x"}), ""},
+		"drive relative": {zipOf(t, map[string]string{"profile.json": neutralProfile, "C:x.ps1": "x"}), ""},
+		"data stream":    {zipOf(t, map[string]string{"profile.json": neutralProfile, "setup/x.ps1:hidden": "x"}), ""},
+		"device name":    {zipOf(t, map[string]string{"profile.json": neutralProfile, "setup/CON.ps1": "x"}), ""},
+		"trailing dot":   {zipOf(t, map[string]string{"profile.json": neutralProfile, "setup/x.ps1.": "x"}), ""},
+		"wildcard":       {zipOf(t, map[string]string{"profile.json": neutralProfile, "setup/*.ps1": "x"}), ""},
+		"control char":   {zipOf(t, map[string]string{"profile.json": neutralProfile, "setup/x\x01.ps1": "x"}), ""},
 	} {
 		s := tc.sha
 		if s == "" && name != "no sha" {
@@ -146,6 +154,31 @@ func TestProfileRefusesBadBundles(t *testing.T) {
 		c := server(t, serveZip(tc.zip, s))
 		if b, err := c.Profile(ctx(t), secret.New([]byte(key))); err == nil {
 			t.Errorf("%s: accepted %+v", name, b)
+		}
+	}
+}
+
+// CheckMemberName is the one rule for a bundle member's name, here and in
+// t26's extractor: the contract's names pass, and every name Windows would
+// write somewhere other than it reads is refused (#12 review, finding 15).
+func TestCheckMemberName(t *testing.T) {
+	for _, n := range []string{
+		"profile.json", "clients/beispiel.psd1", "setup/steps/30-New-Vault.ps1", "setup/lib/Common.ps1",
+		"console.txt", "COM10.txt", "auxiliary/x", "LPT", "a.b.c", "Beispiel.Life/README.md", "äöü/ß.md",
+	} {
+		if err := CheckMemberName(n); err != nil {
+			t.Errorf("%q refused: %v", n, err)
+		}
+	}
+	for _, n := range []string{
+		"", "/abs", "../up", "..", "a/../b", "./a", "a//b", "a/", `a\b`, `\\server\share`,
+		"C:/x", "C:x", "c:", "a:b", "setup/x.ps1:Zone.Identifier", "x::$DATA",
+		"CON", "con.txt", "setup/NUL", "Aux.ps1", "COM1", "lpt9.log", "COM¹", "CON .txt", "CONOUT$",
+		"x.", "dir./x", "x ", "dir /x",
+		"a<b", "a>b", `a"b`, "a|b", "a?b", "a*b", "a\x00b", "a\tb", "a\x7fb",
+	} {
+		if err := CheckMemberName(n); err == nil {
+			t.Errorf("%q passed", n)
 		}
 	}
 }
