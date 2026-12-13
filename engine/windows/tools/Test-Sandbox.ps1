@@ -670,6 +670,90 @@ Assert ($chT.slip -match '^refused:.*ausserhalb' -and -not $chT.evil) "deny: a z
 Assert ($chT.plainhttp -match '^refused:.*nur https' -and $chT.httpsOk) "plain http elsewhere is refused; an https URL passes (permit)"
 Assert ($chT.zipsLeft -eq 0) "no downloaded zip is left behind ($($chT.zipsLeft))"
 
+# ---------------------------------------------------------------- 1d2. her key never follows a redirect (Invoke-KeyedWebRequest)
+# The #12 review's finding 3 on the engine's side (the #10 r1 review's finding 9a): the web cmdlets follow redirects
+# and send X-API-Key, on 307 and 308 also a POST's body, along to any host. A stand-in platform on 127.0.0.1 answers
+# with a redirect to a second server addressed as localhost, another host, which records what reaches it and answers
+# as the real route would: a request that followed would be read as success. Step 45's download through every
+# redirect the cmdlets follow; step 50 -TestKey, run as the program runs it, through a 302 and a 307 (5.1 throws on the
+# one and hands the other back as the answer). Control: a request sent to the second server directly is recorded, so
+# the sensor sees a positive. The static half (every keyed request goes through Invoke-KeyedWebRequest) is Test-Parse's.
+$rdRoot = Join-Path $sb 'redirect'
+New-Item -ItemType Directory -Force -Path $rdRoot | Out-Null
+$rdJs = @'
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+const dir = process.argv[2];
+const seen = [];
+const other = http.createServer((req, res) => {
+  let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => {
+    seen.push({ method: req.method, path: req.url, key: req.headers['x-api-key'] || '', body });
+    if (req.method === 'POST') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"elsewhere","version":"0"}}}'); }
+    const b = fs.readFileSync(path.join(dir, 'good.zip'));
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'X-Sha256': crypto.createHash('sha256').update(b).digest('hex') }); res.end(b);
+  });
+});
+const platform = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://127.0.0.1');
+  if (u.pathname === '/seen') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(seen)); }
+  if (u.pathname === '/health') { res.writeHead(200); return res.end('ok'); }
+  const m = u.pathname.match(/^\/r\/(\d{3})(\/.*)$/);
+  if (m) { res.writeHead(+m[1], { Location: 'http://localhost:' + other.address().port + m[2] }); return res.end(); }
+  res.writeHead(404); res.end('none');
+});
+other.listen(0, '127.0.0.1', () => platform.listen(0, '127.0.0.1', () => console.log('listening ' + platform.address().port + ' ' + other.address().port)));
+setTimeout(() => process.exit(0), 300000);
+'@
+[IO.File]::WriteAllText((Join-Path $rdRoot 'redirect.js'), $rdJs, (New-Object Text.UTF8Encoding($false)))
+$rdProc = Start-Process -FilePath node -ArgumentList @((Join-Path $rdRoot 'redirect.js'), $chSrv) -RedirectStandardOutput (Join-Path $rdRoot 'redirect.out') -PassThru -WindowStyle Hidden
+$rdPort = $null; $rdOther = $null
+for ($i = 0; $i -lt 50 -and -not $rdPort; $i++) { Start-Sleep -Milliseconds 200; $l = Get-Content (Join-Path $rdRoot 'redirect.out') -ErrorAction SilentlyContinue; if ("$l" -match 'listening (\d+) (\d+)') { $rdPort = $Matches[1]; $rdOther = $Matches[2] } }
+$rdBase = "http://127.0.0.1:$rdPort"
+$rdKey = 'dck_test_redirect_key'
+try { $null = Invoke-WebRequest -Uri "http://localhost:$rdOther/control" -Method Post -Body 'control' -Headers @{ 'X-API-Key' = 'control' } -UseBasicParsing -TimeoutSec 20 } catch { Write-Host "control request: $($_.Exception.Message)" }
+$rdT = & $exe -NoProfile -ExecutionPolicy Bypass -Command {
+    param($r, $base, $dest)
+    . (Join-Path $r 'lib\Common.ps1'); . (Join-Path $r 'lib\JulesLocal.ps1')
+    $env:JL_REDIRECT_KEY = 'dck_test_redirect_key'
+    function Try-Fetch([string]$Url) { try { $d = Save-JulesLocalFromChannel -Url $Url -KeyEnv 'JL_REDIRECT_KEY' -Dest $dest; "ok:$d" } catch { "refused:$($_.Exception.Message)" } }
+    $res = [ordered]@{}
+    foreach ($st in 301, 302, 303, 307, 308) { $res["r$st"] = Try-Fetch "$base/r/$st/good.zip" }
+    $res.zipsLeft = @(Get-ChildItem $dest -Filter 'download-*.zip' -ErrorAction SilentlyContinue).Count
+    [pscustomobject]$res
+} -args $repo, $rdBase, (Join-Path $rdRoot 'dest')
+$env:JL_REDIRECT_KEY = $rdKey
+$rd50 = [ordered]@{}
+foreach ($st in 302, 307) {
+    $rdClient = Join-Path $rdRoot "redirect-$st.psd1"
+    $rdText = $clientText -replace "PlatformMcpUrl\s*=\s*'[^']*'", "PlatformMcpUrl = '$rdBase/r/$st/mcp/'" -replace "PlatformHealthUrl\s*=\s*'[^']*'", "PlatformHealthUrl = '$rdBase/health'" -replace "PlatformKeyEnv\s*=\s*'[^']*'", "PlatformKeyEnv = 'JL_REDIRECT_KEY'"
+    [IO.File]::WriteAllText($rdClient, $rdText, (New-Object Text.UTF8Encoding($true)))
+    $rd50["$st"] = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rdClient, '-Report', 'json', '-WhatIf', '-TestKey', '-VaultParent', $vaultParent)
+}
+Remove-Item Env:JL_REDIRECT_KEY -ErrorAction SilentlyContinue
+$rdSeen = @()
+try { $rdSeen = @(((Invoke-WebRequest -Uri "$rdBase/seen" -UseBasicParsing -TimeoutSec 10).Content | ConvertFrom-Json) | ForEach-Object { $_ }) } catch { Write-Host "the stand-in's record: $($_.Exception.Message)" }
+Stop-Process -Id $rdProc.Id -Force -ErrorAction SilentlyContinue
+function Get-RdEvidence([string]$Text) {
+    # the refusal itself when there is one, else the start of what came back
+    $m = [regex]::Match($Text, 'Weiterleitung abgelehnt \(HTTP [^)]*\)')
+    if ($m.Success) { return $m.Value }
+    return $Text.Substring(0, [Math]::Min(70, $Text.Length))
+}
+$rdDl = @(301, 302, 303, 307, 308 | ForEach-Object { "$_ $(Get-RdEvidence "$($rdT."r$_")")" })
+Assert ($rdPort -and @(301, 302, 303, 307, 308 | Where-Object { "$($rdT."r$_")" -notmatch '^refused:.*Weiterleitung abgelehnt \(HTTP (30[1-8]|3xx)\)' }).Count -eq 0) "deny: step 45's download refuses every redirect ($($rdDl -join ' | '))"
+Assert ($rdT.zipsLeft -eq 0) "no zip is left behind after a refused redirect ($($rdT.zipsLeft))"
+foreach ($st in 302, 307) {
+    $run = $rd50["$st"]
+    $miss = @($run.Lines | Where-Object { $_.id -eq 'js-mcp' -and $_.kind -eq 'miss' })
+    $okLine = @($run.Lines | Where-Object { $_.text_key -eq 'engine.50.mcp_mit_schluessel' })
+    $t50 = Test-ProtocolLines $run '50'
+    $missText = if ($miss.Count) { "$($miss[0].text)" } else { '' }
+    Assert ($run.Code -eq 1 -and $miss.Count -eq 1 -and $missText -match 'Weiterleitung abgelehnt' -and -not $okLine.Count -and $t50.Ok) "deny: step 50 -TestKey through a $st fails its key check on row js-mcp and names the redirect (exit $($run.Code), '$(Get-RdEvidence $missText)'); $($t50.Detail)"
+}
+$rdControl = @($rdSeen | Where-Object { "$($_.key)" -eq 'control' })
+$rdCarried = @($rdSeen | Where-Object { "$($_.key)" -eq $rdKey -or "$($_.body)" -match 'initialize' })
+Assert ($rdControl.Count -eq 1) "control: a request sent to the other host directly is recorded there with its header ($(@($rdSeen).Count) recorded)"
+Assert (@($rdSeen).Count -eq 1 -and $rdCarried.Count -eq 0) "her key never reached the other host: $(@($rdSeen).Count) request(s) recorded there (the control), $($rdCarried.Count) with her key or step 50's body"
+
 # ---------------------------------------------------------------- 1e. the library through -EngineLib (contracts.md section 2)
 # A stand-in profile step of jules-setup dot-sources the engine's Common.ps1: with $JulesProfileBundleRoot its own
 # clients\ and themes\ are found (permit); without it the engine's place is the root and neither is (deny).

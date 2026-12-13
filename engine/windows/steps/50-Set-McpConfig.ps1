@@ -374,12 +374,15 @@ if ($TestKey) {
     else {
         $body = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"jules-setup","version":"0.1"}}}'
         try {
-            $r = Invoke-WebRequest -Uri $p.PlatformMcpUrl -Method Post -Body $body -ContentType 'application/json' -Headers @{ 'X-API-Key' = $key; 'Accept' = 'application/json, text/event-stream' } -UseBasicParsing -TimeoutSec 20
+            # lib\JulesLocal.ps1: the key goes to PlatformMcpUrl and never follows a redirect
+            $r = Invoke-KeyedWebRequest @{ Uri = $p.PlatformMcpUrl; Method = 'Post'; Body = $body; ContentType = 'application/json'; Headers = @{ 'X-API-Key' = $key; 'Accept' = 'application/json, text/event-stream' }; UseBasicParsing = $true; TimeoutSec = 20 }
             $server = ''; if ($r.Content -match '"serverInfo"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"') { $server = $Matches[1] }
             Add-Report 'OK' "MCP-Initialisierung mit dem Schlüssel: HTTP $([int]$r.StatusCode), Server '$server' (Schlüssel vorhanden, Wert nicht angezeigt)" -Id 'js-mcp' -TextKey 'engine.50.mcp_mit_schluessel' -Values @{ code = "$([int]$r.StatusCode)"; server = "$server" }
         } catch {
-            $code = $null; if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-            Add-Report 'MISS' "MCP-Initialisierung mit dem Schlüssel fehlgeschlagen: HTTP $code (401 = Schlüssel falsch oder für einen anderen Benutzer)" -Id 'js-mcp' -TextKey 'engine.50.mcp_schluessel_abgelehnt' -Values @{ code = "$code" }
+            $code = $null; if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+            # an answer: its status; no answer (a refused redirect, no connection): the reason
+            $why = if ($code) { "HTTP $code (401 = Schlüssel falsch oder für einen anderen Benutzer)" } else { "$($_.Exception.Message)" }
+            Add-Report 'MISS' "MCP-Initialisierung mit dem Schlüssel fehlgeschlagen: $why" -Id 'js-mcp' -TextKey 'engine.50.mcp_schluessel_abgelehnt' -Values @{ code = "$code" }
         }
     }
 }
