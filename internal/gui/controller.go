@@ -389,6 +389,14 @@ func (u *Updater) Update(f func(s *State)) {
 	u.c.changed()
 }
 
+// Read hands f the state under the controller's lock, without a redraw: a
+// stage reads her choices with it (page 4 records her support choice).
+func (u *Updater) Read(f func(s *State)) {
+	u.c.mu.Lock()
+	defer u.c.mu.Unlock()
+	f(u.c.st)
+}
+
 // Phase sets the page's phase, and makes this updater's run the page's
 // owner: only the owner's answer ends the page (Controller.enter).
 func (u *Updater) Phase(p Phase) {
