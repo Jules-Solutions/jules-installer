@@ -85,6 +85,15 @@ func TestWailsMessagesFromCatalog(t *testing.T) {
 	}
 }
 
+// A window built without the catalog gets an error, not Wails' English
+// defaults and not a panic.
+func TestWailsMessagesWithoutCatalog(t *testing.T) {
+	m, err := wailsMessages(i18n.View{})
+	if err == nil || m != nil {
+		t.Errorf("wailsMessages(no catalog) = %+v, %v; want an error", m, err)
+	}
+}
+
 // ErrNoWebView2 is an ErrNoWindow, so the caller's fallback for a build
 // without the window covers it; the reverse does not hold.
 func TestNoWebView2IsNoWindow(t *testing.T) {

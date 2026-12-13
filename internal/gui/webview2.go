@@ -31,6 +31,9 @@ func (noWebView2) Is(target error) bool { return target == ErrNoWindow }
 // of address. TestWailsMessagesFromCatalog walks the struct by reflection, so
 // a field a new Wails adds cannot stay English unnoticed.
 func wailsMessages(text i18n.View) (*windows.Messages, error) {
+	if text.Catalog() == nil {
+		return nil, errors.New("gui: Wails' texts need the catalog, the window got none")
+	}
 	m := &windows.Messages{}
 	for _, f := range []struct {
 		dst *string
