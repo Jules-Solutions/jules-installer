@@ -96,112 +96,138 @@ type SignIn struct {
 	user   string
 	bundle *downloads.Bundle
 	flow   Flow
-	stop   context.CancelFunc // ends the previous run when the page is entered again
+	stop   context.CancelFunc // ends the current run when the next one starts, or at Close
 }
 
-// Enter runs page 2. With a key already in memory it only (re)loads the profile.
-func (s *SignIn) Enter(ctx context.Context, u Updater) error {
-	ctx = s.begin(ctx)
-	u = s.guard(ctx, u)
-	if s.Key() != nil {
-		return s.loadProfile(ctx, u)
-	}
-	f, err := s.Auth.Begin()
-	if err != nil {
-		return err
-	}
-	s.setFlow(f)
-	defer s.endFlow(f)
-	u.Update(func(st *gui.State) { st.SignIn = gui.SignIn{Step: stepBrowser} })
-	u.Phase(gui.PhaseWaiting)
-	if s.Open != nil {
-		if err := s.Open(f.AuthorizeURL()); err != nil {
-			s.Log.printf("signin: the browser did not open (%v); she can use \"Anmeldung erneut öffnen\"", err)
-		}
-	}
-	code, err := f.Wait(ctx)
-	if err != nil {
-		return s.refused(u, err)
-	}
-	key, user, err := s.Auth.Exchange(ctx, f, code)
-	if err != nil {
-		return s.refused(u, err)
-	}
-	if !s.holdLive(ctx, key, user, false) {
-		// The run ended while the key was minted: nothing will use it.
-		s.revoke(key, "the sign-in it came from was ended")
-		key.Wipe()
-		return ctx.Err()
-	}
-	s.Log.printf("signin: signed in as user %s (key held in memory only)", user)
-	return s.loadProfile(ctx, u)
+// run is one run of page 2: an Enter, «Schlüssel einfügen», or a paste.
+// Starting a run ends the one before it, and Close ends the last; both
+// cancel under s.mu. Every effect of a run passes one check, do, under the
+// same lock, so once a run has ended it changes nothing: not the page, not
+// the key in memory, not the bundle. It asks nothing with a key, and it
+// answers that it was ended instead of what it was doing.
+type run struct {
+	s      *SignIn
+	ctx    context.Context
+	page   Updater        // reached only through do
+	key    *secret.Secret // the key this run asks with: held when it started, or minted or pasted by it
+	pasted bool           // key came by paste
 }
 
-// holdLive keeps a key in memory, unless a later run or Close has ended
-// this run meanwhile: then it keeps nothing and reports false. A key held
-// before is dropped: a pasted key replaces a minted one, which is revoked.
-func (s *SignIn) holdLive(ctx context.Context, key *secret.Secret, user string, pasted bool) bool {
-	s.mu.Lock()
-	if ctx.Err() != nil {
-		s.mu.Unlock()
-		return false
-	}
-	var old *secret.Secret
-	var oldPasted bool
-	if s.key != key {
-		old, oldPasted = s.key, s.pasted
-	}
-	s.key, s.user, s.pasted = key, user, pasted
-	s.mu.Unlock()
-	s.drop(old, oldPasted, "a pasted key replaced it")
-	return true
-}
-
-// guard drops the page changes of a run that a later run or Close ended:
-// begin and Close cancel under s.mu, and every change checks under s.mu, so
-// once they return nothing of the old run reaches the page.
-func (s *SignIn) guard(ctx context.Context, u Updater) Updater {
-	return runUpdater{s: s, ctx: ctx, u: u}
-}
-
-type runUpdater struct {
-	s   *SignIn
-	ctx context.Context
-	u   Updater
-}
-
-func (r runUpdater) Update(f func(st *gui.State)) {
-	r.s.mu.Lock()
-	defer r.s.mu.Unlock()
-	if r.ctx.Err() == nil {
-		r.u.Update(f)
-	}
-}
-
-func (r runUpdater) Phase(p gui.Phase) {
-	r.s.mu.Lock()
-	defer r.s.mu.Unlock()
-	if r.ctx.Err() == nil {
-		r.u.Phase(p)
-	}
-}
-
-// begin cancels a previous run of the page (a second Enter after "Nochmals")
-// and returns this run's context.
-func (s *SignIn) begin(ctx context.Context) context.Context {
+// start ends the current run of the page and starts the next. A key already
+// in memory becomes the new run's own; the ended run's sign-in is not
+// reopened («Anmeldung erneut öffnen» reopens the current run's only).
+func (s *SignIn) start(ctx context.Context, u Updater) *run {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stop != nil {
 		s.stop()
 	}
-	ctx, s.stop = context.WithCancel(ctx)
-	return ctx
+	r := &run{s: s, page: u}
+	r.ctx, s.stop = context.WithCancel(ctx)
+	if !s.key.Empty() {
+		r.key, r.pasted = s.key, s.pasted
+	}
+	s.flow = nil
+	return r
 }
 
-func (s *SignIn) setFlow(f Flow) {
-	s.mu.Lock()
-	s.flow = f
-	s.mu.Unlock()
+// do runs f under s.mu while the run is the current one, and reports whether
+// it ran: the one check every effect of a run passes.
+func (r *run) do(f func()) bool {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.ctx.Err() != nil {
+		return false
+	}
+	f()
+	return true
+}
+
+// Update changes the page while the run is current (Updater).
+func (r *run) Update(f func(st *gui.State)) { r.do(func() { r.page.Update(f) }) }
+
+// Phase sets the page's phase while the run is current (Updater).
+func (r *run) Phase(p gui.Phase) { r.do(func() { r.page.Phase(p) }) }
+
+// end is the run's answer to its caller: once the run has ended, that it was
+// ended (ctx.Err()), whatever it was doing, so an ended run's late answer
+// never reads as the page's (the controller marks a page done on a nil).
+func (r *run) end(err error) error {
+	if !r.do(func() {}) {
+		return r.ctx.Err()
+	}
+	return err
+}
+
+// hold makes key the key in memory and this run's own, while the run is
+// current, and drops the key it replaces: a pasted key that replaces a
+// minted one revokes it. Once the run has ended it keeps nothing and reports
+// false; the caller drops key.
+func (r *run) hold(key *secret.Secret, user string, pasted bool) bool {
+	var old *secret.Secret
+	var oldPasted bool
+	if !r.do(func() {
+		if r.s.key != key {
+			old, oldPasted = r.s.key, r.s.pasted
+		}
+		r.s.key, r.s.user, r.s.pasted = key, user, pasted
+		r.key, r.pasted = key, pasted
+	}) {
+		return false
+	}
+	r.s.drop(old, oldPasted, "a pasted key replaced it")
+	return true
+}
+
+// ask lends the run's own key for one request, while the run is current: an
+// ended run asks with no key, neither its own nor the one held now.
+func (r *run) ask() (*secret.Secret, bool) {
+	var key *secret.Secret
+	ok := r.do(func() { key = r.key })
+	return key, ok
+}
+
+// Enter runs page 2. With a key already in memory it only (re)loads the profile.
+func (s *SignIn) Enter(ctx context.Context, u Updater) error {
+	r := s.start(ctx, u)
+	return r.end(s.signIn(r))
+}
+
+// signIn is Enter's run: the browser sign-in, then her profile.
+func (s *SignIn) signIn(r *run) error {
+	if r.key != nil {
+		return s.loadProfile(r)
+	}
+	f, err := s.Auth.Begin()
+	if err != nil {
+		return err
+	}
+	defer s.endFlow(f)
+	if !r.do(func() { s.flow = f }) {
+		return r.ctx.Err()
+	}
+	r.Update(func(st *gui.State) { st.SignIn = gui.SignIn{Step: stepBrowser} })
+	r.Phase(gui.PhaseWaiting)
+	if s.Open != nil {
+		if err := s.Open(f.AuthorizeURL()); err != nil {
+			s.Log.printf("signin: the browser did not open (%v); she can use \"Anmeldung erneut öffnen\"", err)
+		}
+	}
+	code, err := f.Wait(r.ctx)
+	if err != nil {
+		return s.refused(r, err)
+	}
+	key, user, err := s.Auth.Exchange(r.ctx, f, code)
+	if err != nil {
+		return s.refused(r, err)
+	}
+	if !r.hold(key, user, false) {
+		// The run ended while the key was minted: nothing will use it.
+		s.drop(key, false, "the sign-in it came from was ended")
+		return r.ctx.Err()
+	}
+	s.Log.printf("signin: signed in as user %s (key held in memory only)", user)
+	return s.loadProfile(r)
 }
 
 func (s *SignIn) endFlow(f Flow) {
@@ -252,53 +278,71 @@ func (s *SignIn) refused(u Updater, err error) error {
 	return err
 }
 
-// loadProfile fetches her profile with the key, polling while Jules approves
-// her account or links her profile.
-func (s *SignIn) loadProfile(ctx context.Context, u Updater) error {
+// loadProfile fetches her profile with the run's key, polling while Jules
+// approves her account or links her profile.
+func (s *SignIn) loadProfile(r *run) error {
 	poll := s.Poll
 	if poll <= 0 {
 		poll = ProfilePoll
 	}
-	u.Update(func(st *gui.State) { st.SignIn.Step, st.SignIn.Error = stepProfile, "" })
-	u.Phase(gui.PhaseRunning)
+	r.Update(func(st *gui.State) { st.SignIn.Step, st.SignIn.Error = stepProfile, "" })
+	r.Phase(gui.PhaseRunning)
 	for {
-		b, err := s.Profiles.Profile(ctx, s.Key())
+		key, ok := r.ask()
+		if !ok {
+			return r.ctx.Err()
+		}
+		b, err := s.Profiles.Profile(r.ctx, key)
 		switch {
 		case err == nil:
-			s.mu.Lock()
-			s.bundle = b
-			s.mu.Unlock()
+			// Her profile and the page that shows it, as one effect.
+			if !r.do(func() {
+				s.bundle = b
+				r.page.Update(func(st *gui.State) {
+					st.ApplyProfile(b.Profile)
+					st.SignIn = gui.SignIn{Step: stepDone}
+				})
+				r.page.Phase(gui.PhaseDone)
+			}) {
+				return r.ctx.Err()
+			}
 			s.Log.printf("signin: profile %s version %s loaded (sha256 %s), in memory", b.Profile.Client, b.Version, b.Sha256)
-			u.Update(func(st *gui.State) {
-				st.ApplyProfile(b.Profile)
-				st.SignIn = gui.SignIn{Step: stepDone}
-			})
-			u.Phase(gui.PhaseDone)
 			return nil
 		case errors.Is(err, downloads.ErrNotApproved), errors.Is(err, downloads.ErrNoProfileLinked):
-			u.Update(func(st *gui.State) { st.SignIn.Step, st.SignIn.Error = stepProfilWarten, "" })
-			u.Phase(gui.PhaseWaiting)
+			r.Update(func(st *gui.State) { st.SignIn.Step, st.SignIn.Error = stepProfilWarten, "" })
+			r.Phase(gui.PhaseWaiting)
 		case errors.Is(err, downloads.ErrKeyRejected):
 			// The key is no good: forget it, so "Nochmals versuchen" signs in
-			// again; a pasted one leaves her on the paste field. jules-api's
-			// 401 does not disable a minted key at jules-auth, so it is
-			// dropped like any other: revoked, after the page says so.
-			key, pasted := s.takeKey()
-			step := stepBrowser
-			if pasted {
-				step = stepPaste
+			// again; a pasted one leaves her on the paste field. Only this
+			// run's key, and the page with it, as one effect. jules-api's 401
+			// does not disable a minted key at jules-auth, so it is dropped
+			// like any other: revoked, after the page says so.
+			var dropped *secret.Secret
+			var pasted bool
+			if !r.do(func() {
+				dropped, pasted = r.key, r.pasted
+				if s.key == r.key {
+					s.key, s.pasted = nil, false
+				}
+				r.key = nil
+				step := stepBrowser
+				if pasted {
+					step = stepPaste
+				}
+				_ = waitingAt(r.page, step, "anmelden.schluessel_fehler", "")
+			}) {
+				return r.ctx.Err()
 			}
-			err := waitingAt(u, step, "anmelden.schluessel_fehler", "")
-			s.drop(key, pasted, "jules-api rejected it")
-			return err
+			s.drop(dropped, pasted, "jules-api rejected it")
+			return nil
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return err
 		default:
 			s.Log.printf("signin: profile: %v (asking again)", err)
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-r.ctx.Done():
+			return r.ctx.Err()
 		case <-time.After(poll):
 		}
 	}
@@ -317,9 +361,10 @@ func (s *SignIn) Act(ctx context.Context, action, value string, u Updater) (hand
 		return true, nil
 	case gui.ActEinfuegen:
 		// The paste replaces the browser sign-in: end it, so its loopback
-		// closes and a late answer cannot race the pasted key.
-		s.begin(ctx)
-		return true, waitingAt(u, stepPaste, "", "")
+		// closes and a late answer cannot race the pasted key. The paste
+		// field is the new run's page.
+		r := s.start(ctx, u)
+		return true, r.end(waitingAt(r, stepPaste, "", ""))
 	case gui.ActSchluessel:
 		return true, s.paste(ctx, u, value)
 	}
@@ -336,13 +381,13 @@ func (s *SignIn) paste(ctx context.Context, u Updater, value string) error {
 		return waitingAt(u, stepPaste, "anmelden.schluessel_fehler", "")
 	}
 	s.clearClipboard(key)
-	ctx = s.begin(ctx)
-	if !s.holdLive(ctx, key, "", true) {
-		key.Wipe()
-		return ctx.Err()
+	r := s.start(ctx, u)
+	if !r.hold(key, "", true) {
+		s.drop(key, true, "")
+		return r.ctx.Err()
 	}
 	s.Log.printf("signin: key pasted (held in memory only)")
-	return s.loadProfile(ctx, s.guard(ctx, u))
+	return r.end(s.loadProfile(r))
 }
 
 // clearClipboard empties her clipboard when it holds the pasted key, and
@@ -425,17 +470,20 @@ func (s *SignIn) drop(key *secret.Secret, pasted bool, why string) {
 // program's end for long.
 const revokeTimeout = 10 * time.Second
 
-// Close ends page 2's part of the run. A key still in memory was not stored
-// by page 5a, before her consent or after it, so it is dropped: a minted key
-// is revoked at jules-auth (flow.md page 2: she stopped, so nothing of it may
-// stay valid), a pasted one is wiped.
+// Close ends page 2's part of the run: it ends the current run, so nothing
+// of it changes anything after, and takes the key out of memory in the same
+// step. A key still in memory was not stored by page 5a, before her consent
+// or after it, so it is dropped: a minted key is revoked at jules-auth
+// (flow.md page 2: she stopped, so nothing of it may stay valid), a pasted
+// one is wiped.
 func (s *SignIn) Close(consented bool) {
 	s.mu.Lock()
 	if s.stop != nil {
 		s.stop()
 	}
+	key, pasted := s.key, s.pasted
+	s.key, s.pasted = nil, false
 	s.mu.Unlock()
-	key, pasted := s.takeKey()
 	why := "she stopped before her consent"
 	if consented {
 		why = "she stopped before page 5a stored it"
@@ -443,7 +491,7 @@ func (s *SignIn) Close(consented bool) {
 	s.drop(key, pasted, why)
 }
 
-// revoke disables a key this run minted (200 and 401 both mean gone).
+// revoke disables a key the exchange minted (200 and 401 both mean gone).
 func (s *SignIn) revoke(key *secret.Secret, why string) {
 	ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
 	defer cancel()

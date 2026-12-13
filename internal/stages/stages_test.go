@@ -143,13 +143,29 @@ type fakeProfiles struct {
 	answers []error
 	calls   int
 	keys    []string // the keys it was asked with
+	// With release set, the first call is held: it closes asked, waits for
+	// release whatever happens to its run meanwhile, and answers heldErr
+	// (nil: her profile). That is jules-api's answer arriving late.
+	asked, release chan struct{}
+	heldErr        error
 }
 
 func (p *fakeProfiles) Profile(_ context.Context, key *secret.Secret) (*downloads.Bundle, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.calls++
 	p.keys = append(p.keys, string(key.Bytes()))
+	held := p.release != nil && p.calls == 1
+	p.mu.Unlock()
+	if held {
+		close(p.asked)
+		<-p.release
+		if p.heldErr != nil {
+			return nil, p.heldErr
+		}
+		return herProfile()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if key.Empty() {
 		return nil, downloads.ErrKeyRejected
 	}
@@ -158,6 +174,16 @@ func (p *fakeProfiles) Profile(_ context.Context, key *secret.Secret) (*download
 		p.answers = p.answers[1:]
 		return nil, err
 	}
+	return herProfile()
+}
+
+func (p *fakeProfiles) keysAsked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.keys...)
+}
+
+func herProfile() (*downloads.Bundle, error) {
 	pr, err := profile.Parse([]byte(`{"v":1,"client":"beispiel","name":"Anna","address":"du","vault":{"mode":"clone"},"support":{"offer":true,"modes":["auf-anfrage"]}}`))
 	if err != nil {
 		return nil, err
@@ -608,6 +634,128 @@ func TestEndedSignInLeavesThePage(t *testing.T) {
 	<-done
 	if u.st.SignIn.Step != "paste" || u.st.SignIn.Error != "" || u.last() != gui.PhaseWaiting {
 		t.Errorf("step %q, error %q, phase %v; want the paste field untouched", u.st.SignIn.Step, u.st.SignIn.Error, u.last())
+	}
+}
+
+// F5 (a), #12 review finding 5: her profile arriving for a run that has
+// ended is not kept. «Schlüssel einfügen» ends the browser sign-in while
+// jules-api answers its profile request.
+func TestEndedRunSetsNoBundle(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	p := &fakeProfiles{asked: asked, release: release} // the held answer is her profile
+	s := &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	done := make(chan error, 1)
+	go func() { done <- s.Enter(c, u) }()
+	<-asked
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if s.Bundle() != nil {
+		t.Error("the ended run's profile was kept as her bundle")
+	}
+	if u.st.SignIn.Step != "paste" {
+		t.Errorf("step %q, want the paste field", u.st.SignIn.Step)
+	}
+}
+
+// F5 (b): jules-api's 401 for a run that has ended forgets nothing. The
+// browser sign-in asked with its minted key; before the answer came she
+// pasted a key, which the profile fetch accepted. The late 401 leaves the
+// pasted key in memory and the page done.
+func TestEndedRunForgetsNoKey(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	p := &fakeProfiles{asked: asked, release: release, heldErr: downloads.ErrKeyRejected}
+	s := &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	done := make(chan error, 1)
+	go func() { done <- s.Enter(c, u) }()
+	<-asked
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(c, gui.ActSchluessel, "dck_pasted_key_0123", u); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if k := s.Key(); k == nil || !k.Equal([]byte("dck_pasted_key_0123")) {
+		t.Errorf("key held %v; the ended run's 401 forgot the pasted key", k != nil)
+	}
+	if u.st.SignIn.Step != "done" || u.st.SignIn.Error != "" || u.last() != gui.PhaseDone {
+		t.Errorf("step %q, error %q, phase %v; want the paste's page left done", u.st.SignIn.Step, u.st.SignIn.Error, u.last())
+	}
+}
+
+// F5 (c): a run that has ended asks nothing with a key: not the key she
+// pasted meanwhile, and not its own. Her paste lands while the browser
+// sign-in is between the exchange and its first profile request; the run's
+// log line there is the one point between the two where it holds no lock,
+// so the test pastes from it.
+func TestEndedRunAsksWithNoKey(t *testing.T) {
+	p := &fakeProfiles{}
+	u := newUpdater()
+	c := ctx(t)
+	var s *SignIn
+	held := make(chan struct{})
+	var once sync.Once
+	pasted := make(chan error, 1)
+	logf := func(format string, _ ...any) {
+		switch {
+		case strings.HasPrefix(format, "signin: signed in"):
+			go func() {
+				_, err := s.Act(c, gui.ActSchluessel, "dck_pasted_key_0123", u)
+				pasted <- err
+			}()
+			<-held
+		case strings.HasPrefix(format, "signin: key pasted"):
+			once.Do(func() { close(held) })
+		}
+	}
+	s = &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond, Log: logf}
+	_ = s.Enter(c, u)
+	if err := <-pasted; err != nil {
+		t.Fatal(err)
+	}
+	if got := p.keysAsked(); len(got) != 1 || got[0] != "dck_pasted_key_0123" {
+		t.Errorf("the profile was asked with %q; want the pasted key once, by the paste", got)
+	}
+	if u.st.SignIn.Step != "done" || s.Bundle() == nil {
+		t.Errorf("step %q, bundle held %v; want the paste's page done", u.st.SignIn.Step, s.Bundle() != nil)
+	}
+}
+
+// F5 (d): a run that has ended answers that it was ended, whatever its late
+// answer was, so the controller never reads it as page 2's: a nil would mark
+// the page done under a later run, an error would mark it failed.
+func TestEndedRunReportsItsEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flowErr error // the browser's late answer
+		exch    error // the exchange's late answer
+	}{
+		{"a late refusal", signin.ErrAccessDenied, nil},
+		{"a late failure", nil, errors.New("connection reset")},
+	} {
+		started, release := make(chan struct{}), make(chan struct{})
+		a := &fakeAuth{flows: []*fakeFlow{{started: started, release: release, deaf: true, err: tc.flowErr}}, exchanges: []error{tc.exch}}
+		s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+		u := newUpdater()
+		c := ctx(t)
+		done := make(chan error, 1)
+		go func() { done <- s.Enter(c, u) }()
+		<-started
+		if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: the ended run answered %v, want context.Canceled", tc.name, err)
+		}
 	}
 }
 

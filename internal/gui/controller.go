@@ -36,6 +36,7 @@ type Controller struct {
 	cur      int
 	confirm  bool
 	overview bool
+	owner    map[PageID]*Updater // the run whose updater last set each page's phase
 	ctx      context.Context
 	cancel   context.CancelFunc
 	notify   func(ViewModel)
@@ -62,7 +63,7 @@ func NewController(cat *i18n.Catalog, st *State, drv Driver, o Options) *Control
 	if o.Log == nil {
 		o.Log = io.Discard
 	}
-	return &Controller{cat: cat, st: st, drv: drv, ctx: ctx, cancel: cancel,
+	return &Controller{cat: cat, st: st, drv: drv, owner: map[PageID]*Updater{}, ctx: ctx, cancel: cancel,
 		notify: o.Notify, quit: o.Quit, logw: o.Log}
 }
 
@@ -287,11 +288,15 @@ func (c *Controller) goTo(i int) error {
 	return nil
 }
 
-// enter runs a page's stage, once, unless it is retried.
+// enter runs a page's stage, once, unless it is retried. The stage's answer
+// ends the page only while its run still owns the page's phase: once a later
+// run of the page (an action of hers, «Nochmals versuchen») has set the
+// phase, that run reports, and this run's answer is only logged.
 func (c *Controller) enter(page PageID) {
 	if c.drv == nil {
 		return
 	}
+	u := c.updater(page)
 	c.mu.Lock()
 	ph := c.st.Phases[page]
 	if ph == PhaseRunning || ph == PhaseDone {
@@ -299,20 +304,23 @@ func (c *Controller) enter(page PageID) {
 		return
 	}
 	c.st.Phases[page] = PhaseRunning
+	c.owner[page] = u
 	delete(c.st.Notes, page)
 	c.mu.Unlock()
-	u := c.updater(page)
 	go func() {
 		err := c.drv.Enter(c.ctx, page, u)
 		c.mu.Lock()
+		owns := c.owner[page] == u
 		switch {
 		case err != nil && !errors.Is(err, context.Canceled):
-			c.st.Phases[page] = PhaseFailed
-			if _, ok := c.st.Notes[page]; !ok {
-				c.st.Notes[page] = T("common.fehler")
-			}
 			fmt.Fprintf(c.logw, "%s: %v\n", page, err)
-		case err == nil && c.st.Phases[page] == PhaseRunning:
+			if owns {
+				c.st.Phases[page] = PhaseFailed
+				if _, ok := c.st.Notes[page]; !ok {
+					c.st.Notes[page] = T("common.fehler")
+				}
+			}
+		case err == nil && owns && c.st.Phases[page] == PhaseRunning:
 			c.st.Phases[page] = PhaseDone
 		}
 		c.mu.Unlock()
@@ -381,9 +389,14 @@ func (u *Updater) Update(f func(s *State)) {
 	u.c.changed()
 }
 
-// Phase sets the page's phase.
+// Phase sets the page's phase, and makes this updater's run the page's
+// owner: only the owner's answer ends the page (Controller.enter).
 func (u *Updater) Phase(p Phase) {
-	u.Update(func(s *State) { s.Phases[u.page] = p })
+	u.c.mu.Lock()
+	u.c.st.Phases[u.page] = p
+	u.c.owner[u.page] = u
+	u.c.mu.Unlock()
+	u.c.changed()
 }
 
 // Note sets the page's status sentence.
