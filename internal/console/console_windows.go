@@ -4,15 +4,17 @@ package console
 
 import (
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
-	procAttachConsole    = kernel32.NewProc("AttachConsole")
-	procAllocConsole     = kernel32.NewProc("AllocConsole")
-	procGetConsoleWindow = kernel32.NewProc("GetConsoleWindow")
+	kernel32                  = windows.NewLazySystemDLL("kernel32.dll")
+	procAttachConsole         = kernel32.NewProc("AttachConsole")
+	procAllocConsole          = kernel32.NewProc("AllocConsole")
+	procFreeConsole           = kernel32.NewProc("FreeConsole")
+	procGetConsoleProcessList = kernel32.NewProc("GetConsoleProcessList")
 )
 
 // attachParentProcess is ATTACH_PARENT_PROCESS, (DWORD)-1.
@@ -22,9 +24,21 @@ type winSystem struct{}
 
 func osSystem() system { return winSystem{} }
 
-func (winSystem) HasConsole() bool {
-	h, _, _ := procGetConsoleWindow.Call()
-	return h != 0
+// processes is how many processes share the program's console: 0 when it
+// has none. A console without a window (CREATE_NO_WINDOW) counts as one.
+func processes() int {
+	var ids [4]uint32 // too small for a busy console: the call then returns the count it needs
+	n, _, _ := procGetConsoleProcessList.Call(uintptr(unsafe.Pointer(&ids[0])), uintptr(len(ids)))
+	return int(n)
+}
+
+func (winSystem) HasConsole() bool { return processes() > 0 }
+
+func (winSystem) Alone() bool { return processes() == 1 }
+
+func (winSystem) Free() bool {
+	ok, _, _ := procFreeConsole.Call()
+	return ok != 0
 }
 
 func (winSystem) AttachParent() bool {

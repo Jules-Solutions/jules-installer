@@ -11,15 +11,18 @@ import (
 )
 
 // consoleMode is what the verb of args needs from a console, in the Windows
-// release, which is a GUI-subsystem program (internal/console):
-//   - the window (--window, and the gate's Start-menu window): none;
+// release, which is a console-subsystem program, so a terminal waits for it
+// and gets its exit code (internal/console):
+//   - the window (--window, and the gate's Start-menu window): its
+//     terminal's console when started from one; a console Windows opened
+//     for it alone is freed before the window opens;
 //   - the terminal installer (no verb, the default until the window is, and
-//     --headless): its terminal's console, input included, or one of its
-//     own, so a double-click shows it;
+//     --headless): the console it has, input included, so a double-click
+//     shows it;
 //   - every other verb (the gate's status, fertig, run and guard, --yes,
-//     --version, --engine-extract, --elevated, --help, a wrong flag):
-//     its terminal's console when there is one, and never a new one, so the
-//     gate service and the elevated phase get none.
+//     --version, --engine-extract, --elevated, --help, a wrong flag): its
+//     terminal's console; one Windows opened for it alone (the gate service,
+//     the elevated phase) is freed.
 func consoleMode(args []string) console.Mode {
 	if len(args) > 0 && args[0] == "gate" {
 		if len(args) > 1 && args[1] == "window" {

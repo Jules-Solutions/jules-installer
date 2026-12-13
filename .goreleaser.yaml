@@ -26,10 +26,11 @@ builds:
 
   # Windows: the guided installer's window (the tags are gui.WindowBuildTags:
   # desktop,production for Wails, wv2runtime.error so a missing WebView2 is
-  # an error box and never a download before her consent), in a GUI-subsystem
-  # program (-H windowsgui), so a double-click and the Start-menu entry open
-  # no console window. Verbs that print attach to their terminal's console
-  # (internal/console).
+  # an error box and never a download before her consent), in a
+  # console-subsystem program, so PowerShell, cmd and an SSH session wait for
+  # it and get its exit code (no -H windowsgui: a GUI-subsystem program is not
+  # waited for). A console Windows opens for it alone (a double-click, the
+  # Start-menu entry) is freed before the window opens (internal/console).
   - id: jules-setup-windows
     main: ./cmd/jules-setup
     binary: jules-setup
@@ -45,7 +46,7 @@ builds:
       - production
       - wv2runtime.error
     ldflags:
-      - -s -w -H windowsgui
+      - -s -w
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.Version={{.Version}}
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.Commit={{.Commit}}
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.BuildDate={{.Date}}
