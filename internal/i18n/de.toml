@@ -1498,6 +1498,12 @@ sie = "Verlauf der Fernwartung (nicht lesbar)"
 du = "Prüfung (nicht möglich)"
 sie = "Prüfung (nicht möglich)"
 
+# A field a newer gate reports that this window does not know yet (drafted
+# by gp27-t31 for the wording review, t52).
+[gate.feld.unbekannt]
+du = "Ein weiterer Teil der Fernwartung"
+sie = "Ein weiterer Teil der Fernwartung"
+
 [gate.verlauf.leer]
 du = "Jules war noch nie verbunden."
 sie = "Jules war noch nie verbunden."
@@ -1517,6 +1523,12 @@ sie = "Was andere Administratoren geändert haben"
 [gate.verlauf.ohne_anmeldung]
 du = "Anmeldung nicht im Protokoll"
 sie = "Anmeldung nicht im Protokoll"
+
+# Why a visit ended, and that its login is missing from the log (drafted by
+# gp27-t31 for the wording review, t52).
+[gate.verlauf.ende_ohne_anmeldung]
+du = "{ende} · Anmeldung nicht im Protokoll"
+sie = "{ende} · Anmeldung nicht im Protokoll"
 
 # Why a visit ended (gate.Reason*, with - as _).
 [gate.ende.fertig]
@@ -1595,6 +1607,12 @@ sie = "repariert"
 [gate.befehl.remove]
 du = "Entfernen gestartet"
 sie = "Entfernen gestartet"
+
+# A command a newer gate logs that this window does not know yet (drafted
+# by gp27-t31 for the wording review, t52).
+[gate.befehl.unbekannt]
+du = "etwas anderes getan"
+sie = "etwas anderes getan"
 
 # Her helper (t31): the banner while Jules is connected, and the window
 # «Jules war verbunden» after a visit she did not see. {zeit}, {von} and

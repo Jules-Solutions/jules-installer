@@ -40,6 +40,7 @@ const (
 	ActEntfernen     = "entfernen"
 	ActEntfernenJa   = "entfernen_ja"
 	ActEntfernenNein = "entfernen_nein"
+	ActNochmals      = "nochmals" // ask the gate again, after it did not answer
 )
 
 // The catalog keys of the window (gate.fenster.*, gate.verlauf.*,
@@ -65,14 +66,19 @@ const (
 	keyReparieren     i18n.Key = "gate.fenster.reparieren"
 	keyFremdeRegel    i18n.Key = "gate.fenster.fremde_regel"
 	keyFeldPrefix              = "gate.feld."
+	keyFeldUnbekannt  i18n.Key = "gate.feld.unbekannt"
 	keyVerlaufLeer    i18n.Key = "gate.verlauf.leer"
 	keyAelter         i18n.Key = "gate.verlauf.aelter"
 	keyNeuer          i18n.Key = "gate.verlauf.neuer"
 	keyAdmins         i18n.Key = "gate.verlauf.admins"
 	keyOhneAnmeldung  i18n.Key = "gate.verlauf.ohne_anmeldung"
+	keyEndeOhneAnm    i18n.Key = "gate.verlauf.ende_ohne_anmeldung" // {ende}
 	keyEndePrefix              = "gate.ende."
 	keyEndeUnbekannt  i18n.Key = "gate.ende.unbekannt"
 	keyBefehlPrefix            = "gate.befehl."
+	keyBefehlUnbek    i18n.Key = "gate.befehl.unbekannt"
+	keyNochmals       i18n.Key = "common.nochmals"
+	keyIntern         i18n.Key = gate.ErrKeyInternal
 )
 
 // Model is the window's state: the gate's last answer and where she is.
@@ -82,8 +88,11 @@ type Model struct {
 	Offset  int    // the Verlauf page's offset, newest first
 	Confirm bool   // "Fernwartung entfernen?" is open
 	LastErr string // the error key of her last request, shown once
-	Now     time.Time
-	Loc     *time.Location
+	// Busy: a request to the gate is in flight. The page shows it, and its
+	// buttons take no click until the answer is drawn.
+	Busy bool
+	Now  time.Time
+	Loc  *time.Location
 }
 
 // Intent is what her click asks for: a request to the gate, the elevated
@@ -91,6 +100,9 @@ type Model struct {
 type Intent struct {
 	Request *gate.Request
 	Removal bool
+	// Navigates: the click moves her to another page, and the move holds
+	// even when the request fails («Zurück» never strands her on Verlauf).
+	Navigates bool
 }
 
 // Act applies her click to the model and says what to send. The host sends
@@ -126,6 +138,8 @@ func Act(m *Model, id, value string) (Intent, error) {
 		return history(m)
 	case ActZurueck:
 		m.Page, m.Offset = PageMain, 0
+		return Intent{Request: &gate.Request{Cmd: gate.CmdStatus}, Navigates: true}, nil
+	case ActNochmals:
 		return req(gate.CmdStatus, nil)
 	case ActEntfernen:
 		m.Confirm = true
@@ -156,7 +170,8 @@ func offered(modes []gate.Mode, m gate.Mode) bool {
 }
 
 // tr resolves keys and keeps the first error: a page with an error is not
-// shown (no fallback text exists).
+// shown. A key made from what the gate sends falls back through or; a fixed
+// key the catalog lacks is a build error, which TestKeysInCatalog catches.
 type tr struct {
 	v   i18n.View
 	err error
@@ -172,17 +187,24 @@ func (t *tr) s(k i18n.Key, vars map[string]string) string {
 
 func (t *tr) k(k i18n.Key) string { return t.s(k, nil) }
 
-// Build draws the model in her form of address. The gate's answer carries
-// it; with no answer it is Sie, as on the installer's page 1 without a mark.
-func Build(c *i18n.Catalog, m Model) (gui.ViewModel, error) {
-	addr := i18n.Address(m.Resp.Address)
-	if addr == "" {
-		addr = i18n.Sie
+// or is k when the catalog has it, else fallback: a key made from what the
+// gate sends (a field, a command, an error, an end reason) that this catalog
+// does not know reads as the general text instead of failing the page.
+func (t *tr) or(k, fallback i18n.Key) i18n.Key {
+	if t.v.Catalog().Has(k) {
+		return k
 	}
-	t := &tr{v: c.For(addr)}
+	return fallback
+}
+
+// Build draws the model in her form of address. The gate's answer carries
+// it; with no answer, or an unknown one, it is Sie (helper.Address, the one
+// rule for her helper and her window).
+func Build(c *i18n.Catalog, m Model) (gui.ViewModel, error) {
+	t := &tr{v: c.For(helper.Address(m.Resp.Address))}
 	vm := gui.ViewModel{Lang: "de-CH", WindowTitle: t.k(keyTitel), Page: m.Page, Rail: []gui.Rail{}}
 	if m.LastErr != "" {
-		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockNote, Tone: gui.ToneFail, Spans: gui.Rich(t.k(i18n.Key(m.LastErr)))})
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockNote, Tone: gui.ToneFail, Spans: gui.Rich(t.k(t.or(i18n.Key(m.LastErr), keyIntern)))})
 	}
 	switch {
 	case m.Page == PageVerlauf:
@@ -194,14 +216,30 @@ func Build(c *i18n.Catalog, m Model) (gui.ViewModel, error) {
 		vm.Page = PageMain
 		vm.Title = t.k(keyTitel)
 		vm.Busy = m.LastErr == ""
+		if m.LastErr != "" {
+			vm.Actions = append(vm.Actions, gui.Action{ID: ActNochmals, Label: t.k(keyNochmals), Primary: true})
+		}
 	default:
 		vm.Page = PageMain
 		buildMain(t, m, &vm)
+	}
+	if m.Busy {
+		vm.Busy = true
+		disable(vm.Actions)
+		if vm.Dialog != nil {
+			disable(vm.Dialog.Actions)
+		}
 	}
 	if t.err != nil {
 		return gui.ViewModel{}, t.err
 	}
 	return vm, nil
+}
+
+func disable(as []gui.Action) {
+	for i := range as {
+		as[i].Disabled = true
+	}
 }
 
 func buildMain(t *tr, m Model, vm *gui.ViewModel) {
@@ -293,7 +331,7 @@ func splitDrift(all []gate.Drift) (repair, foreign []gate.Drift) {
 func driftRows(t *tr, ds []gate.Drift) []gui.Row {
 	rows := make([]gui.Row, 0, len(ds))
 	for _, d := range ds {
-		rows = append(rows, gui.Row{Label: t.k(i18n.Key(keyFeldPrefix + d.Field)), Tone: gui.ToneStop})
+		rows = append(rows, gui.Row{Label: t.k(t.or(i18n.Key(keyFeldPrefix+d.Field), keyFeldUnbekannt)), Tone: gui.ToneStop})
 	}
 	return rows
 }
@@ -317,18 +355,24 @@ func buildVerlauf(t *tr, m Model, vm *gui.ViewModel) {
 			})
 		}
 		row := gui.Row{Label: label, Tone: gui.ToneOK}
+		end := ""
 		if v.EndReason != "" {
-			row.Value = gui.Rich(t.k(endKey(t, v.EndReason)))
+			end = t.k(endKey(t, v.EndReason))
 			if safety(v.EndReason) {
 				row.Tone = gui.ToneNote
 			}
 		}
+		noAccept := false
 		for _, c := range v.Conns {
-			if c.NoAccept {
-				row.Value = append(row.Value, gui.Span{Text: " · " + t.k(keyOhneAnmeldung)})
-				row.Tone = gui.ToneNote
-				break
-			}
+			noAccept = noAccept || c.NoAccept
+		}
+		switch {
+		case noAccept && end != "":
+			row.Value, row.Tone = gui.Rich(t.s(keyEndeOhneAnm, map[string]string{"ende": end})), gui.ToneNote
+		case noAccept:
+			row.Value, row.Tone = gui.Rich(t.k(keyOhneAnmeldung)), gui.ToneNote
+		case end != "":
+			row.Value = gui.Rich(end)
 		}
 		rows = append(rows, row)
 	}
@@ -341,7 +385,7 @@ func buildVerlauf(t *tr, m Model, vm *gui.ViewModel) {
 		for _, a := range r.AdminActions {
 			admin = append(admin, gui.Row{
 				Label: helper.Clock(a.At, m.Now, m.Loc),
-				Value: gui.Rich(t.k(i18n.Key(keyBefehlPrefix + string(a.Cmd)))),
+				Value: gui.Rich(t.k(t.or(befehlKey(a.Cmd), keyBefehlUnbek))),
 			})
 		}
 		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockList, Rows: admin})
@@ -358,11 +402,32 @@ func buildVerlauf(t *tr, m Model, vm *gui.ViewModel) {
 // endKey is the text of a visit's end reason; an unknown reason reads
 // "beendet" rather than failing the page.
 func endKey(t *tr, reason string) i18n.Key {
-	k := i18n.Key(keyEndePrefix + strings.ReplaceAll(reason, "-", "_"))
-	if t.v.Catalog().Has(k) {
-		return k
+	return t.or(i18n.Key(keyEndePrefix+strings.ReplaceAll(reason, "-", "_")), keyEndeUnbekannt)
+}
+
+// befehlKey is the text of another administrator's command.
+func befehlKey(c gate.Command) i18n.Key { return i18n.Key(keyBefehlPrefix + string(c)) }
+
+// Keys is every fixed key the window shows, the texts for every mode it can
+// offer and every command another administrator can send, and the general
+// texts its fallbacks use. A test checks each against the catalog; the keys
+// made from a drift field or an end reason are checked by theirs.
+func Keys() []i18n.Key {
+	ks := []i18n.Key{
+		keyTitel, keyZu, keyWirdGeoeffnet, keyOffen, keyOffenStaendig, keyVerbunden,
+		keyHereinlassen, keySperren, keyModus, keyVerlauf, keyEntfernen, keyEntfernenFrage,
+		keyEntfernenJa, keyAbbrechen, keyZurueck, keyAchtung, keyReparieren, keyFremdeRegel,
+		keyFeldUnbekannt, keyVerlaufLeer, keyAelter, keyNeuer, keyAdmins, keyOhneAnmeldung,
+		keyEndeOhneAnm, keyEndeUnbekannt, keyBefehlUnbek, keyNochmals, keyIntern,
+		helper.KeyNoticeLine, helper.KeyNoticeLineActive,
 	}
-	return keyEndeUnbekannt
+	for _, m := range []gate.Mode{gate.ModeAufAnfrage, gate.ModeStaendig} {
+		ks = append(ks, modeKey(m))
+	}
+	for _, c := range gate.WindowCommands {
+		ks = append(ks, befehlKey(c))
+	}
+	return ks
 }
 
 // safety reports the reasons where the gate closed by itself for safety.

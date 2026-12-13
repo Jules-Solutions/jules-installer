@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -20,8 +21,10 @@ import (
 const InstanceID = "3f0c2a71-9d84-4b6e-a5c2-jules-fernwartung"
 
 // Session is her window's gui.Model: it keeps the Model, sends her clicks to
-// the gate and draws the answer. A click the gate refuses or cannot answer
-// changes nothing but the note it shows.
+// the gate and draws the answer. While a request is in flight the page is
+// busy and its buttons take no click. A click the gate refuses or cannot
+// answer changes nothing but the note it shows, except «Zurück», which
+// always brings her back to the main page.
 type Session struct {
 	Catalog *i18n.Catalog
 	// Gate sends one request to the gate (gate.Call in the program).
@@ -37,8 +40,9 @@ type Session struct {
 	Log    func(string)     // nil: no log
 
 	clicks sync.Mutex // one request at a time, in the order she clicked
-	mu     sync.Mutex // guards m
+	mu     sync.Mutex // guards m and busy
 	m      Model
+	busy   bool
 }
 
 var _ gui.Model = (*Session)(nil)
@@ -51,18 +55,19 @@ func (s *Session) Start() { go s.status() }
 func (s *Session) status() {
 	s.clicks.Lock()
 	defer s.clicks.Unlock()
-	s.mu.Lock()
-	before := s.m
-	s.mu.Unlock()
+	before := s.model()
 	after := before
 	after.LastErr = ""
 	s.store(s.send(after, Intent{Request: &gate.Request{Cmd: gate.CmdStatus}}, before))
 }
 
-// View draws the current page.
+// View draws the current page. If the page cannot be drawn (a text the
+// catalog lacks), it draws the general error instead, so the window is never
+// left busy or blank.
 func (s *Session) View() (gui.ViewModel, error) {
 	s.mu.Lock()
 	m := s.m
+	m.Busy = s.busy
 	s.mu.Unlock()
 	m.Now, m.Loc = time.Now(), time.Local
 	if s.Now != nil {
@@ -71,7 +76,12 @@ func (s *Session) View() (gui.ViewModel, error) {
 	if s.Loc != nil {
 		m.Loc = s.Loc
 	}
-	return Build(s.Catalog, m)
+	vm, err := Build(s.Catalog, m)
+	if err == nil {
+		return vm, nil
+	}
+	s.log("draw: " + err.Error())
+	return Build(s.Catalog, Model{Resp: gate.Response{Address: m.Resp.Address}, LastErr: gate.ErrKeyInternal, Now: m.Now, Loc: m.Loc})
 }
 
 // Act takes her click: it applies it to the model, sends what it asks for and
@@ -80,9 +90,7 @@ func (s *Session) View() (gui.ViewModel, error) {
 func (s *Session) Act(id, value string) error {
 	s.clicks.Lock()
 	defer s.clicks.Unlock()
-	s.mu.Lock()
-	before := s.m
-	s.mu.Unlock()
+	before := s.model()
 	after := before
 	in, err := Act(&after, id, value)
 	if err != nil {
@@ -94,19 +102,31 @@ func (s *Session) Act(id, value string) error {
 }
 
 // send carries out the intent from the model after her click. On a failure
-// the model before the click comes back with the failure's note.
+// the model before the click comes back with the failure's note; a click that
+// navigates keeps its page. While it waits, the page is busy.
 func (s *Session) send(after Model, in Intent, before Model) Model {
+	if in.Request == nil && !in.Removal {
+		return after
+	}
+	s.setBusy(true)
+	defer s.setBusy(false)
+	failed := func(key string) Model {
+		if in.Navigates {
+			after.LastErr = key
+			return after
+		}
+		before.LastErr = key
+		return before
+	}
 	if in.Request != nil {
 		resp, err := s.Gate(*in.Request)
 		switch {
 		case err != nil:
 			s.log(fmt.Sprintf("%s: %v", in.Request.Cmd, err))
-			before.LastErr = gate.ErrKeyInternal
-			return before
+			return failed(gate.ErrKeyInternal)
 		case !resp.OK:
 			s.log(fmt.Sprintf("%s: refused, %s", in.Request.Cmd, resp.ErrKey))
-			before.LastErr = s.errKey(resp.ErrKey)
-			return before
+			return failed(s.errKey(resp.ErrKey))
 		}
 		after.Resp = resp
 	}
@@ -136,10 +156,30 @@ func (s *Session) errKey(k string) string {
 	return k
 }
 
+func (s *Session) model() Model {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.m
+}
+
+// setBusy marks a request in flight and draws the page with it.
+func (s *Session) setBusy(b bool) {
+	s.mu.Lock()
+	s.busy = b
+	s.mu.Unlock()
+	if b {
+		s.redraw()
+	}
+}
+
 func (s *Session) store(m Model) {
 	s.mu.Lock()
 	s.m = m
 	s.mu.Unlock()
+	s.redraw()
+}
+
+func (s *Session) redraw() {
 	if s.Notify == nil {
 		return
 	}
@@ -188,30 +228,26 @@ func NewHost(s *Session) (*gui.Host, error) {
 // Main runs "jules-installer gate window", the Start-menu entry «Jules
 // Fernwartung»: it opens her window and blocks until she closes it. It
 // returns the gate's exit codes; a build without the window exits with
-// gate.ExitUnavailable.
+// gate.ExitUnavailable. Its log lines go to stderr.
 func Main(stderr io.Writer) int {
+	lg := log.New(stderr, "gate window: ", 0)
 	cat, err := i18n.Default()
 	if err != nil {
-		fmt.Fprintln(stderr, "gate window:", err)
+		lg.Println(err)
 		return gate.ExitUnavailable
 	}
-	var logMu sync.Mutex
 	s := &Session{
 		Catalog: cat,
 		Gate:    func(r gate.Request) (gate.Response, error) { return gate.Call(r, gate.CallTimeout) },
-		Log: func(line string) {
-			logMu.Lock()
-			defer logMu.Unlock()
-			fmt.Fprintln(stderr, "gate window:", line)
-		},
+		Log:     func(line string) { lg.Println(line) },
 	}
 	h, err := NewHost(s)
 	if err != nil {
-		fmt.Fprintln(stderr, "gate window:", err)
+		lg.Println(err)
 		return gate.ExitUnavailable
 	}
 	if err := h.Run(); err != nil {
-		fmt.Fprintln(stderr, "gate window:", err)
+		lg.Println(err)
 		return gate.ExitUnavailable
 	}
 	return gate.ExitOK

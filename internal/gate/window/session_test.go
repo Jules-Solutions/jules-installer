@@ -166,7 +166,8 @@ func TestSessionClickSendsAndDraws(t *testing.T) {
 }
 
 // A click the gate refuses or cannot answer changes nothing but the note:
-// the page and the Verlauf's offset stay where they were.
+// the page and the Verlauf's offset stay where they were. «Zurück» is the
+// exception: it always brings her back to the main page, with the note.
 func TestSessionFailedClickKeepsThePage(t *testing.T) {
 	g := &fakeGate{answer: answers(zu)}
 	s := session(t, g)
@@ -194,18 +195,21 @@ func TestSessionFailedClickKeepsThePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	vm = view(t, s)
-	if vm.Page != PageVerlauf || note(vm) != "Etwas hat nicht geklappt. Ruf Jules an." {
-		t.Fatalf("after an unanswered Zurück: page %s note %q", vm.Page, note(vm))
+	if vm.Page != PageMain || note(vm) != "Etwas hat nicht geklappt. Ruf Jules an." || primary(vm) != ActHereinlassen {
+		t.Fatalf("after an unanswered Zurück: page %s note %q primary %q; want the main page with the state it knew and the note", vm.Page, note(vm), primary(vm))
 	}
 
 	g.answer = answers(zu)
+	if err := s.Act(ActVerlauf, ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Act(ActZurueck, ""); err != nil {
 		t.Fatal(err)
 	}
 	if vm = view(t, s); vm.Page != PageMain || note(vm) != "" {
 		t.Fatalf("after Zurück: page %s note %q; want the main page, the note gone", vm.Page, note(vm))
 	}
-	if got := g.cmds(); got != "status,history,history,status,status" {
+	if got := g.cmds(); got != "status,history,history,status,history,status" {
 		t.Errorf("sent %q", got)
 	}
 }
@@ -298,5 +302,96 @@ func TestMainWithoutTheWindow(t *testing.T) {
 	var errb bytes.Buffer
 	if code := Main(&errb); code != gate.ExitUnavailable || !strings.Contains(errb.String(), "gate window: "+gui.ErrNoWindow.Error()) {
 		t.Fatalf("Main = %d, stderr %q", code, errb.String())
+	}
+}
+
+// At open with the gate unreachable she can ask again; its answer replaces
+// the note.
+func TestSessionRetry(t *testing.T) {
+	g := &fakeGate{answer: func(gate.Request) (gate.Response, error) { return gate.Response{}, errors.New("pipe not found") }}
+	s := session(t, g)
+	s.status()
+	if vm := view(t, s); primary(vm) != ActNochmals || lead(vm) != "" {
+		t.Fatalf("unreachable at open: primary %q lead %q; want Nochmals versuchen and no state", primary(vm), lead(vm))
+	}
+	g.answer = answers(zu)
+	if err := s.Act(ActNochmals, ""); err != nil {
+		t.Fatal(err)
+	}
+	if vm := view(t, s); note(vm) != "" || primary(vm) != ActHereinlassen {
+		t.Fatalf("after Nochmals: note %q primary %q; want the state", note(vm), primary(vm))
+	}
+	if got := g.cmds(); got != "status,status" {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// While her click waits for the gate the page is busy and takes no click;
+// the answer ends it.
+func TestSessionBusyWhileInFlight(t *testing.T) {
+	release := make(chan struct{})
+	g := &fakeGate{answer: answers(zu)}
+	s := session(t, g)
+	s.status()
+	var mu sync.Mutex
+	var drawn []gui.ViewModel
+	s.Notify = func(vm gui.ViewModel) { mu.Lock(); drawn = append(drawn, vm); mu.Unlock() }
+	offen := zu
+	offen.State, offen.Granted = gate.Offen, true
+	g.answer = func(gate.Request) (gate.Response, error) { <-release; return offen, nil }
+	done := make(chan error, 1)
+	go func() { done <- s.Act(ActHereinlassen, "") }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := len(drawn)
+		mu.Unlock()
+		if n > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mid := view(t, s)
+	if !mid.Busy || len(mid.Actions) == 0 {
+		t.Fatalf("in flight: busy %t actions %d", mid.Busy, len(mid.Actions))
+	}
+	for _, a := range mid.Actions {
+		if !a.Disabled {
+			t.Errorf("in flight: %s takes a click", a.ID)
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	end := view(t, s)
+	if end.Busy || primary(end) != ActSperren {
+		t.Fatalf("answered: busy %t primary %q", end.Busy, primary(end))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(drawn) != 2 || !drawn[0].Busy || drawn[1].Busy {
+		t.Errorf("drawn %d views; want the busy one, then the answer", len(drawn))
+	}
+}
+
+// A page that cannot be drawn (a text missing from the catalog) shows the
+// general error and «Nochmals versuchen», never a busy or blank window.
+func TestSessionViewFallsBack(t *testing.T) {
+	c, err := i18n.Parse([]byte(strings.Join([]string{
+		"[gate.fenster.titel]", `du = "Jules Fernwartung"`, `sie = "Jules Fernwartung"`,
+		"[fernwartung.fehler.intern]", `du = "Etwas hat nicht geklappt. Ruf Jules an."`, `sie = "Etwas hat nicht geklappt. Bitte rufen Sie Jules an."`,
+		"[common.nochmals]", `du = "Nochmals versuchen"`, `sie = "Nochmals versuchen"`, ""}, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Session{Catalog: c, Gate: (&fakeGate{answer: answers(zu)}).call, Now: func() time.Time { return now }, Loc: utc}
+	s.status()
+	vm, err := s.View()
+	if err != nil {
+		t.Fatalf("View failed: %v", err)
+	}
+	if vm.Busy || note(vm) != "Etwas hat nicht geklappt. Ruf Jules an." || primary(vm) != ActNochmals {
+		t.Fatalf("without gate.fenster.zu: busy %t note %q primary %q", vm.Busy, note(vm), primary(vm))
 	}
 }

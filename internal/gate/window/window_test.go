@@ -1,7 +1,6 @@
 package window
 
 import (
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,13 +16,10 @@ var (
 	now = time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
 )
 
+// draft is the embedded catalog: the tests draw what she reads.
 func draft(t *testing.T) *i18n.Catalog {
 	t.Helper()
-	b, err := os.ReadFile("testdata/window-keys.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := i18n.Parse(b)
+	c, err := i18n.Default()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +213,7 @@ func TestEveryEndReasonHasAText(t *testing.T) {
 			t.Errorf("no text for end reason %q", r)
 		}
 	}
-	for _, cmd := range []gate.Command{gate.CmdStatus, gate.CmdOpen, gate.CmdLock, gate.CmdHistory, gate.CmdMode, gate.CmdRepair, gate.CmdRemove} {
+	for _, cmd := range gate.WindowCommands {
 		if !c.Has(i18n.Key(keyBefehlPrefix + string(cmd))) {
 			t.Errorf("no text for an administrator's %q", cmd)
 		}
@@ -362,9 +358,13 @@ func TestBuildWithoutAnAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failed.Busy || len(failed.Actions) != 0 || len(failed.Blocks) != 1 ||
+	if failed.Busy || len(failed.Blocks) != 1 ||
 		text(failed.Blocks[0].Spans) != "Etwas hat nicht geklappt. Bitte rufen Sie Jules an." {
 		t.Errorf("failed: %+v; want the note in Sie alone", failed)
+	}
+	// The only thing to click is asking again.
+	if len(failed.Actions) != 1 || failed.Actions[0].ID != ActNochmals || !failed.Actions[0].Primary || failed.Actions[0].Label != "Nochmals versuchen" {
+		t.Errorf("failed: actions %+v, want only Nochmals versuchen", failed.Actions)
 	}
 }
 
@@ -383,16 +383,95 @@ func TestBuildBothAddresses(t *testing.T) {
 	}
 }
 
-// Every key the window shows is in the embedded catalog. Red until gi-ui-1
-// adds the gate.* texts.
+// Every key the window shows is in the embedded catalog (Keys; the drift
+// fields and end reasons have their own tests above).
 func TestKeysInCatalog(t *testing.T) {
-	c, err := i18n.Default()
-	if err != nil {
-		t.Fatal(err)
+	c := draft(t)
+	ks := Keys()
+	// Control: the list holds the keys made from modes and commands too.
+	has := map[i18n.Key]bool{}
+	for _, k := range ks {
+		has[k] = true
 	}
-	for _, k := range draft(t).Keys() {
+	for _, k := range []i18n.Key{keyTitel, keyFremdeRegel, keyNochmals, modeKey(gate.ModeStaendig), befehlKey(gate.CmdRemove)} {
+		if !has[k] {
+			t.Errorf("Keys lacks %s", k)
+		}
+	}
+	for _, k := range ks {
 		if !c.Has(k) {
 			t.Errorf("catalog lacks %s", k)
+		}
+	}
+}
+
+// What the gate sends that this window does not know (a newer gate's drift
+// field, an administrator's command, an error key) reads as the general text;
+// the page still draws.
+func TestBuildFallbacks(t *testing.T) {
+	m := Model{Resp: gate.Response{OK: true, State: gate.Zu, Address: "du", Drift: []gate.Drift{{Field: "neu_erfunden"}}},
+		LastErr: "fernwartung.fehler.neu_erfunden"}
+	vm := build(t, m)
+	var label string
+	for _, b := range vm.Blocks {
+		if b.Kind == gui.BlockList && len(b.Rows) == 1 {
+			label = b.Rows[0].Label
+		}
+	}
+	if label != "Ein weiterer Teil der Fernwartung" || text(vm.Blocks[0].Spans) != "Etwas hat nicht geklappt. Ruf Jules an." {
+		t.Errorf("unknown field %q, unknown error %q", label, text(vm.Blocks[0].Spans))
+	}
+	v := build(t, Model{Resp: gate.Response{OK: true, State: gate.Zu, HistoryTotal: 1,
+		AdminActions: []gate.AdminAction{{At: now, Cmd: "neu-erfunden"}}}, Page: PageVerlauf})
+	var cmd string
+	for _, b := range v.Blocks {
+		if b.Kind == gui.BlockList && len(b.Rows) == 1 && b.Rows[0].Label == "14:00" {
+			cmd = text(b.Rows[0].Value)
+		}
+	}
+	if cmd != "etwas anderes getan" {
+		t.Errorf("unknown command reads %q", cmd)
+	}
+}
+
+// A visit without its login line in the log says so, with its end reason or
+// alone; the separator is the catalog's.
+func TestBuildVerlaufNoAccept(t *testing.T) {
+	from := now.Add(-time.Hour)
+	vm := build(t, Model{Page: PageVerlauf, Resp: gate.Response{OK: true, State: gate.Zu, HistoryTotal: 2, History: []gate.Visit{
+		{From: from, To: from.Add(time.Minute), EndReason: gate.ReasonFertig, Conns: []gate.Conn{{NoAccept: true}}},
+		{From: from, To: from.Add(time.Minute), Conns: []gate.Conn{{NoAccept: true}}},
+	}}})
+	var got []string
+	for _, b := range vm.Blocks {
+		if b.Kind == gui.BlockList {
+			for _, r := range b.Rows {
+				got = append(got, text(r.Value))
+			}
+		}
+	}
+	want := []string{"Jules hat die Arbeit beendet · Anmeldung nicht im Protokoll", "Anmeldung nicht im Protokoll"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("values %q, want %q", got, want)
+	}
+}
+
+// While a request is in flight the page says so and no button takes a click,
+// the confirmation's included.
+func TestBuildBusy(t *testing.T) {
+	vm := build(t, Model{Resp: gate.Response{OK: true, State: gate.Zu}, Confirm: true, Busy: true})
+	if !vm.Busy || vm.Dialog == nil {
+		t.Fatalf("busy %t dialog %v", vm.Busy, vm.Dialog)
+	}
+	for _, a := range append(append([]gui.Action{}, vm.Actions...), vm.Dialog.Actions...) {
+		if !a.Disabled {
+			t.Errorf("%s takes a click while a request is in flight", a.ID)
+		}
+	}
+	idle := build(t, Model{Resp: gate.Response{OK: true, State: gate.Zu}})
+	for _, a := range idle.Actions {
+		if a.Disabled {
+			t.Errorf("%s disabled with nothing in flight", a.ID)
 		}
 	}
 }
