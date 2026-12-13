@@ -5,6 +5,7 @@ package elevate
 import (
 	"context"
 	"errors"
+	"os"
 )
 
 var errNotWindows = errors.New("the elevated phase runs on Windows only")
@@ -40,6 +41,10 @@ func (otherAliasFS) JunctionTarget(string) (string, error) { return "", errNotWi
 func (otherAliasFS) Mkdir(string) error                    { return errNotWindows }
 func (otherAliasFS) MakeJunction(string, string) error     { return errNotWindows }
 func (otherAliasFS) RemoveDir(string) error                { return errNotWindows }
+
+// openPlan opens the plan file. The elevated phase runs on Windows only; elsewhere the runner's tests read their
+// plan files from their own temp folders.
+func openPlan(p string) (*os.File, error) { return os.Open(p) }
 
 // SecureDir prepares a folder of the elevated phase (Windows only).
 func SecureDir(string, string) error { return errNotWindows }

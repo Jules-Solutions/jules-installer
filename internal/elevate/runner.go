@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -204,6 +203,9 @@ func (x Elevated) Run(ctx context.Context, planPath string) int {
 		if !errors.As(err, &r) {
 			r = &Refusal{Index: -1, Reason: err.Error()}
 		}
+		if r.Detail != "" {
+			fmt.Fprintf(stderr, "plan: %s\n", r.Detail)
+		}
 		res.Refused = r
 		return finish(ExitRefused)
 	}
@@ -258,8 +260,9 @@ func (x Elevated) Run(ctx context.Context, planPath string) int {
 	return finish(code)
 }
 
+// readLimited reads the plan file at p, at most max bytes, through openPlan: the file itself, never a link's target.
 func readLimited(p string, max int64) ([]byte, error) {
-	f, err := os.Open(p)
+	f, err := openPlan(p)
 	if err != nil {
 		return nil, err
 	}

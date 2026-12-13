@@ -249,3 +249,35 @@ func TestPrepareRunsBeforeTheCopyAndAFailureSkipsItsTask(t *testing.T) {
 		}
 	}
 }
+
+// Finding 12 of the review of #13: a refused plan's result file says why without quoting the file; the decoder's text
+// goes to stderr only.
+func TestElevatedKeepsThePlanFileOutOfTheResult(t *testing.T) {
+	for name, plan := range map[string]string{
+		"an unknown field": `[{"step":"10","args":{},"SECRETFIELD":"x"}]`,
+		"not JSON":         `Qsecret-text`,
+	} {
+		e := newFakeEnv(t)
+		var stderr strings.Builder
+		x := elevated(e)
+		x.Stderr = &stderr
+		if code := x.Run(context.Background(), writePlanFile(t, plan)); code != ExitRefused {
+			t.Fatalf("%s: exit %d, want %d", name, code, ExitRefused)
+		}
+		b, err := os.ReadFile(filepath.Join(e.data, "runs", RunID([]byte(plan))+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, leak := range []string{"SECRETFIELD", "'Q'"} {
+			if strings.Contains(string(b), leak) {
+				t.Errorf("%s: the result file quotes the plan (%s): %s", name, leak, b)
+			}
+		}
+		if !strings.Contains(string(b), "not a list of {step, args}") {
+			t.Errorf("%s: the result file does not say why: %s", name, b)
+		}
+		if !strings.Contains(stderr.String(), "plan: ") {
+			t.Errorf("%s: stderr has no detail: %q", name, stderr.String())
+		}
+	}
+}

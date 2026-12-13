@@ -354,6 +354,84 @@ func statNoFollow(p string) (exists, isDir, isReparse bool, err error) {
 	return true, a&windows.FILE_ATTRIBUTE_DIRECTORY != 0, a&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
 }
 
+// openPlan opens the plan file itself (review of #13, finding 12; contracts section 1: no machine-scope path read
+// through a reparse point). A link at its path is not followed, and the file must be reached by its own path: a link
+// in a folder above it (a junction in her profile pointing at a folder only administrators read) is refused as well,
+// as are a folder and a file with a second name. The file is held with FILE_SHARE_READ, so it cannot move while the
+// name is compared.
+func openPlan(p string) (*os.File, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return nil, err
+	}
+	name, err := windows.UTF16PtrFromString(abs)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(h), abs)
+	why, err := planRefusal(h, abs)
+	if err == nil && why != "" {
+		err = fmt.Errorf("%s %s: nothing is read", abs, why)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func planRefusal(h windows.Handle, abs string) (string, error) {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return "", err
+	}
+	switch {
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+		return "is a link, not the plan", nil
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
+		return "is a folder, not the plan", nil
+	case info.NumberOfLinks > 1:
+		return "has a second name (a hard link)", nil
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0) // a drive letter, the long names
+	if err != nil {
+		return "", err
+	}
+	got := windows.UTF16ToString(buf[:n])
+	if rest, ok := strings.CutPrefix(got, `\\?\UNC\`); ok {
+		got = `\\` + rest
+	} else {
+		got = strings.TrimPrefix(got, `\\?\`)
+	}
+	want, err := longPath(abs) // the path as given, short (8.3) names spelt out; a link in it is not resolved
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(want)) {
+		return "is reached through a link", nil
+	}
+	return "", nil
+}
+
+func longPath(p string) (string, error) {
+	in, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
+
 // CopySelf puts the file this process runs from at dst (openImage: the image UAC started, never whatever sits at its
 // path now): kept when dst already has the same bytes (also when the program runs from dst), else the old one moved
 // aside (a running gate service holds it open) and the new one written next to it, read back and checked against the

@@ -41,7 +41,9 @@ func ParsePlan(b []byte) (Plan, error) {
 	dec.DisallowUnknownFields()
 	var p Plan
 	if err := dec.Decode(&p); err != nil {
-		return nil, &Refusal{Index: -1, Reason: "the plan is not a list of {step, args} with string values: " + err.Error()}
+		// The decoder's text quotes the file (its first character, an unknown field's name): stderr only, never the
+		// result file she reads (review of #13, finding 12).
+		return nil, &Refusal{Index: -1, Reason: "the plan is not a list of {step, args} with string values", Detail: err.Error()}
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, &Refusal{Index: -1, Reason: "the plan has more after its list"}
@@ -71,6 +73,8 @@ type Refusal struct {
 	Step   string `json:"step,omitempty"`
 	Arg    string `json:"arg,omitempty"`
 	Reason string `json:"reason"`
+	// Detail is for stderr only: it may quote the plan file, which the result file never does.
+	Detail string `json:"-"`
 }
 
 func (r *Refusal) Error() string {

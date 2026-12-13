@@ -404,3 +404,67 @@ func TestInstallSDDLLetsNoUserWrite(t *testing.T) {
 		}
 	}
 }
+
+// Finding 12 of the review of #13: the elevated phase reads the plan from its own path only. A link at the path or
+// in a folder above it, a folder and a file with a second name are refused; the plain file is read.
+func TestReadPlanReadsTheFileAtItsOwnPathOnly(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "plan.json")
+	if err := os.WriteFile(good, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readLimited(good, MaxPlanBytes); err != nil || string(b) != `[]` {
+		t.Fatalf("permit: the plan file itself: %q %v", b, err)
+	}
+	if short, err := shortPath(good); err == nil && short != good {
+		if b, err := readLimited(short, MaxPlanBytes); err != nil || string(b) != `[]` {
+			t.Fatalf("permit: the plan by its short name %s: %q %v", short, b, err)
+		}
+	}
+	protected := filepath.Join(dir, "admins-only")
+	if err := os.Mkdir(protected, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(protected, "secret.json")
+	if err := os.WriteFile(secret, []byte(`[{"step":"10","args":{}}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(dir, "plans")
+	if err := (winAliasFS{}).MakeJunction(junction, protected); err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]string{
+		filepath.Join(junction, "secret.json"): "through a link",
+		junction:                               "is a link",
+		protected:                              "is a folder",
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, "symlink.json")); err == nil {
+		refused[filepath.Join(dir, "symlink.json")] = "is a link"
+	} else {
+		t.Logf("no file symbolic link case, this account may not create one: %v", err)
+	}
+	for p, want := range refused {
+		if b, err := readLimited(p, MaxPlanBytes); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: read %q, %v; want a refusal %q", p, b, err, want)
+		}
+	}
+	if err := os.Link(secret, filepath.Join(dir, "linked.json")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readLimited(filepath.Join(dir, "linked.json"), MaxPlanBytes); err == nil || !strings.Contains(err.Error(), "second name") {
+		t.Errorf("a plan with a second name: read %q, %v", b, err)
+	}
+}
+
+func shortPath(p string) (string, error) {
+	in, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetShortPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
