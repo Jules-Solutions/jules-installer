@@ -647,21 +647,24 @@ func (r *setupRun) guardTask() (bool, error) {
 
 // shortcut: her Start-menu entry «Jules Fernwartung», which opens her window ("gate window", t31).
 func (r *setupRun) shortcut() (bool, error) {
-	exists, target, args, err := r.m.Shortcut()
+	st, err := r.m.Shortcut()
 	if err != nil {
 		return false, err
 	}
-	changed := !exists || !strings.EqualFold(target, r.exe) || args != shortcutArgs
+	ok := func(s ShortcutState) bool {
+		return s.Exists && strings.EqualFold(s.Target, r.exe) && s.Args == shortcutArgs && s.ShowCmd == ShortcutShowCmd
+	}
+	changed := !ok(st)
 	if changed {
 		if err := r.m.CreateShortcut(r.exe, shortcutArgs); err != nil {
 			return true, err
 		}
-		if !exists {
+		if !st.Exists {
 			r.rec.ShortcutCreated = true
 		}
 	}
-	if exists, target, args, err := r.m.Shortcut(); err != nil || !exists || !strings.EqualFold(target, r.exe) || args != shortcutArgs {
-		return changed, fmt.Errorf("the Start-menu entry reads back as %v %q %q (%v)", exists, target, args, err)
+	if st, err := r.m.Shortcut(); err != nil || !ok(st) {
+		return changed, fmt.Errorf("the Start-menu entry reads back as %+v, want %s %s started in window state %d (%v)", st, r.exe, shortcutArgs, ShortcutShowCmd, err)
 	}
 	return changed, nil
 }

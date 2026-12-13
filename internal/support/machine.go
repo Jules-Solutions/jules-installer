@@ -135,10 +135,11 @@ type Machine interface {
 	DeleteTaskFolder(folder string) error
 	TaskExists(folder, name string) (bool, error)
 
-	// CreateShortcut makes the Start-menu entry «Jules Fernwartung» for every user: target with args.
+	// CreateShortcut makes the Start-menu entry «Jules Fernwartung» for every user: target with args, started in the
+	// window state ShortcutShowCmd.
 	CreateShortcut(target, args string) error
-	// Shortcut reads the entry: whether it exists, its target and arguments.
-	Shortcut() (exists bool, target, args string, err error)
+	// Shortcut reads the entry back.
+	Shortcut() (ShortcutState, error)
 	RemoveShortcut() error
 
 	// Observe reads the gate's tamper fingerprint as the gate service will, its binary being exe.
@@ -163,6 +164,18 @@ type Machine interface {
 	// DeletesAtBoot lists the paths Windows deletes at the next boot (PendingFileRenameOperations).
 	DeletesAtBoot() ([]string, error)
 }
+
+// ShortcutState is the Start-menu entry as read back.
+type ShortcutState struct {
+	Exists       bool
+	Target, Args string
+	ShowCmd      int // the window state it starts the program in: 1 normal, 3 maximized, 7 minimized without focus
+}
+
+// ShortcutShowCmd is SW_SHOWMINNOACTIVE, the entry's window state. The release binary is a console program that
+// frees its console when it is alone on it (#20); started minimized, that console stays out of sight for the moment
+// it exists, and her window opens as its own.
+const ShortcutShowCmd = 7
 
 // HerGateDirParts are the folders from a profile folder down to the gate's own folder in it (%LOCALAPPDATA% is
 // <profile>\AppData\Local; it is not one of the folders Windows redirects).
