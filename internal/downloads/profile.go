@@ -168,13 +168,13 @@ func readProfile(b []byte) (*profile.Profile, error) {
 	var pj *zip.File
 	for _, f := range zr.File {
 		n := f.Name
-		switch {
-		case strings.HasSuffix(n, "/") || f.FileInfo().IsDir():
+		if strings.HasSuffix(n, "/") || f.FileInfo().IsDir() {
 			return nil, fmt.Errorf("downloads: profile: directory entry %q", n)
-		case strings.Contains(n, `\`):
-			return nil, fmt.Errorf("downloads: profile: backslash in %q", n)
-		case strings.HasPrefix(n, "/") || path.Clean(n) != n || strings.HasPrefix(n, "../") || n == "..":
-			return nil, fmt.Errorf("downloads: profile: unsafe path %q", n)
+		}
+		if err := CheckMemberName(n); err != nil {
+			return nil, fmt.Errorf("downloads: profile: %w", err)
+		}
+		switch {
 		case f.Mode()&^0o777 != 0:
 			return nil, fmt.Errorf("downloads: profile: %q is not a plain file", n)
 		case f.Method != zip.Store && f.Method != zip.Deflate:
@@ -205,6 +205,68 @@ func readProfile(b []byte) (*profile.Profile, error) {
 		return nil, errors.New("downloads: profile: profile.json is too large")
 	}
 	return profile.Parse(data)
+}
+
+// CheckMemberName refuses a bundle member's name that could leave the folder
+// it is unpacked into, or that Windows would write somewhere other than it
+// reads: the rule for reading the bundle here and for unpacking it after her
+// consent (t26), so both refuse the same names (#12 review, finding 15).
+//
+// A name is relative, with forward slashes only, already clean, and every
+// segment is a plain Windows file name:
+//   - no backslash, no leading slash, no "." or ".." segment (path.Clean);
+//   - no colon: a drive letter ("C:/x", "C:x") or an alternate data stream
+//     ("a:b" writes the stream b of the file a);
+//   - none of <>"|?* and no control character, which Windows refuses or
+//     treats as wildcards;
+//   - no segment ending in a dot or a space, which Windows strips, so the
+//     file written is not the file named;
+//   - no reserved device name (CON, NUL, COM1 and so on, with or without an
+//     extension), which opens the device instead of a file.
+func CheckMemberName(n string) error {
+	switch {
+	case n == "":
+		return errors.New("an empty member name")
+	case strings.Contains(n, `\`):
+		return fmt.Errorf("backslash in %q", n)
+	case strings.HasPrefix(n, "/") || path.Clean(n) != n || n == ".." || strings.HasPrefix(n, "../"):
+		return fmt.Errorf("unsafe path %q", n)
+	case strings.ContainsRune(n, ':'):
+		return fmt.Errorf("colon in %q (a drive or an alternate data stream)", n)
+	}
+	for _, r := range n {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>"|?*`, r) {
+			return fmt.Errorf("character %q is not allowed in a Windows file name (%q)", r, n)
+		}
+	}
+	for _, seg := range strings.Split(n, "/") {
+		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			return fmt.Errorf("segment %q of %q ends in a dot or a space", seg, n)
+		}
+		if reservedName(seg) {
+			return fmt.Errorf("segment %q of %q is a Windows device name", seg, n)
+		}
+	}
+	return nil
+}
+
+// reservedName reports whether seg names a Windows device: CON, PRN, AUX,
+// NUL, COM0 to COM9 and LPT0 to LPT9 (with the superscript digits), alone or
+// before an extension, in any case.
+func reservedName(seg string) bool {
+	base, _, _ := strings.Cut(seg, ".")
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	if len(base) >= 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) {
+		switch strings.TrimPrefix(strings.TrimPrefix(base, "COM"), "LPT") {
+		case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+			return true
+		}
+	}
+	return false
 }
 
 // fileName takes the filename from a Content-Disposition header, base name only.
