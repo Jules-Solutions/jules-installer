@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 
-	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/logger"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -62,7 +61,7 @@ func Run(cfg RunConfig) error {
 		Log: cfg.Log,
 	})
 	defer app.ctl.Finish()
-	return wails.Run(&options.App{
+	return runWails(cfg.Catalog.For(cfg.State.Address), &options.App{
 		Title:              title,
 		Width:              1000,
 		Height:             700,

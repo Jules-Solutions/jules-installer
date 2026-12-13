@@ -25,7 +25,7 @@ const apiURL = "https://api.jules.solutions"
 const opBin = "op"
 
 // windowFlag opens the window instead of the terminal installer.
-var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags desktop,production)")
+var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags "+gui.WindowBuildTags+")")
 
 // runWindow opens the guided installer's window and blocks until it closes.
 // It is opt-in (--window) until t27 makes it the default and retires the
