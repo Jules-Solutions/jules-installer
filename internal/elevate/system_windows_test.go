@@ -131,6 +131,42 @@ func TestSecureDirAndCheckTreeRefuseWhatWasPlanted(t *testing.T) {
 	}
 }
 
+// Finding 8 of the review of #13: below the root, an entry owned by an account the owner map does not accept is
+// refused (contracts section 1, "a foreign owner"). The tree is the same in both calls; only the map differs.
+func TestCheckTreeRefusesAnEntryAnotherOwnerHolds(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(filepath.Join(dir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(dir, "runs", "0123456789abcdef.json")
+	if err := os.WriteFile(planted, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(planted, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, _, err := sd.Owner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := o.String() // this test's account, or the Administrators when it runs elevated
+	permit := map[string]bool{owner: true}
+	if err := checkTree(dir, permit, 2); err != nil {
+		t.Fatalf("permit: a tree of an accepted owner is refused: %v", err)
+	}
+	others := map[string]bool{}
+	for s := range testOwners(t) {
+		if s != owner {
+			others[s] = true
+		}
+	}
+	err = checkTree(dir, others, 2)
+	if err == nil || !strings.Contains(err.Error(), "belongs to "+owner) {
+		t.Fatalf("an entry of %s is accepted by an owner map without it: %v", owner, err)
+	}
+}
+
 func TestConsoleFindsTheSignedInUser(t *testing.T) {
 	c, err := systemEnv{}.Console()
 	if err != nil {
