@@ -41,6 +41,7 @@ func main() {
 	// must already be in config.toml or supplied via JULES_API_KEY env var.
 	yesFlag := flag.Bool("yes", false, "Non-interactive mode: skip all prompts. Requires --tier and a pre-existing API key.")
 	engineExtractFlag := flag.Bool("engine-extract", false, `Diagnostics: write the Windows engine to %LOCALAPPDATA%\JulesSolutions\installer\engine\<version>, verify it and print where`)
+	elevatedFlag := flag.String("elevated", "", "The one administrator phase: run the machine-scope plan at this path (started by the program itself through runas)")
 	flag.Parse()
 
 	if *versionFlag || *vFlag {
@@ -49,6 +50,9 @@ func main() {
 	}
 	if *engineExtractFlag {
 		os.Exit(runEngineExtract(os.Stdout, os.Stderr))
+	}
+	if *elevatedFlag != "" {
+		os.Exit(runElevated(*elevatedFlag))
 	}
 
 	// --window: the guided installer's window (gi-ui, window.go).
