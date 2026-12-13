@@ -432,17 +432,39 @@ func longPath(p string) (string, error) {
 	return windows.UTF16ToString(buf[:n]), nil
 }
 
-// CopySelf puts the file this process runs from at dst (openImage: the image UAC started, never whatever sits at its
-// path now): kept when dst already has the same bytes (also when the program runs from dst), else the old one moved
-// aside (a running gate service holds it open) and the new one written next to it, read back and checked against the
-// sha256 of the image as held, then renamed into place and checked once more.
-func (systemEnv) CopySelf(dst string) error {
-	img, err := openImage(imageName)
+// HoldSelf holds the file this process runs from (openImage: proven by file identity to be the image UAC started,
+// never whatever sits at its path now).
+func (systemEnv) HoldSelf() (Self, error) {
+	f, err := openImage(imageName, imageBase)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer img.Close()
-	b, err := io.ReadAll(img)
+	return &heldImage{f: f}, nil
+}
+
+// heldImage is the program's own file, open without write or delete sharing until Close.
+type heldImage struct{ f *os.File }
+
+func (h *heldImage) Close() error {
+	if h.f == nil {
+		return nil
+	}
+	err := h.f.Close()
+	h.f = nil
+	return err
+}
+
+// CopyTo puts the held file at dst: kept when dst already has the same bytes (also when the program runs from dst),
+// else the old one moved aside (a running gate service holds it open) and the new one written next to it, read back
+// and checked against the sha256 of the held file, then renamed into place and checked once more.
+func (h *heldImage) CopyTo(dst string) error {
+	if h.f == nil {
+		return errors.New("the program's own file is no longer held")
+	}
+	if _, err := h.f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("the program's own file: %w", err)
+	}
+	b, err := io.ReadAll(h.f)
 	if err != nil {
 		return fmt.Errorf("the program's own file: %w", err)
 	}

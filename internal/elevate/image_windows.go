@@ -11,25 +11,34 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The program's own file, read so that what lands in %ProgramFiles%\Jules Solutions is the program UAC started, not
-// whatever file sits at its path by then (review of #13, finding 2).
+// The program's own file, held so that what lands in %ProgramFiles%\Jules Solutions is the program UAC started, not
+// whatever file sits at its path by then (review of #13, finding 2; r2, finding 1).
 //
 // Why not a path: os.Executable (GetModuleFileName) keeps the path the program was started from. Windows lets a running
-// program's file be renamed, so a program running as her can move the download aside and put its own file at that path;
-// reading the path again copies that file. Checking the path first and opening it after is the same race.
+// program's file be renamed, and the folders above it too, so a program running as her can move the download, or its
+// folder, aside and put its own file at that path; reading the path again copies that file.
 //
-// What is read instead: the file the process image is mapped from, under the name the file system gives it now
-// (GetMappedFileName on the module's base, which follows a rename). It is opened with FILE_SHARE_READ only, so while
-// the handle is open nobody can write it, rename it, delete it or rename a folder above it (NTFS refuses to rename a
-// folder that holds a file opened without FILE_SHARE_DELETE; TestAFileHeldWithoutDeleteSharingKeepsItsPath measures
-// it). After the open, the file the handle holds must still have that name (GetFinalPathNameByHandle), and the image
-// must still be mapped from that name. A name names one file at a time, and the held file can no longer move, so the
-// held file is the image. The image's own bytes cannot change while it is mapped (Windows refuses to open a mapped
-// image for writing). Anything else refuses: nothing is copied.
+// Why not a name either: GetMappedFileName on the module's base names the file the image is mapped from, and it
+// follows a rename of that file, but not a rename of a folder above it (r2's probe B: the folder moved aside, a file
+// of the program's name planted in a new folder of the old name, and the old name still reported).
+//
+// What proves it instead is the file's identity: the name only finds a candidate. The candidate is opened with
+// FILE_SHARE_READ only, so while the handle is open nobody can write it, rename it, delete it or rename a folder above
+// it (TestAFileHeldWithoutDeleteSharingKeepsItsPath). The held file is then mapped as data, and the memory manager is
+// asked whether that view and the program's image are views of the same file (NtAreMappedFilesTheSame: it compares
+// the file streams' section object pointers, which a name, a rename, a copy of the same bytes or a planted file
+// cannot share). Only then is the handle the image's file; the image's bytes cannot change while it is mapped
+// (Windows refuses to open a mapped image for writing). Anything else refuses: nothing is copied.
+//
+// NtAreMappedFilesTheSame is exported by ntdll and not in the SDK's documentation; what this code relies on is
+// measured by TestImageIdentity (the image's own file passes; a copy of its bytes and another file are refused) and
+// TestHoldSelfRefusesAFilePlantedAfterTheFolderMoved (r2's probe B).
 
 var (
-	modpsapi               = windows.NewLazySystemDLL("psapi.dll")
-	procGetMappedFileNameW = modpsapi.NewProc("GetMappedFileNameW")
+	modpsapi                    = windows.NewLazySystemDLL("psapi.dll")
+	procGetMappedFileNameW      = modpsapi.NewProc("GetMappedFileNameW")
+	modntdll                    = windows.NewLazySystemDLL("ntdll.dll")
+	procNtAreMappedFilesTheSame = modntdll.NewProc("NtAreMappedFilesTheSame")
 )
 
 const (
@@ -37,14 +46,24 @@ const (
 	fileNameOpened = 0x8 // the name as the file system tracks the open, not normalized (GetMappedFileName's form)
 )
 
-// imageName is the NT path of the file this process was loaded from, as the file system names it now.
-func imageName() (string, error) {
+// imageBase is the address this process's image is mapped at.
+func imageBase() (uintptr, error) {
 	var base windows.Handle
 	if err := windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, nil, &base); err != nil {
-		return "", fmt.Errorf("the program's own module: %w", err)
+		return 0, fmt.Errorf("the program's own module: %w", err)
+	}
+	return uintptr(base), nil
+}
+
+// imageName is the NT path the file system reports for the file this process's image is mapped from: a candidate to
+// open, never a proof (it does not follow a folder renamed above the file).
+func imageName() (string, error) {
+	base, err := imageBase()
+	if err != nil {
+		return "", err
 	}
 	buf := make([]uint16, windows.MAX_LONG_PATH)
-	r, _, e := procGetMappedFileNameW.Call(uintptr(windows.CurrentProcess()), uintptr(base), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	r, _, e := procGetMappedFileNameW.Call(uintptr(windows.CurrentProcess()), base, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if r == 0 {
 		return "", fmt.Errorf("the name of the program's own file: %w", e)
 	}
@@ -67,47 +86,70 @@ func ntName(h windows.Handle) (string, error) {
 	return windows.UTF16ToString(buf[:n]), nil
 }
 
-// openImage opens the file name reports (imageName: the image this process runs from) so it cannot change or move,
-// and returns it only when the held file is the one name still reports. The caller closes it.
-func openImage(name func() (string, error)) (*os.File, error) {
-	before, err := name()
-	if err != nil {
-		return nil, err
-	}
-	p, err := windows.UTF16PtrFromString(`\\?\GLOBALROOT` + before)
+// holdFile opens the plain file at the NT path nt so that, while it is open, nobody can write, rename or delete it, nor
+// rename a folder above it. The caller closes it.
+func holdFile(nt string) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(`\\?\GLOBALROOT` + nt)
 	if err != nil {
 		return nil, err
 	}
 	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_SEQUENTIAL_SCAN, 0)
 	if err != nil {
-		return nil, fmt.Errorf("the program's own file %s, opened so nobody can change it: %w", before, err)
+		return nil, fmt.Errorf("%s, opened so nobody can change it: %w", nt, err)
 	}
-	f := os.NewFile(uintptr(h), before)
-	held := false
-	defer func() {
-		if !held {
-			f.Close()
-		}
-	}()
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		windows.CloseHandle(h)
 		return nil, err
 	}
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-		return nil, fmt.Errorf("%s is not a plain file: nothing is copied", before)
+		windows.CloseHandle(h)
+		return nil, fmt.Errorf("%s is not a plain file: nothing is copied", nt)
 	}
-	opened, err := ntName(h)
+	return os.NewFile(uintptr(h), nt), nil
+}
+
+// sameFileAsImage is nil only when the file f holds is the file the image at base is mapped from, by the memory
+// manager's identity of the file, whatever either is named now.
+func sameFileAsImage(f *os.File, base uintptr) error {
+	if err := procNtAreMappedFilesTheSame.Find(); err != nil {
+		return fmt.Errorf("this Windows cannot compare the program's file with its image: %w", err)
+	}
+	m, err := windows.CreateFileMapping(windows.Handle(f.Fd()), nil, windows.PAGE_READONLY, 0, 0, nil)
+	if err != nil {
+		return fmt.Errorf("%s, mapped to compare it with the running image: %w", f.Name(), err)
+	}
+	defer windows.CloseHandle(m)
+	view, err := windows.MapViewOfFile(m, windows.FILE_MAP_READ, 0, 0, 0)
+	if err != nil {
+		return fmt.Errorf("%s, mapped to compare it with the running image: %w", f.Name(), err)
+	}
+	defer windows.UnmapViewOfFile(view)
+	if st, _, _ := procNtAreMappedFilesTheSame.Call(base, view); st != 0 {
+		return fmt.Errorf("%s is not the file the running program was started from (%v): nothing is copied", f.Name(), windows.NTStatus(uint32(st)))
+	}
+	return nil
+}
+
+// openImage holds the file this process runs from: the candidate name reports, opened so it cannot change or move,
+// returned only when it is the file the image at base is mapped from. The caller closes it.
+func openImage(name func() (string, error), base func() (uintptr, error)) (*os.File, error) {
+	b, err := base()
 	if err != nil {
 		return nil, err
 	}
-	after, err := name()
+	n, err := name()
 	if err != nil {
 		return nil, err
 	}
-	if opened != before || after != before {
-		return nil, fmt.Errorf("the program's own file moved while it was opened (%s; opened %s; now %s): nothing is copied", before, opened, after)
+	f, err := holdFile(n)
+	if err != nil {
+		return nil, fmt.Errorf("the program's own file: %w", err)
 	}
-	held = true
+	if err := sameFileAsImage(f, b); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return f, nil
 }

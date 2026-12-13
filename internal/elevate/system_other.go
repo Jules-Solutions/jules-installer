@@ -19,7 +19,7 @@ func (otherEnv) CheckElevated() error                     { return errNotWindows
 func (otherEnv) Console() (Context, error)                { return Context{}, errNotWindows }
 func (otherEnv) InstallDir() (string, error)              { return "", errNotWindows }
 func (otherEnv) DataDir(string) (string, error)           { return "", errNotWindows }
-func (otherEnv) CopySelf(string) error                    { return errNotWindows }
+func (otherEnv) HoldSelf() (Self, error)                  { return nil, errNotWindows }
 func (otherEnv) PowerShell() (string, error)              { return "", errNotWindows }
 func (otherEnv) StepEnv(string, string) ([]string, error) { return nil, errNotWindows }
 func (otherEnv) Exec(context.Context, string, []string, []string) ([]byte, int, error) {

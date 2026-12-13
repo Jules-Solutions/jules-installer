@@ -26,6 +26,9 @@ type fakeEnv struct {
 	// notElevated is CheckElevated's answer; consoles and dataDirs count the calls made after it
 	notElevated        error
 	consoles, dataDirs int
+	// holdErr is HoldSelf's answer; order records hold, check, copy and close as they happen
+	holdErr error
+	order   []string
 }
 
 func newFakeEnv(t *testing.T) *fakeEnv {
@@ -37,11 +40,17 @@ func newFakeEnv(t *testing.T) *fakeEnv {
 	return e
 }
 
-func (e *fakeEnv) CheckElevated() error           { return e.notElevated }
+func (e *fakeEnv) CheckElevated() error           { e.order = append(e.order, "check"); return e.notElevated }
 func (e *fakeEnv) Console() (Context, error)      { e.consoles++; return e.ctx, nil }
 func (e *fakeEnv) InstallDir() (string, error)    { return e.install, os.MkdirAll(e.install, 0o755) }
 func (e *fakeEnv) DataDir(string) (string, error) { e.dataDirs++; return e.data, nil }
-func (e *fakeEnv) CopySelf(dst string) error      { e.copied = append(e.copied, dst); return nil }
+func (e *fakeEnv) HoldSelf() (Self, error) {
+	if e.holdErr != nil {
+		return nil, e.holdErr
+	}
+	e.order = append(e.order, "hold")
+	return &fakeSelf{e: e}, nil
+}
 func (e *fakeEnv) PowerShell() (string, error) {
 	return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, nil
 }
@@ -279,5 +288,54 @@ func TestElevatedKeepsThePlanFileOutOfTheResult(t *testing.T) {
 		if !strings.Contains(stderr.String(), "plan: ") {
 			t.Errorf("%s: stderr has no detail: %q", name, stderr.String())
 		}
+	}
+}
+
+// fakeSelf is the held program file of the fake environment.
+type fakeSelf struct {
+	e      *fakeEnv
+	closed bool
+}
+
+func (s *fakeSelf) CopyTo(dst string) error {
+	if s.closed {
+		return errors.New("copy from a closed hold")
+	}
+	s.e.order = append(s.e.order, "copy")
+	s.e.copied = append(s.e.copied, dst)
+	return nil
+}
+
+func (s *fakeSelf) Close() error {
+	if !s.closed {
+		s.e.order = append(s.e.order, "close")
+	}
+	s.closed = true
+	return nil
+}
+
+// r2 finding 1 of the review of #13: the program's own file is held as the elevated phase's first act, before the
+// elevation check, the plan and Prepare can take time, and stays held until the copy is done.
+func TestElevatedHoldsItsOwnFileFirstUntilTheCopy(t *testing.T) {
+	e := newFakeEnv(t)
+	x := elevated(e)
+	if code := x.Run(context.Background(), writePlanFile(t, `[{"step":"10","args":{}}]`)); code != ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if strings.Join(e.order, ",") != "hold,check,copy,close" {
+		t.Fatalf("order %v, want hold,check,copy,close", e.order)
+	}
+
+	// a file that is not proven to be the image: nothing starts
+	e = newFakeEnv(t)
+	e.holdErr = errors.New("not the file the running program was started from")
+	var stderr strings.Builder
+	x = elevated(e)
+	x.Stderr = &stderr
+	if code := x.Run(context.Background(), writePlanFile(t, `[{"step":"10","args":{}}]`)); code != ExitNoStart {
+		t.Fatalf("exit %d, want %d", code, ExitNoStart)
+	}
+	if len(e.order) != 0 || e.consoles != 0 || e.dataDirs != 0 || len(e.calls) != 0 || !strings.Contains(stderr.String(), "not the file") {
+		t.Fatalf("an unproven image went on: order %v, %d console reads, %d data folders, %d steps; stderr %q", e.order, e.consoles, e.dataDirs, len(e.calls), stderr.String())
 	}
 }
