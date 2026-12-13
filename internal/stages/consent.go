@@ -1,0 +1,222 @@
+package stages
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/downloads"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
+)
+
+// StateReader reads what she chose on the page (*gui.Updater): her consent reads her support choice with it.
+type StateReader interface {
+	Read(f func(st *gui.State))
+}
+
+// planScripts are the engine's user-scope steps the consent page runs with -WhatIf: their PLAN lines name the
+// programs and settings that will change (step 20, step 10), and which of them wait for the one admin prompt
+// (args.scope "Machine").
+//
+// Not run here, and why:
+//   - Machine scope: a machine-scope step runs only from the admin-only copy in %ProgramFiles%\Jules Solutions,
+//     elevated (contracts section 1), so it has no -WhatIf before her consent. What it will do is named from the user
+//     scope's own lines (step 20 plans the machine-wide packages, step 10 the long paths), from her support choice,
+//     and from the program folder, which the elevated phase always installs.
+//   - Steps 45 and 50, and the profile's steps (30 to 70): they need the jules-local wheel set and the unpacked
+//     profile bundle, which come after her consent (t26). The page names their parts in its fixed groups: her
+//     account and key, GitHub, her workspace.
+var planScripts = []string{"10-Prepare-Windows.ps1", "20-Install-Toolchain.ps1"}
+
+// ConsentStage is page 4, «Einverstanden?» (flow.md page 4): the -WhatIf pass, then her consent, recorded in the
+// state record before anything after it may run (contracts section 5; REQ-GI-003).
+type ConsentStage struct {
+	Steps  Steps
+	Bundle func() *downloads.Bundle // her profile, in memory since page 2
+	Dir    func() (string, error)   // her client file, as on page 3; nil: %LOCALAPPDATA%\JulesSolutions\installer\profile
+	State  func() (string, error)   // the state record; nil: setupstate.Path
+	// ProgramInstalled reports whether the program already sits in %ProgramFiles%\Jules Solutions (an earlier run);
+	// nil checks the file. Without it, the elevated phase installs it, so the admin prompt comes.
+	ProgramInstalled func() bool
+	Catalog          string // the catalog's version, i18n.Catalog.Version: the texts she read
+	Installer        string // the program's version, "<version>+<commit>"
+	Now              func() time.Time
+	Log              Logf
+}
+
+// notePlanFehler: the -WhatIf pass failed; «Nochmals versuchen» runs it again (a draft for his read at t52).
+const notePlanFehler = i18n.Key("einverstanden.plan_fehler")
+
+// Enter runs page 4's -WhatIf pass. It changes nothing: every step runs with -WhatIf, and nothing is written.
+func (c *ConsentStage) Enter(ctx context.Context, u LineUpdater) error {
+	u.Update(func(st *gui.State) {
+		delete(st.Progress, gui.PageEinverstanden)
+		delete(st.Notes, gui.PageEinverstanden)
+	})
+	u.Phase(gui.PhaseRunning)
+	var b *downloads.Bundle
+	if c.Bundle != nil {
+		b = c.Bundle()
+	}
+	dir, err := profileDir(c.Dir)
+	if err != nil {
+		return err
+	}
+	client, err := clientFile(dir, b)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	seen := map[string]bool{}
+	admin, failed := false, false
+	for _, script := range planScripts {
+		exit, stderr, err := c.Steps.Run(ctx, script, []string{"-WhatIf", "-Client", client}, func(raw string) {
+			u.Line(raw)
+			ev, ok, perr := gui.ParseLine(raw)
+			if !ok || perr != nil {
+				return
+			}
+			switch ev.Kind {
+			case gui.KindPlan:
+				if !seen[ev.ID] {
+					seen[ev.ID] = true
+					ids = append(ids, ev.ID)
+				}
+				if ev.Args["scope"] == "Machine" {
+					admin = true
+				}
+			case gui.KindMiss:
+				failed = true
+			}
+		})
+		if err != nil {
+			return err
+		}
+		if exit != 0 {
+			failed = true
+			c.Log.printf("einverstanden: step %s -WhatIf ended with %d; stderr: %s", script, exit, stderr)
+		}
+	}
+	if failed {
+		u.Update(func(st *gui.State) { st.Notes[gui.PageEinverstanden] = gui.T(notePlanFehler) })
+		u.Phase(gui.PhaseFailed)
+		return nil
+	}
+	installed := c.ProgramInstalled
+	if installed == nil {
+		installed = programInstalled
+	}
+	if !installed() {
+		admin = true // the elevated phase always installs the program into %ProgramFiles%\Jules Solutions (flow.md 5c)
+	}
+	alias := ""
+	if b.Profile != nil {
+		alias = vaultAlias(b.Profile.Vault.LegacyPath, b.Profile.Vault.Dir)
+	}
+	u.Update(func(st *gui.State) {
+		st.PlanIDs, st.NeedAdmin, st.VaultAlias = ids, admin, alias
+	})
+	u.Phase(gui.PhaseDone)
+	return nil
+}
+
+// programInstalled checks %ProgramFiles%\Jules Solutions\jules-installer.exe, where the elevated phase puts the
+// program.
+func programInstalled() bool {
+	pf := os.Getenv("ProgramFiles")
+	if pf == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(pf, "Jules Solutions", "jules-installer.exe"))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// winVar is a %NAME% reference in a Windows path.
+var winVar = regexp.MustCompile(`%([A-Za-z0-9_()]+)%`)
+
+// vaultAlias is the old path her files name when it differs from her clone's folder (contracts section 1, the vault
+// alias, revision 4.2): the elevated phase makes it a junction to the clone, and the page names it. Windows paths
+// compare without regard to case.
+func vaultAlias(legacy, dir string) string {
+	if legacy == "" {
+		return ""
+	}
+	expand := func(p string) string {
+		p = winVar.ReplaceAllStringFunc(p, func(m string) string {
+			if v := os.Getenv(m[1 : len(m)-1]); v != "" {
+				return v
+			}
+			return m
+		})
+		return strings.TrimRight(strings.ReplaceAll(p, "/", `\`), `\`)
+	}
+	if strings.EqualFold(expand(legacy), expand(dir)) {
+		return ""
+	}
+	return legacy
+}
+
+// ErrNoChoice: her consent without a support choice the page offers.
+var ErrNoChoice = errors.New("stages: no support choice to record")
+
+// Act handles page 4's own actions: her consent, recorded in the state record before the controller lets anything
+// after page 4 run (gui.Controller, ActEinverstanden: an error here keeps her consent unrecorded and the pages after
+// it closed); and «Abbrechen», which stops the page. handled is false for anything else.
+func (c *ConsentStage) Act(action string, u Updater, r StateReader) (handled bool, err error) {
+	switch action {
+	case gui.ActEinverstanden:
+		return true, c.record(r)
+	case gui.ActAbbrechen:
+		u.Phase(gui.PhaseStopped)
+		return true, nil
+	}
+	return false, nil
+}
+
+// record writes her consent: the program's version, the consent (time, the catalog she read, her support choice,
+// and that the page listed what leaves this computer, which page 4 always does), and pages 2 to 4 as done. Nothing
+// before it is written to the record (contracts section 5: the program writes at page 4 and between stages).
+func (c *ConsentStage) record(r StateReader) error {
+	var support string
+	r.Read(func(st *gui.State) { support = st.Consent.Support })
+	switch support {
+	case gui.SupportOnRequest, gui.SupportStanding, gui.SupportNone:
+	default:
+		return ErrNoChoice
+	}
+	path := c.State
+	if path == nil {
+		path = setupstate.Path
+	}
+	p, err := path()
+	if err != nil {
+		return err
+	}
+	now := c.Now
+	if now == nil {
+		now = time.Now
+	}
+	at := now()
+	res, err := setupstate.Update(p, func(rec *setupstate.Record) error {
+		rec.Installer = c.Installer
+		rec.Consent = setupstate.NewConsent(at, c.Catalog, support, true)
+		for _, pg := range []gui.PageID{gui.PageAnmelden, gui.PagePruefen, gui.PageEinverstanden} {
+			rec.Stages[string(pg)] = setupstate.StageDone
+		}
+		return nil
+	})
+	if res.MovedAside != "" {
+		c.Log.printf("einverstanden: the state record did not parse; kept as %s, a new one started", res.MovedAside)
+	}
+	if err != nil {
+		return err
+	}
+	c.Log.printf("einverstanden: her consent is recorded in %s (support %s)", p, support)
+	return nil
+}
