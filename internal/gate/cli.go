@@ -27,6 +27,9 @@ const gateUsage = `usage: jules-installer gate <command>
   fertig   declare the work done: ends Jules's access (run in his SSH session)
   run      run as the Windows service JulesSupportGate (started by the service manager)
   guard    the guard task's check (run every minute by the task scheduler)
+  helper   her session's helper: the banner and the "war verbunden" window
+           (started in her session by the service)
+  window   her window «Jules Fernwartung» (the Start-menu entry)
 `
 
 // Main runs "jules-installer gate <command>" and returns the exit code.
@@ -49,6 +52,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return ExitUsage
 	}
 }
+
+// Call sends one request to the running gate and returns its answer. The
+// client checks that the pipe is served by the service JulesSupportGate.
+func Call(req Request, timeout time.Duration) (Response, error) { return callGate(req, timeout) }
 
 func printCall(req Request, stdout, stderr io.Writer) int {
 	resp, err := callGate(req, CallTimeout)

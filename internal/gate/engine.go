@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 )
 
 // Config is what setup writes for the gate (in production
@@ -17,6 +19,12 @@ type Config struct {
 	Identity
 	Offered  []Mode      `json:"offered"`
 	Baseline Fingerprint `json:"baseline"`
+	// Address is her form of address from her profile (du or sie), which
+	// setup writes (t32). Her helper cannot read this file, so the gate
+	// passes it on in every response for the helper's texts (t31). It is
+	// parsed when the config loads: "Sie" reads as sie, and a value that is
+	// neither refuses the config. Absent, her helper and window use Sie.
+	Address i18n.Address `json:"address,omitempty"`
 }
 
 // RecordStore loads and saves the record.
@@ -383,6 +391,7 @@ func (e *Engine) response(errKey string) Response {
 		State:        e.core.State(),
 		Mode:         e.core.Rec.Mode,
 		Offered:      append([]Mode(nil), e.cfg.Offered...),
+		Address:      string(e.cfg.Address),
 		Granted:      e.core.Open(),
 		Banner:       e.banner(),
 		NoticesTotal: len(pending),

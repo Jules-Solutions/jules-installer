@@ -242,6 +242,7 @@
     $('eyebrow').textContent = vm.stepLabel;
     $('title').textContent = vm.title;
     renderRail(vm.rail);
+    $('rail').hidden = !(vm.rail && vm.rail.length);
     const main = document.querySelector('.main');
     const keep = vm.page === lastPage ? main.scrollTop : 0;
     renderBlocks($('blocks'), vm.blocks || []);

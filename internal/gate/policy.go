@@ -30,10 +30,10 @@ var AllCommands = []Command{
 	CmdHeartbeat, CmdAbsenceAck,
 }
 
-// windowCommands are the commands of her window (support-gate.md, Trust
+// WindowCommands are the commands of her window (support-gate.md, Trust
 // boundary, the pipe): she and the other local administrators may send them.
 // "fertig" is Jules's word, not hers; her way to end access is "lock".
-var windowCommands = []Command{CmdStatus, CmdOpen, CmdLock, CmdHistory, CmdMode, CmdRepair, CmdRemove}
+var WindowCommands = []Command{CmdStatus, CmdOpen, CmdLock, CmdHistory, CmdMode, CmdRepair, CmdRemove}
 
 // helperCommands come only from her own session.
 var helperCommands = []Command{CmdHeartbeat, CmdAbsenceAck}
@@ -107,9 +107,9 @@ type Decision struct {
 func Authorize(c CallerClass, cmd Command) Decision {
 	switch c {
 	case CallerOwner:
-		return Decision{Allowed: contains(windowCommands, cmd) || contains(helperCommands, cmd)}
+		return Decision{Allowed: contains(WindowCommands, cmd) || contains(helperCommands, cmd)}
 	case CallerOtherAdmin:
-		ok := contains(windowCommands, cmd)
+		ok := contains(WindowCommands, cmd)
 		return Decision{Allowed: ok, Logged: ok}
 	case CallerSupport:
 		return Decision{Allowed: contains(supportCommands, cmd)}

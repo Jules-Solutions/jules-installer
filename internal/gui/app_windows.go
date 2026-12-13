@@ -4,7 +4,6 @@ package gui
 
 import (
 	"context"
-	"errors"
 	"io"
 
 	"github.com/wailsapp/wails/v2"
@@ -15,83 +14,70 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// App is bound to the page as window.go.gui.App: View and Act are all the
-// page can call.
-type App struct {
-	ctl *Controller
-	ctx context.Context
-}
-
-// View returns the current page.
-func (a *App) View() (ViewModel, error) { return a.ctl.View() }
-
-// Act sends her click. An action that is not open yet is ignored.
-func (a *App) Act(id, value string) error {
-	err := a.ctl.Act(id, value)
-	if errors.Is(err, ErrNotYet) {
-		return nil
-	}
-	return err
-}
-
-// Run opens the window and blocks until it closes.
+// Run opens the guided installer's window and blocks until it closes.
 func Run(cfg RunConfig) error {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
-	dataDir, err := WebviewDataDir()
+	h, ctl, err := installerHost(cfg)
 	if err != nil {
 		return err
 	}
-	title, err := cfg.Catalog.For(cfg.State.Address).T("fenster.titel", nil)
-	if err != nil {
-		return err
+	defer ctl.Finish()
+	return h.Run()
+}
+
+// Run opens the window and blocks until it closes.
+func (h *Host) Run() error {
+	dataDir := h.DataDir
+	if dataDir == "" {
+		d, err := WebviewDataDir()
+		if err != nil {
+			return err
+		}
+		dataDir = d
 	}
-	app := &App{}
-	app.ctl = NewController(cfg.Catalog, cfg.State, cfg.Driver, Options{
-		Notify: func(vm ViewModel) {
-			if app.ctx != nil {
-				runtime.EventsEmit(app.ctx, "view", vm)
-			}
-		},
-		Quit: func() {
-			if app.ctx != nil {
-				runtime.Quit(app.ctx)
-			}
-		},
-		Log: cfg.Log,
-	})
-	defer app.ctl.Finish()
+	w, ht, minW, minH := h.size()
+	var ctx context.Context
 	return wails.Run(&options.App{
-		Title:              title,
-		Width:              1000,
-		Height:             700,
-		MinWidth:           860,
-		MinHeight:          600,
+		Title:              h.Title,
+		Width:              w,
+		Height:             ht,
+		MinWidth:           minW,
+		MinHeight:          minH,
 		BackgroundColour:   &options.RGBA{R: 0x12, G: 0x15, B: 0x13, A: 0xff},
 		AssetServer:        &assetserver.Options{Assets: Frontend()},
 		LogLevel:           logger.ERROR,
 		LogLevelProduction: logger.ERROR,
-		OnStartup: func(ctx context.Context) {
-			app.ctx = ctx
-			if cfg.Clipboard != nil {
-				cfg.Clipboard.Bind(
-					func() (string, error) { return runtime.ClipboardGetText(ctx) },
-					func(s string) error { return runtime.ClipboardSetText(ctx, s) })
+		OnStartup: func(c context.Context) {
+			ctx = c
+			if h.Clipboard != nil {
+				h.Clipboard.Bind(
+					func() (string, error) { return runtime.ClipboardGetText(c) },
+					func(s string) error { return runtime.ClipboardSetText(c, s) })
 			}
-			app.ctl.Start()
+			h.up(func(vm ViewModel) { runtime.EventsEmit(c, "view", vm) }, func() { runtime.Quit(c) })
+			if h.Start != nil {
+				h.Start()
+			}
 		},
-		OnBeforeClose: func(ctx context.Context) bool { return app.ctl.BeforeClose() },
+		OnBeforeClose: func(context.Context) bool {
+			if h.BeforeClose == nil {
+				return false
+			}
+			return h.BeforeClose()
+		},
+		OnShutdown: func(context.Context) { h.up(nil, nil) },
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId: singleInstanceID,
+			UniqueId: h.InstanceID,
 			OnSecondInstanceLaunch: func(options.SecondInstanceData) {
-				if app.ctx != nil {
-					runtime.WindowUnminimise(app.ctx)
-					runtime.Show(app.ctx)
+				if ctx != nil {
+					runtime.WindowUnminimise(ctx)
+					runtime.Show(ctx)
 				}
 			},
 		},
-		Bind: []interface{}{app},
+		Bind: []interface{}{&App{h: h}},
 		Windows: &windows.Options{
 			WebviewUserDataPath: dataDir,
 			Theme:               windows.Dark,
