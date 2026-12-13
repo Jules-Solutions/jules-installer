@@ -24,9 +24,6 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// GuardTaskName is the guard task in the task scheduler.
-const GuardTaskName = "Jules Fernwartung Wächter"
-
 // sshDir is %ProgramData%\ssh, where OpenSSH keeps sshd_config and the key files.
 func sshDir() (string, error) {
 	pd, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
@@ -140,16 +137,22 @@ type ruleReading struct {
 // parseRuleReading.
 const ruleScript = `$ErrorActionPreference = 'Stop'
 $r = Get-NetFirewallRule -Name '%s'
-$a = $r | Get-NetFirewallAddressFilter
+` + ruleFiltersPS + `
+$o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
+  ForEach-Object { $_.Name })
+[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ` + ruleShapePS + `; remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
+
+// ruleFiltersPS reads the filters of the rule in $r; ruleShapePS renders its whole shape from them. Setup reads a
+// rule's shape with the same two (RuleReadScript), so setup's reading and the tamper check's compare like with like.
+const ruleFiltersPS = `$a = $r | Get-NetFirewallAddressFilter
 $p = $r | Get-NetFirewallPortFilter
 $app = $r | Get-NetFirewallApplicationFilter
 $svc = $r | Get-NetFirewallServiceFilter
 $ift = $r | Get-NetFirewallInterfaceTypeFilter
-$if = $r | Get-NetFirewallInterfaceFilter
-$o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
-  ForEach-Object { $_.Name })
-[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ('{0} {1} {2} {3} profile={4} program={5} service={6} iftype={7} if={8} local={9} edge={10}' -f $r.Direction, $r.Action, $p.Protocol, (@($p.LocalPort) -join ','), $r.Profile, $app.Program, $svc.Service, $ift.InterfaceType, (@($if.InterfaceAlias) -join ','), (@($a.LocalAddress) -join ','), $r.EdgeTraversalPolicy); remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
+$if = $r | Get-NetFirewallInterfaceFilter`
+
+const ruleShapePS = `('{0} {1} {2} {3} profile={4} program={5} service={6} iftype={7} if={8} local={9} edge={10}' -f $r.Direction, $r.Action, $p.Protocol, (@($p.LocalPort) -join ','), $r.Profile, $app.Program, $svc.Service, $ift.InterfaceType, (@($if.InterfaceAlias) -join ','), (@($a.LocalAddress) -join ','), $r.EdgeTraversalPolicy)`
 
 func (w *winSystem) ruleState() (ruleReading, error) {
 	out, err := w.ps(psObserveTimeout, fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
@@ -223,7 +226,7 @@ func guardTaskSHA256() (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), psEffectTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskName, "/xml")
+	cmd := exec.CommandContext(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskPath, "/xml")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
