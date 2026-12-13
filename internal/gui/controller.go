@@ -42,6 +42,7 @@ type Controller struct {
 	notify   func(ViewModel)
 	quit     func()
 	logw     io.Writer
+	start    PageID
 }
 
 // Options configures a Controller.
@@ -49,6 +50,9 @@ type Options struct {
 	Notify func(ViewModel) // called after every change, outside the lock
 	Quit   func()          // closes the window
 	Log    io.Writer       // engine lines that are not ##JS lines, and errors
+	// Resume is the page a resumed run starts on (--resume, contracts.md section 5): a page after the consent
+	// page, taken only when her consent is in the state (State.Consent.Given). Empty: page 1.
+	Resume PageID
 }
 
 // NewController starts on page 1.
@@ -64,7 +68,7 @@ func NewController(cat *i18n.Catalog, st *State, drv Driver, o Options) *Control
 		o.Log = io.Discard
 	}
 	return &Controller{cat: cat, st: st, drv: drv, owner: map[PageID]*Updater{}, ctx: ctx, cancel: cancel,
-		notify: o.Notify, quit: o.Quit, logw: o.Log}
+		notify: o.Notify, quit: o.Quit, logw: o.Log, start: o.Resume}
 }
 
 // visible lists the pages of her run: page 9 only if she chose support.
@@ -122,9 +126,16 @@ func (c *Controller) changed() {
 	c.notify(vm)
 }
 
-// Start enters page 1.
+// Start enters page 1, or a resumed run's page (Options.Resume). A page after the consent page is never entered
+// before her consent is in the state (REQ-GI-003): without it the run starts at page 1.
 func (c *Controller) Start() {
-	c.enter(Pages[0])
+	c.mu.Lock()
+	if i := indexOf(c.start); i > consentIndex && c.st.Consent.Given {
+		c.cur = i
+	}
+	page := Pages[c.cur]
+	c.mu.Unlock()
+	c.enter(page)
 	c.changed()
 }
 
