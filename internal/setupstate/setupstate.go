@@ -169,6 +169,41 @@ func Update(path string, f func(r *Record) error) (Result, error) {
 	return res, writeAtomic(path, out)
 }
 
+// Read returns the program's keys of the record at path without writing anything. A missing or empty file is an
+// empty record; a file that is not a JSON object is an error (Update moves such a file aside, Read leaves it). A key
+// whose value does not have the program's shape reads as absent, as Update reads it.
+func Read(path string) (Record, error) {
+	r := Record{Stages: map[string]string{}}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return r, nil
+	}
+	if err != nil {
+		return r, fmt.Errorf("setupstate: read %s: %w", path, err)
+	}
+	members, err := parseObject(data)
+	if err != nil {
+		return r, fmt.Errorf("setupstate: %s is not a JSON object: %w", path, err)
+	}
+	for _, m := range members {
+		switch m.name {
+		case keyInstaller:
+			_ = json.Unmarshal(m.raw, &r.Installer)
+		case keyConsent:
+			var c Consent
+			if json.Unmarshal(m.raw, &c) == nil && c.check() == nil {
+				r.Consent = &c
+			}
+		case keyStages:
+			var st map[string]string
+			if json.Unmarshal(m.raw, &st) == nil && st != nil {
+				r.Stages = st
+			}
+		}
+	}
+	return r, nil
+}
+
 // snapshot encodes the keys the record holds; an empty one is absent.
 func (r *Record) snapshot() map[string]json.RawMessage {
 	s := map[string]json.RawMessage{}
