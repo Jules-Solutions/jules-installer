@@ -57,9 +57,10 @@ func openRunLog(stderr io.Writer, now time.Time) *runLog {
 }
 
 // afterConsent wires the stages after her consent into d: pages 5 to 10 at her scope, each marked in the state
-// record between stages, and page 4's -WhatIf pass of steps 45, 50 and the profile's steps. The machine part of
-// page 5 (5c) and page 9 wait for part 2 of t26 and say so on their pages: the elevated runner (internal/elevate,
-// t25) is not wired here, and the support stage (t30 to t32) is not built yet.
+// record between stages, and page 4's -WhatIf pass of steps 45, 50 and the profile's steps. One elevated runner
+// (internal/elevate, t25) serves the machine part: page 5's one admin prompt (5c, with the support setup of t32 when
+// she chose it), page 9's own run on a resumed run or «Nochmals versuchen», «Fernwartung entfernen», and the machine
+// part of «Rückgängig machen» on page 10. Page 5 hands its support outcome to page 9.
 func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf) {
 	setup := &stages.Setup{Log: logf}
 	if d.SignIn != nil {
@@ -87,12 +88,14 @@ func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf
 		logPath = p.Path()
 	}
 	d.Setup = setup
-	d.Programmes = &stages.ProgrammeStage{Steps: after, Setup: setup, Key: d.Key, Log: logf}
+	machine := &stages.Relaunch{Log: logf}
+	outcome := &stages.MachineOutcome{}
+	d.Programmes = &stages.ProgrammeStage{Steps: after, Setup: setup, Key: d.Key, Machine: machine, Outcome: outcome, Log: logf}
 	d.JulesLocal = &stages.JulesLocalStage{Steps: after, Setup: setup, APIURL: apiURL, Log: logf}
 	d.Profil = &stages.ProfilStage{Steps: after, Setup: setup, GitHub: &stages.GH{Log: logf}, Git: stages.GitCLI{}, Log: logf}
 	d.Claude = &stages.ClaudeStage{Setup: setup, Claude: stages.ClaudeCLI{Log: logf}, Log: logf}
-	d.Support = stages.SupportNotBuilt{Log: logf}
-	d.Fertig = &stages.FertigStage{Steps: after, Setup: setup, LogPath: logPath, Installer: exe, Log: logf}
+	d.Support = &stages.SupportStage{Machine: machine, Outcome: outcome, Setup: setup, Log: logf}
+	d.Fertig = &stages.FertigStage{Steps: after, Setup: setup, LogPath: logPath, Installer: exe, Machine: machine, Log: logf}
 }
 
 // earlierRun looks for a run of hers to go on with (contracts.md section 5): where it goes on, her support choice and

@@ -43,9 +43,9 @@ func TestUseWindow(t *testing.T) {
 	}
 }
 
-// The window gets every stage after her consent: pages 5 to 8 and 10 at her scope, page 9 honestly not built, the
-// state record's marks between them, page 4's -WhatIf pass of the steps after it, her key's item found for a
-// resumed run, and page 10 with the run's log file.
+// The window gets every stage after her consent: pages 5 to 10, the state record's marks between them, one elevated
+// runner for page 5's machine part, page 9 and page 10's undo, page 5's support outcome handed to page 9, page 4's
+// -WhatIf pass of the steps after it, her key's item found for a resumed run, and page 10 with the run's log file.
 func TestWindowConfigAfterConsent(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	logw := openRunLog(io.Discard, time.Now())
@@ -58,11 +58,17 @@ func TestWindowConfigAfterConsent(t *testing.T) {
 	if d.Setup == nil || d.Programmes == nil || d.JulesLocal == nil || d.Profil == nil || d.Claude == nil || d.Fertig == nil {
 		t.Fatalf("stages after her consent not wired: %+v", d)
 	}
-	if _, ok := d.Support.(stages.SupportNotBuilt); !ok {
-		t.Errorf("page 9 is %T, want stages.SupportNotBuilt until part 2", d.Support)
+	p, ok := d.Programmes.(*stages.ProgrammeStage)
+	if !ok || p.Key != d.Key || p.Outcome == nil {
+		t.Fatalf("page 5 %#v: want 5a's key stage and an outcome for page 9", d.Programmes)
 	}
-	if p, ok := d.Programmes.(*stages.ProgrammeStage); !ok || p.Key != d.Key || p.Machine != nil {
-		t.Errorf("page 5 %#v: want 5a's key stage and no elevated runner (part 2)", d.Programmes)
+	machine, ok := p.Machine.(*stages.Relaunch)
+	if !ok || machine == nil {
+		t.Fatalf("page 5's machine part is %T, want the elevated runner", p.Machine)
+	}
+	sup, ok := d.Support.(*stages.SupportStage)
+	if !ok || sup.Machine != stages.Elevated(machine) || sup.Outcome != p.Outcome || sup.Setup != d.Setup {
+		t.Errorf("page 9 %#v: want the support stage with page 5's runner, outcome and the state record", d.Support)
 	}
 	if j, ok := d.JulesLocal.(*stages.JulesLocalStage); !ok || j.Channel() != apiURL+stages.JulesLocalPath {
 		t.Errorf("page 6 %#v", d.JulesLocal)
@@ -75,8 +81,8 @@ func TestWindowConfigAfterConsent(t *testing.T) {
 		t.Error("her key's item is not found for a resumed run, or 5a does not tell the stages where it went")
 	}
 	f, ok := d.Fertig.(*stages.FertigStage)
-	if !ok || f.LogPath == "" || f.LogPath != logw.Path() || f.Report != nil {
-		t.Errorf("page 10 %#v; want the log %s and no report sender", d.Fertig, logw.Path())
+	if !ok || f.LogPath == "" || f.LogPath != logw.Path() || f.Report != nil || f.Machine != stages.Elevated(machine) {
+		t.Errorf("page 10 %#v; want the log %s, no report sender and page 5's elevated runner", d.Fertig, logw.Path())
 	}
 	dir, _ := stages.InstallerDir()
 	if !strings.HasPrefix(logw.Path(), dir) {
