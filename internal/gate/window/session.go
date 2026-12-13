@@ -146,11 +146,11 @@ func (s *Session) send(after Model, in Intent, before Model) Model {
 // ErrNoRemoval: this build has no elevated removal (t32).
 var ErrNoRemoval = errors.New("window: the elevated removal is not in this build (t32)")
 
-// errKey is the catalog key for the gate's refusal; a key this catalog does
-// not have (a newer gate) reads as fernwartung.fehler.intern, so the page
-// still draws.
+// errKey is the catalog key for the gate's refusal; a refusal without one
+// reads as fernwartung.fehler.intern. A key this catalog does not have (a
+// newer gate) falls back when the page is drawn (Build).
 func (s *Session) errKey(k string) string {
-	if k == "" || !s.Catalog.Has(i18n.Key(k)) {
+	if k == "" {
 		return gate.ErrKeyInternal
 	}
 	return k

@@ -55,11 +55,15 @@ func denyCases(t *testing.T, d *winDisplay) {
 		{"minimized", func() { procShowWindow.Call(d.banner, swShowMinNoActive) },
 			func() { procShowWindow.Call(d.banner, swShowNoActivate) }},
 		{"cloaked", cloak(1), cloak(0)},
-		{"off the screen", move(wa.Right+100, wa.Bottom+100), move(at.Left, at.Top)},
+		// Far beyond any monitor: a move onto a second screen with another
+		// DPI would make the banner lay itself out on the primary one again.
+		{"off the screen", move(wa.Right+10000, wa.Bottom+10000), move(at.Left, at.Top)},
 	} {
 		c.break_()
 		if d.BannerAcknowledged() {
-			t.Errorf("%s: still acknowledged", c.name)
+			var r rect
+			procGetWindowRect.Call(d.banner, ptr(&r))
+			t.Errorf("%s: still acknowledged (window at %+v, work area %+v)", c.name, r, wa)
 		}
 		c.fix()
 		if !d.BannerAcknowledged() {

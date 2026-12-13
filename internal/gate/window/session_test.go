@@ -106,11 +106,18 @@ func TestSessionStartDrawsTheGatesState(t *testing.T) {
 		t.Fatalf("before the answer: %+v; want busy, the title, no blocks, no actions", before)
 	}
 	s.Start()
+	// The first view drawn is the busy one while the gate is asked; the
+	// answer follows.
 	var vm gui.ViewModel
-	select {
-	case vm = <-drawn:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start drew nothing within 5 s")
+	for i := 0; i < 2; i++ {
+		select {
+		case vm = <-drawn:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Start drew no answer within 5 s")
+		}
+		if i == 0 && !vm.Busy {
+			t.Fatalf("the first view drawn is not busy: %+v", vm)
+		}
 	}
 	if vm.Busy || !strings.HasPrefix(lead(vm), "Der Zugang ist zu.") || primary(vm) != ActHereinlassen {
 		t.Fatalf("after the answer: busy %t, lead %q, primary %q", vm.Busy, lead(vm), primary(vm))
@@ -121,7 +128,8 @@ func TestSessionStartDrawsTheGatesState(t *testing.T) {
 }
 
 // A gate that cannot be asked, or that refuses her account, shows its note
-// in Sie, the form of address without an answer, and nothing to click.
+// in Sie, the form of address without an answer, and only «Nochmals
+// versuchen» to click.
 func TestSessionWithoutAnAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -139,8 +147,8 @@ func TestSessionWithoutAnAnswer(t *testing.T) {
 		s := session(t, &fakeGate{answer: c.answer})
 		s.status()
 		vm := view(t, s)
-		if note(vm) != c.note || vm.Busy || len(vm.Actions) != 0 || lead(vm) != "" {
-			t.Errorf("%s: note %q busy %t actions %d lead %q; want %q alone", c.name, note(vm), vm.Busy, len(vm.Actions), lead(vm), c.note)
+		if note(vm) != c.note || vm.Busy || len(vm.Actions) != 1 || primary(vm) != ActNochmals || lead(vm) != "" {
+			t.Errorf("%s: note %q busy %t actions %d lead %q; want %q and Nochmals versuchen alone", c.name, note(vm), vm.Busy, len(vm.Actions), lead(vm), c.note)
 		}
 	}
 }

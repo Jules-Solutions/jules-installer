@@ -77,7 +77,7 @@ func TestLoadConfigAddress(t *testing.T) {
 	}
 	for in, want := range map[string]i18n.Address{"Sie": i18n.Sie, "sie": i18n.Sie, " DU ": i18n.Du} {
 		c, err := LoadConfig(writeConfig(t, with(in)))
-		if err != nil || c.Address != want {
+		if err != nil || string(c.Address) != string(want) {
 			t.Errorf("address %q: read %q, %v; want %q", in, c.Address, err, want)
 		}
 	}
