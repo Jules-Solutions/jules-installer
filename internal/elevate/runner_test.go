@@ -24,7 +24,7 @@ type fakeEnv struct {
 	exitCode int
 	onExec   func(args []string)
 	// notElevated is CheckElevated's answer; consoles and dataDirs count the calls made after it
-	notElevated       error
+	notElevated        error
 	consoles, dataDirs int
 }
 
@@ -37,7 +37,7 @@ func newFakeEnv(t *testing.T) *fakeEnv {
 	return e
 }
 
-func (e *fakeEnv) CheckElevated() error         { return e.notElevated }
+func (e *fakeEnv) CheckElevated() error           { return e.notElevated }
 func (e *fakeEnv) Console() (Context, error)      { e.consoles++; return e.ctx, nil }
 func (e *fakeEnv) InstallDir() (string, error)    { return e.install, os.MkdirAll(e.install, 0o755) }
 func (e *fakeEnv) DataDir(string) (string, error) { e.dataDirs++; return e.data, nil }
