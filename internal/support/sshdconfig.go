@@ -1,0 +1,172 @@
+package support
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// The sshd_config head (support-gate.md, Machine setup 3). sshd takes the first value it finds for a keyword
+// (sshd_config(5)), so the global part goes first in the file, and the Match block for jules-support goes right before
+// the file's first Match block: in front of "Match Group administrators", whose AuthorizedKeysFile would otherwise win
+// for jules-support, who is an administrator. Every directive after a Match line belongs to that Match block, which
+// is why the head is not one block: a Match block at the top would capture the original file's global lines, and
+// sshd refuses a Subsystem line inside a Match block.
+const (
+	HeadBegin  = "# >>> Jules Fernwartung (jules-installer). The removal restores the original file."
+	HeadEnd    = "# <<< Jules Fernwartung"
+	MatchBegin = "# >>> Jules Fernwartung (jules-installer), Match"
+	MatchEnd   = "# <<< Jules Fernwartung, Match"
+	// DisabledPrefix marks an AllowUsers line of the original file that the head turned off: global AllowUsers lines
+	// add up, and one in a Match block overrides the head for the connections it matches, so either kind naming her
+	// would let her log in beside jules-support.
+	DisabledPrefix = "#jules-fernwartung# "
+)
+
+// SupportKeysFile is the key file of jules-support in %ProgramData%\ssh; AdminKeysFile is the administrators' one.
+const (
+	SupportKeysFile = "jules_support_authorized_keys"
+	AdminKeysFile   = "administrators_authorized_keys"
+	SshdConfigFile  = "sshd_config"
+)
+
+// HeadDirectives are the global lines of the head, in order. KbdInteractiveAuthentication no: P2 found keyboard-
+// interactive still offered (ruling 5 on t30b).
+var HeadDirectives = []string{
+	"AllowUsers " + SupportUser,
+	"PubkeyAuthentication yes",
+	"PasswordAuthentication no",
+	"KbdInteractiveAuthentication no",
+	"DisableForwarding yes",
+}
+
+var (
+	matchLine     = regexp.MustCompile(`(?i)^\s*Match\s`)
+	allowUserLine = regexp.MustCompile(`(?i)^\s*AllowUsers\s`)
+	groupName     = regexp.MustCompile(`^[^\x00-\x1f"#]+$`)
+)
+
+// ApplyHead returns the original sshd_config with the head: the global part first, the Match block for jules-support
+// before the first Match line (or, in a file without one, at the end together with the administrators' block), and
+// every AllowUsers line of the original turned off, in its Match blocks too. adminGroup is the local name of the Administrators group
+// (Win32-OpenSSH before 8.6 matches a group only by its local name: "administratoren" on a German Windows). The
+// line endings of the original are kept; a UTF-8 byte order mark is dropped (sshd reads UTF-8).
+func ApplyHead(orig []byte, adminGroup string) ([]byte, error) {
+	if !groupName.MatchString(adminGroup) {
+		return nil, fmt.Errorf("the Administrators group's name %q cannot go into sshd_config", adminGroup)
+	}
+	text := string(bytes.TrimPrefix(orig, []byte("\xef\xbb\xbf")))
+	if strings.Contains(text, HeadBegin) || strings.Contains(text, MatchBegin) {
+		return nil, fmt.Errorf("sshd_config already holds the Jules Fernwartung head: the original is the backup, not this file")
+	}
+	nl := "\n"
+	if strings.Contains(text, "\r\n") {
+		nl = "\r\n"
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	first := -1
+	for i, l := range lines {
+		if matchLine.MatchString(l) {
+			first = i
+			break
+		}
+	}
+	for i := range lines {
+		if allowUserLine.MatchString(lines[i]) {
+			lines[i] = DisabledPrefix + lines[i]
+		}
+	}
+	group := adminGroup
+	if strings.ContainsAny(group, " \t") {
+		group = `"` + group + `"`
+	}
+	match := []string{MatchBegin, "Match User " + SupportUser,
+		"       AuthorizedKeysFile __PROGRAMDATA__/ssh/" + SupportKeysFile}
+	var out []string
+	out = append(out, HeadBegin)
+	out = append(out, HeadDirectives...)
+	out = append(out, HeadEnd)
+	if first >= 0 {
+		out = append(out, lines[:first]...)
+		out = append(out, match...)
+		out = append(out, MatchEnd)
+		out = append(out, lines[first:]...)
+	} else {
+		out = append(out, lines...)
+		out = append(out, match...)
+		out = append(out, "Match Group "+group, "       AuthorizedKeysFile __PROGRAMDATA__/ssh/"+AdminKeysFile, MatchEnd)
+	}
+	return []byte(strings.Join(out, nl) + nl), nil
+}
+
+// Effective is sshd's effective configuration for one connection (sshd -T -C user=...): every keyword in lower case
+// with its values, in order.
+type Effective map[string][]string
+
+// ParseEffective reads the output of sshd -T: one "keyword value..." per line.
+func ParseEffective(out string) Effective {
+	e := Effective{}
+	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 {
+			continue
+		}
+		k := strings.ToLower(f[0])
+		e[k] = append(e[k], strings.Join(f[1:], " "))
+	}
+	return e
+}
+
+// one returns the keyword's value when it has exactly one.
+func (e Effective) one(k string) string {
+	if v := e[k]; len(v) == 1 {
+		return v[0]
+	}
+	return ""
+}
+
+// CheckSupportEffective is the read-back of the head for jules-support (the definition of done of t32: sshd -T -C
+// user=jules-support shows the ProgramData key file and disableforwarding yes): only jules-support is allowed, keys
+// only, no forwarding, and the key file is jules_support_authorized_keys in %ProgramData%\ssh.
+func CheckSupportEffective(e Effective) error {
+	var bad []string
+	want := map[string]string{
+		"allowusers":                   SupportUser,
+		"pubkeyauthentication":         "yes",
+		"passwordauthentication":       "no",
+		"kbdinteractiveauthentication": "no",
+		"disableforwarding":            "yes",
+	}
+	for _, k := range sortedKeys(want) {
+		if got := strings.ToLower(e.one(k)); got != want[k] {
+			bad = append(bad, fmt.Sprintf("%s %q, want %q", k, strings.Join(e[k], " | "), want[k]))
+		}
+	}
+	akf := e.one("authorizedkeysfile")
+	if !strings.HasSuffix(strings.ReplaceAll(strings.ToLower(akf), `\`, "/"), "/ssh/"+SupportKeysFile) || strings.Contains(akf, " ") {
+		bad = append(bad, fmt.Sprintf("authorizedkeysfile %q, want %%ProgramData%%/ssh/%s alone", akf, SupportKeysFile))
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("sshd's effective settings for %s: %s", SupportUser, strings.Join(bad, "; "))
+	}
+	return nil
+}
+
+// CheckOwnerRefused is the read-back that a login as her account is refused: sshd's effective AllowUsers for her
+// connection names jules-support alone, so her name is not let in (the definition of done of t32).
+func CheckOwnerRefused(e Effective, her string) error {
+	allowed := strings.Fields(strings.ToLower(strings.Join(e["allowusers"], " ")))
+	if len(allowed) != 1 || allowed[0] != SupportUser {
+		return fmt.Errorf("sshd's effective AllowUsers for %s is %q, not %s alone", her, allowed, SupportUser)
+	}
+	for _, a := range allowed {
+		if strings.EqualFold(a, her) {
+			return fmt.Errorf("sshd lets %s in", her)
+		}
+	}
+	return nil
+}

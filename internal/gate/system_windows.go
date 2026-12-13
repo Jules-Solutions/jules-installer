@@ -19,19 +19,8 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// Names on the machine (support-gate.md, Parts and Machine setup).
-const (
-	SshdService     = "sshd"
-	EventLogService = "EventLog"
-	// BlockRuleName is the block rule's Name, which never changes with the
-	// language; its DisplayName is "Jules Fernwartung (SSH) sperren" (setup
-	// item 6, support-gate.md r5). Enabled means closed.
-	BlockRuleName = "JulesFernwartungSSHSperren"
-	// BlockRuleDisplayName is what she sees in the firewall's list.
-	BlockRuleDisplayName = "Jules Fernwartung (SSH) sperren"
-	// sshdStopWait bounds the wait for sshd to stop.
-	sshdStopWait = 10 * time.Second
-)
+// sshdStopWait bounds the wait for sshd to stop. The names on the machine are in names.go.
+const sshdStopWait = 10 * time.Second
 
 // winSystem is the System on Windows. It runs as LocalSystem inside the
 // service JulesSupportGate.
