@@ -29,6 +29,7 @@ const gateUsage = `usage: jules-installer gate <command>
   guard    the guard task's check (run every minute by the task scheduler)
   helper   her session's helper: the banner and the "war verbunden" window
            (started in her session by the service)
+  window   her window «Jules Fernwartung» (the Start-menu entry)
 `
 
 // Main runs "jules-installer gate <command>" and returns the exit code.

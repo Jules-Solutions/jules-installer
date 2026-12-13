@@ -294,6 +294,31 @@ func TestBuildDialogAndError(t *testing.T) {
 	}
 }
 
+// Without an answer from the gate (no state) the main page claims no state
+// and offers nothing: busy while it is asked, else only the note. Her form
+// of address is not known yet: Sie.
+func TestBuildWithoutAnAnswer(t *testing.T) {
+	c, err := i18n.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := Build(c, Model{Now: now, Loc: utc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waiting.Busy || len(waiting.Blocks) != 0 || len(waiting.Actions) != 0 || waiting.Page != PageMain || waiting.Title != "Jules Fernwartung" {
+		t.Errorf("waiting: %+v; want busy, the title, nothing else", waiting)
+	}
+	failed, err := Build(c, Model{LastErr: gate.ErrKeyInternal, Now: now, Loc: utc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Busy || len(failed.Actions) != 0 || len(failed.Blocks) != 1 ||
+		text(failed.Blocks[0].Spans) != "Etwas hat nicht geklappt. Bitte rufen Sie Jules an." {
+		t.Errorf("failed: %+v; want the note in Sie alone", failed)
+	}
+}
+
 // Every state builds in both forms of address.
 func TestBuildBothAddresses(t *testing.T) {
 	for _, a := range []string{"du", "sie", ""} {

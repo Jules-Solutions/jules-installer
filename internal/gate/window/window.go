@@ -3,9 +3,10 @@
 // hereinlassen" or "Sperren" by state, the mode, "Verlauf" and "Fernwartung
 // entfernen", and the tamper check's finding with "Reparieren".
 //
-// This is the window's portable half: Build draws a gui.ViewModel from the
-// gate's last answer, and Act turns her click into what to send. The window
-// that hosts it is gi-ui's gui.Host; the elevated removal is t32's.
+// Build draws a gui.ViewModel from the gate's last answer, and Act turns her
+// click into what to send. Session is the gui.Model between them and the
+// gate, and Main opens it in a gui.Host ("jules-installer gate window").
+// The elevated removal is t32's.
 package window
 
 import (
@@ -170,16 +171,29 @@ func (t *tr) s(k i18n.Key, vars map[string]string) string {
 
 func (t *tr) k(k i18n.Key) string { return t.s(k, nil) }
 
-// Build draws the model in her form of address (the gate's answer carries it).
+// Build draws the model in her form of address. The gate's answer carries
+// it; with no answer it is Sie, as on the installer's page 1 without a mark.
 func Build(c *i18n.Catalog, m Model) (gui.ViewModel, error) {
-	t := &tr{v: c.For(i18n.Address(m.Resp.Address))}
+	addr := i18n.Address(m.Resp.Address)
+	if addr == "" {
+		addr = i18n.Sie
+	}
+	t := &tr{v: c.For(addr)}
 	vm := gui.ViewModel{Lang: "de-CH", WindowTitle: t.k(keyTitel), Page: m.Page, Rail: []gui.Rail{}}
 	if m.LastErr != "" {
 		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockNote, Tone: gui.ToneFail, Spans: gui.Rich(t.k(i18n.Key(m.LastErr)))})
 	}
-	if m.Page == PageVerlauf {
+	switch {
+	case m.Page == PageVerlauf:
 		buildVerlauf(t, m, &vm)
-	} else {
+	case m.Resp.State == "":
+		// The gate always reports a state; without one it has not answered
+		// yet (busy) or could not be asked (the note). No state is claimed
+		// and nothing is offered to click.
+		vm.Page = PageMain
+		vm.Title = t.k(keyTitel)
+		vm.Busy = m.LastErr == ""
+	default:
 		vm.Page = PageMain
 		buildMain(t, m, &vm)
 	}

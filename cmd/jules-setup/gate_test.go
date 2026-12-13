@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
 )
 
 func TestDispatchSubcommandGate(t *testing.T) {
@@ -27,6 +28,17 @@ func TestDispatchSubcommandLeavesFlags(t *testing.T) {
 		if out.Len()+errb.Len() != 0 {
 			t.Errorf("dispatchSubcommand(%v) printed output", args)
 		}
+	}
+}
+
+// "gate window" opens her Start-menu window. A test build has no window
+// (it needs -tags desktop,production), so the window says so; without the
+// route the gate would print its usage instead.
+func TestDispatchSubcommandWindow(t *testing.T) {
+	var out, errb bytes.Buffer
+	code, handled := dispatchSubcommand([]string{"gate", "window"}, &out, &errb)
+	if !handled || code != gate.ExitUnavailable || !strings.Contains(errb.String(), "gate window: "+gui.ErrNoWindow.Error()) {
+		t.Fatalf("gate window: handled %t code %d stderr %q", handled, code, errb.String())
 	}
 }
 
