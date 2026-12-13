@@ -265,3 +265,25 @@ func TestStepEnvOnThisMachine(t *testing.T) {
 		t.Fatalf("TEMP folder: %v", err)
 	}
 }
+
+// Finding 9 of the review of #13: the elevated phase refuses a token that is not elevated, or not an administrator's.
+func TestCheckElevatedRefusesWhatIsNotAnElevatedAdministrator(t *testing.T) {
+	yes := func() (bool, error) { return true, nil }
+	no := func() (bool, error) { return false, nil }
+	if err := checkElevated(true, yes); err != nil {
+		t.Fatalf("permit: an elevated administrator is refused: %v", err)
+	}
+	if err := checkElevated(false, yes); err == nil || !strings.Contains(err.Error(), "not elevated") {
+		t.Fatalf("an unelevated token is accepted: %v", err)
+	}
+	if err := checkElevated(true, no); err == nil {
+		t.Fatal("an elevated token without the Administrators is accepted")
+	}
+	// this test process: refused unless it runs elevated (a CI runner does; a desktop test run does not)
+	elevatedNow := windows.GetCurrentProcessToken().IsElevated()
+	err := systemEnv{}.CheckElevated()
+	t.Logf("this process is elevated: %v; CheckElevated: %v", elevatedNow, err)
+	if !elevatedNow && err == nil {
+		t.Fatal("CheckElevated accepts this unelevated process")
+	}
+}

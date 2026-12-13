@@ -2,6 +2,7 @@ package elevate
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,9 @@ type fakeEnv struct {
 	envs     [][]string
 	exitCode int
 	onExec   func(args []string)
+	// notElevated is CheckElevated's answer; consoles and dataDirs count the calls made after it
+	notElevated       error
+	consoles, dataDirs int
 }
 
 func newFakeEnv(t *testing.T) *fakeEnv {
@@ -33,9 +37,10 @@ func newFakeEnv(t *testing.T) *fakeEnv {
 	return e
 }
 
-func (e *fakeEnv) Console() (Context, error)      { return e.ctx, nil }
+func (e *fakeEnv) CheckElevated() error         { return e.notElevated }
+func (e *fakeEnv) Console() (Context, error)      { e.consoles++; return e.ctx, nil }
 func (e *fakeEnv) InstallDir() (string, error)    { return e.install, os.MkdirAll(e.install, 0o755) }
-func (e *fakeEnv) DataDir(string) (string, error) { return e.data, nil }
+func (e *fakeEnv) DataDir(string) (string, error) { e.dataDirs++; return e.data, nil }
 func (e *fakeEnv) CopySelf(dst string) error      { e.copied = append(e.copied, dst); return nil }
 func (e *fakeEnv) PowerShell() (string, error) {
 	return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, nil
@@ -152,6 +157,34 @@ func TestElevatedRunsNothingFromATamperedCopy(t *testing.T) {
 	r, _ := ReadResult(e.data, RunID([]byte(plan)))
 	if len(r.Steps) != 2 || r.Steps[1].Exit != -1 || !strings.Contains(r.Steps[1].Error, "differs") {
 		t.Fatalf("result %+v", r.Steps)
+	}
+}
+
+// Finding 9 of the review of #13: started without elevation, the elevated phase stops before it creates anything (no
+// data folder, no result file, no copy), instead of planting a %ProgramData% folder she owns.
+func TestElevatedRefusesToStartUnelevatedBeforeCreatingAnything(t *testing.T) {
+	e := newFakeEnv(t)
+	e.notElevated = errors.New("this process is not elevated")
+	var stderr strings.Builder
+	x := elevated(e)
+	x.Stderr = &stderr
+	plan := `[{"step":"10","args":{}}]`
+	if code := x.Run(context.Background(), writePlanFile(t, plan)); code != ExitNoStart {
+		t.Fatalf("exit %d, want %d", code, ExitNoStart)
+	}
+	if e.consoles != 0 || e.dataDirs != 0 || len(e.copied) != 0 || len(e.calls) != 0 {
+		t.Fatalf("an unelevated start went on: %d console reads, %d data folders, copies %v, %d steps", e.consoles, e.dataDirs, e.copied, len(e.calls))
+	}
+	if entries, _ := os.ReadDir(filepath.Join(e.data, "runs")); len(entries) != 0 {
+		t.Fatalf("an unelevated start wrote %v", entries)
+	}
+	if !strings.Contains(stderr.String(), "not elevated") {
+		t.Fatalf("stderr %q does not say why", stderr.String())
+	}
+	// permit: the same plan, elevated, runs
+	e.notElevated = nil
+	if code := x.Run(context.Background(), writePlanFile(t, plan)); code != ExitOK || e.dataDirs != 1 {
+		t.Fatalf("elevated: exit %d, %d data folders", code, e.dataDirs)
 	}
 }
 

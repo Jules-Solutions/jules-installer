@@ -14,6 +14,7 @@ type otherEnv struct{}
 // NewSystemEnv is the real machine; the elevated phase exists on Windows only.
 func NewSystemEnv() Env { return otherEnv{} }
 
+func (otherEnv) CheckElevated() error                     { return errNotWindows }
 func (otherEnv) Console() (Context, error)                { return Context{}, errNotWindows }
 func (otherEnv) InstallDir() (string, error)              { return "", errNotWindows }
 func (otherEnv) DataDir(string) (string, error)           { return "", errNotWindows }

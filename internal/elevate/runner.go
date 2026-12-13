@@ -48,6 +48,10 @@ type Result struct {
 
 // Env is the machine the elevated phase runs on: the Windows one is real (NewSystemEnv), tests use a fake.
 type Env interface {
+	// CheckElevated refuses a process that does not run elevated as an administrator. The elevated phase asks it before
+	// it creates anything: started without elevation it would plant a %ProgramData% folder she owns, which every later
+	// elevated run then refuses (review of #13, finding 9).
+	CheckElevated() error
 	// Console determines her from the active console session: SID, profile folder, every profile folder.
 	Console() (Context, error)
 	// InstallDir is %ProgramFiles%\Jules Solutions: write for Administrators and SYSTEM only.
@@ -164,6 +168,9 @@ func (x Elevated) Run(ctx context.Context, planPath string) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, format+"\n", a...)
 		return ExitNoStart
+	}
+	if err := x.Env.CheckElevated(); err != nil {
+		return fail("not started: %v", err)
 	}
 	planBytes, err := readLimited(planPath, MaxPlanBytes)
 	if err != nil {

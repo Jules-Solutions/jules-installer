@@ -54,6 +54,32 @@ type systemEnv struct{}
 // NewSystemEnv is the real machine.
 func NewSystemEnv() Env { return systemEnv{} }
 
+// CheckElevated: this process's token is elevated and holds the Administrators group enabled (a SYSTEM service's token
+// does too). A standard user's start with UAC switched off, or --elevated typed by hand, stops here and creates nothing.
+func (systemEnv) CheckElevated() error {
+	return checkElevated(windows.GetCurrentProcessToken().IsElevated(), func() (bool, error) {
+		admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+		if err != nil {
+			return false, err
+		}
+		return windows.Token(0).IsMember(admins) // 0: this thread's token, as CheckTokenMembership reads it
+	})
+}
+
+func checkElevated(elevated bool, isAdmin func() (bool, error)) error {
+	if !elevated {
+		return errors.New("this process is not elevated: the elevated phase starts only through the administrator prompt, nothing was created")
+	}
+	ok, err := isAdmin()
+	if err != nil {
+		return fmt.Errorf("membership of the Administrators: %w", err)
+	}
+	if !ok {
+		return errors.New("this process does not act as an administrator: nothing was created")
+	}
+	return nil
+}
+
 // Console reads the active console session's user (WTSQuerySessionInformation works for an administrator; the
 // session's token would need SeTcbPrivilege), turns it into a SID, and reads the profile folders from ProfileList.
 func (systemEnv) Console() (Context, error) {
