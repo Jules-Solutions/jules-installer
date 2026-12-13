@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -124,28 +126,68 @@ func TestHoldSelfInstallsTheRunningImageNotWhatIsAtItsPath(t *testing.T) {
 // r2 finding 1 of the review of #13, its probe B: the FOLDER of the running program is moved aside, and a file of the
 // program's name is put in a new folder of the old name. The image's name does not follow a folder rename, so the name
 // leads to the plant: the plant must be refused, and nothing installed.
+//
+// The probe runs in a child: a copy of this test binary, alone in a folder of this test's own, so the folder it moves
+// holds nothing else (on the CI runner the go-build folder of the test binary cannot be renamed: access denied).
 func TestHoldSelfRefusesAFilePlantedAfterTheFolderMoved(t *testing.T) {
-	exe, _, want := runningImage(t)
+	exe, b, _ := runningImage(t)
+	runDir := filepath.Join(t.TempDir(), "Downloads")
+	if err := os.Mkdir(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(runDir, filepath.Base(exe))
+	if err := os.WriteFile(child, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "jules-installer.exe")
+	cmd := exec.Command(child, "-test.run=^TestProbeBChild$", "-test.v")
+	cmd.Env = append(os.Environ(), probeBEnv+"="+dst)
+	out, err := cmd.CombinedOutput()
+	t.Logf("the child (%v):\n%s", err, out)
+	switch {
+	case strings.Contains(string(out), "PROBE-B-INSTALLED"):
+		t.Fatal("the plant is accepted as the program")
+	case !strings.Contains(string(out), "PROBE-B-REFUSED"):
+		t.Fatalf("the probe did not reach the refusal: %v", err)
+	}
+	if got, rerr := os.ReadFile(dst); rerr == nil {
+		t.Fatalf("something was installed: %d bytes", len(got))
+	}
+}
+
+const probeBEnv = "JULES_TEST_PROBE_B_DST"
+
+// TestProbeBChild is probe B's body, run only by TestHoldSelfRefusesAFilePlantedAfterTheFolderMoved in its own copy
+// of the test binary.
+func TestProbeBChild(t *testing.T) {
+	dst := os.Getenv(probeBEnv)
+	if dst == "" {
+		t.Skip("probe B's child: run by TestHoldSelfRefusesAFilePlantedAfterTheFolderMoved")
+	}
+	exe, _, _ := runningImage(t)
 	dir := filepath.Dir(exe)
 	before, err := imageName()
 	if err != nil {
 		t.Fatal(err)
 	}
-	movedDir := dir + ".moved"
-	if err := os.Rename(dir, movedDir); err != nil {
-		t.Fatalf("move the running test binary's folder aside: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(dir)
-		if err := os.Rename(movedDir, dir); err != nil {
-			t.Errorf("put the test binary's folder back: %v", err)
+	moved := dir + ".moved"
+	for i := 0; ; i++ { // a scanner may hold the new binary for a moment after its start
+		if err = os.Rename(dir, moved); err == nil || i == 40 {
+			break
 		}
-	})
+		time.Sleep(250 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("PROBE-B-NOT-RUN: move the running binary's folder aside: %v", err)
+	}
+	defer func() {
+		os.RemoveAll(dir)
+		os.Rename(moved, dir)
+	}()
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plant := []byte("planted after the folder moved\r\n")
-	if err := os.WriteFile(exe, plant, 0o755); err != nil {
+	if err := os.WriteFile(exe, []byte("planted after the folder moved\r\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	after, err := imageName()
@@ -154,19 +196,18 @@ func TestHoldSelfRefusesAFilePlantedAfterTheFolderMoved(t *testing.T) {
 	}
 	t.Logf("the image's name before %s, after the folder moved %s", before, after)
 	if after != before {
-		t.Fatalf("the image's name followed the folder (%s): the probe does not reach the case it is for", after)
+		t.Fatalf("PROBE-B-NOT-RUN: the image's name followed the folder (%s)", after)
 	}
-
-	dst := filepath.Join(t.TempDir(), "jules-installer.exe")
 	err = holdAndCopy(t, dst)
 	got, rerr := os.ReadFile(dst)
 	t.Logf("HoldSelf, CopyTo: %v; installed %d bytes (%v)", err, len(got), rerr)
-	if err == nil || !strings.Contains(err.Error(), "not the file the running program was started from") {
-		t.Fatalf("the plant is accepted as the program: %v", err)
+	if err == nil || rerr == nil {
+		t.Fatalf("PROBE-B-INSTALLED: %v", err)
 	}
-	if rerr == nil {
-		t.Fatalf("something was installed: %d bytes, sha256 %x (running image %x)", len(got), sha256.Sum256(got), want)
+	if !strings.Contains(err.Error(), "not the file the running program was started from") {
+		t.Fatalf("PROBE-B-OTHER: %v", err)
 	}
+	t.Logf("PROBE-B-REFUSED: %v", err)
 }
 
 // The identity proof itself: the image's own file passes; a copy of its bytes and another file are refused. A copy
