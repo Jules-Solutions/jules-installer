@@ -74,7 +74,7 @@ type fake struct {
 	shell        *string
 	gateFiles    map[string][]byte
 	tasks        map[string]map[string]string // folder -> name -> xml
-	shortcut     *[2]string
+	shortcut     *ShortcutState
 	procs        int
 	exe          string
 	channelOff   bool   // OpenSSH/Operational disabled
@@ -504,15 +504,19 @@ func (f *fake) CreateShortcut(target, args string) error {
 	if err := f.hit("CreateShortcut"); err != nil || f.lies("CreateShortcut") {
 		return err
 	}
-	f.shortcut = &[2]string{target, args}
+	show := ShortcutShowCmd
+	if f.lies("ShowCmd") {
+		show = 1 // an entry that opens a normal window
+	}
+	f.shortcut = &ShortcutState{Exists: true, Target: target, Args: args, ShowCmd: show}
 	return nil
 }
 
-func (f *fake) Shortcut() (bool, string, string, error) {
+func (f *fake) Shortcut() (ShortcutState, error) {
 	if f.shortcut == nil {
-		return false, "", "", f.hit("Shortcut")
+		return ShortcutState{}, f.hit("Shortcut")
 	}
-	return true, f.shortcut[0], f.shortcut[1], f.hit("Shortcut")
+	return *f.shortcut, f.hit("Shortcut")
 }
 
 func (f *fake) RemoveShortcut() error {
