@@ -157,3 +157,46 @@ func TestDedupe(t *testing.T) {
 		t.Errorf("roots %v; want %s and %s2", roots, p, p)
 	}
 }
+
+// A folder named on the command line that is not there is no evidence: the
+// verdict is could-not-check, never clean (a typo in -vault would otherwise
+// pass). A default folder this PC does not have is listed and left.
+func TestScanNamedFolderMissingCannotCheck(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "notes.txt"), []byte("nothing here"))
+	typo := filepath.Join(root+"-typo", "Vault")
+	for _, args := range [][]string{
+		{"-root", root, "-root", typo},
+		{"-root", root, "-vault", typo},
+		{"-root", root, "-vault", filepath.Join(root, "notes.txt")}, // a file is not a folder
+	} {
+		code, out := scan(t, args, "")
+		if code != ExitCouldNotScan || !strings.Contains(out, "MISSING: "+args[3]) || !strings.Contains(out, "a named folder is missing") {
+			t.Errorf("%v: exit %d, want %d\n%s", args, code, ExitCouldNotScan, out)
+		}
+	}
+	// The defaults: her profile is there, the rest of them are not.
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root+"-none", "Local"))
+	t.Setenv("PROGRAMDATA", "")
+	t.Setenv("ProgramFiles", root+"-none")
+	code, out := scan(t, nil, "")
+	if code != ExitClean || !strings.Contains(out, "not there, not scanned (a default folder): "+filepath.Join(root+"-none", "Local")) {
+		t.Errorf("defaults: exit %d, want %d\n%s", code, ExitClean, out)
+	}
+	if code, out := scan(t, []string{"-vault", typo}, ""); code != ExitCouldNotScan || !strings.Contains(out, "MISSING: "+typo) {
+		t.Errorf("defaults and a missing vault: exit %d, want %d\n%s", code, ExitCouldNotScan, out)
+	}
+}
+
+// A key found is found, even when the control failed in the same pass: the
+// verdict is found, and the report says the control failed.
+func TestScanFindsEvenWithoutItsControl(t *testing.T) {
+	root, elsewhere := t.TempDir(), t.TempDir()
+	found := write(t, filepath.Join(root, "config.toml"), []byte("api_key = \"dck_live_1234567890\"\n"))
+	code, out := scan(t, []string{"-root", root, "-control", elsewhere}, "")
+	if code != ExitFound || !strings.Contains(out, "FOUND: "+found) || !strings.Contains(out, "CONTROL FAILED: ") ||
+		!strings.Contains(out, "keyscan: FOUND (a planted control was not found) (exit 1)") {
+		t.Errorf("exit %d, want %d\n%s", code, ExitFound, out)
+	}
+}
