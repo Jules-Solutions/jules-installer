@@ -77,6 +77,7 @@ type fake struct {
 	shortcut     *[2]string
 	procs        int
 	exe          string
+	key          string // the support key blob setup runs with, generated once per fake
 }
 
 func newFake(t *testing.T) *fake {
@@ -86,6 +87,7 @@ func newFake(t *testing.T) *fake {
 		nextRID: 1002, admins: map[string]bool{herSID: true}, hidden: map[string]bool{}, profiles: map[string]bool{herSID: true},
 		sshFiles: map[string][]byte{}, acls: map[string]FileACL{}, services: map[string]ServiceState{},
 		gateFiles: map[string][]byte{}, tasks: map[string]map[string]string{}, exe: `C:\Program Files\Jules Solutions\jules-installer.exe`,
+		key: testKeyBlob(t),
 	}
 }
 
