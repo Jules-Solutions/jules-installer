@@ -460,6 +460,7 @@ func TestAbbrechenDropsHerKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitView(t, c, "the page stopped", func(vm gui.ViewModel) bool { _, ok := action(vm, gui.ActSchliessen); return ok })
+	settle(t, si) // the revoke runs in the background, so «Abbrechen» does not wait on jules-auth
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("revoked %q; want her minted key once", got)
 	}
