@@ -1414,6 +1414,94 @@ sie = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis Sie Jules herein
 du = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis du Jules hereinlässt."
 sie = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis Sie Jules hereinlassen."
 
+[engine.support_entfernen.1.erledigt]
+du = "Der Zugang ist zu."
+sie = "Der Zugang ist zu."
+
+[engine.support_entfernen.1.nichts]
+du = "Der Zugang war schon zu."
+sie = "Der Zugang war schon zu."
+
+[engine.support_entfernen.2.erledigt]
+du = "Die laufenden Fernwartungs-Programme sind beendet."
+sie = "Die laufenden Fernwartungs-Programme sind beendet."
+
+[engine.support_entfernen.2.nichts]
+du = "Es liefen keine Fernwartungs-Programme."
+sie = "Es liefen keine Fernwartungs-Programme."
+
+[engine.support_entfernen.3.erledigt]
+du = "Das Konto jules-support und sein Profil sind entfernt."
+sie = "Das Konto jules-support und sein Profil sind entfernt."
+
+[engine.support_entfernen.3.nichts]
+du = "Es gab kein Konto jules-support zu entfernen."
+sie = "Es gab kein Konto jules-support zu entfernen."
+
+[engine.support_entfernen.4.erledigt]
+du = "Der Schlüssel von Jules ist entfernt."
+sie = "Der Schlüssel von Jules ist entfernt."
+
+[engine.support_entfernen.4.nichts]
+du = "Es gab keinen Schlüssel von Jules zu entfernen."
+sie = "Es gab keinen Schlüssel von Jules zu entfernen."
+
+[engine.support_entfernen.5.erledigt]
+du = "Die Einstellungen des SSH-Diensts sind wieder wie vorher."
+sie = "Die Einstellungen des SSH-Diensts sind wieder wie vorher."
+
+[engine.support_entfernen.5.nichts]
+du = "Die Einstellungen des SSH-Diensts waren schon wie vorher."
+sie = "Die Einstellungen des SSH-Diensts waren schon wie vorher."
+
+[engine.support_entfernen.6.erledigt]
+du = "Das Konto ist nicht mehr verborgen eingetragen."
+sie = "Das Konto ist nicht mehr verborgen eingetragen."
+
+[engine.support_entfernen.6.nichts]
+du = "Es gab keinen Eintrag zu entfernen."
+sie = "Es gab keinen Eintrag zu entfernen."
+
+[engine.support_entfernen.7.erledigt]
+du = "Die Firewall-Regel «Jules Fernwartung (SSH) sperren» ist entfernt."
+sie = "Die Firewall-Regel «Jules Fernwartung (SSH) sperren» ist entfernt."
+
+[engine.support_entfernen.7.nichts]
+du = "Es gab keine Firewall-Regel zu entfernen."
+sie = "Es gab keine Firewall-Regel zu entfernen."
+
+[engine.support_entfernen.8.erledigt]
+du = "Der Wächter ist entfernt."
+sie = "Der Wächter ist entfernt."
+
+[engine.support_entfernen.8.nichts]
+du = "Es gab keinen Wächter zu entfernen."
+sie = "Es gab keinen Wächter zu entfernen."
+
+[engine.support_entfernen.9.erledigt]
+du = "Der Dienst «Jules Fernwartung» und der Eintrag im Startmenü sind entfernt."
+sie = "Der Dienst «Jules Fernwartung» und der Eintrag im Startmenü sind entfernt."
+
+[engine.support_entfernen.9.nichts]
+du = "Es gab keinen Dienst und keinen Eintrag im Startmenü zu entfernen."
+sie = "Es gab keinen Dienst und keinen Eintrag im Startmenü zu entfernen."
+
+[engine.support_entfernen.10.erledigt]
+du = "Der SSH-Dienst von Windows ist deinstalliert."
+sie = "Der SSH-Dienst von Windows ist deinstalliert."
+
+[engine.support_entfernen.10.nichts]
+du = "Der SSH-Dienst von Windows bleibt: Er war schon vor der Fernwartung installiert."
+sie = "Der SSH-Dienst von Windows bleibt: Er war schon vor der Fernwartung installiert."
+
+[engine.support_entfernen.3.beim_neustart]
+du = "Das Konto jules-support ist entfernt. Sein Profil wird beim nächsten Neustart gelöscht."
+sie = "Das Konto jules-support ist entfernt. Sein Profil wird beim nächsten Neustart gelöscht."
+
+[engine.support_entfernen.fehlgeschlagen]
+du = "Schritt {schritt} der Entfernung hat nicht geklappt: {fehler}"
+sie = "Schritt {schritt} der Entfernung hat nicht geklappt: {fehler}"
+
 # ---------------------------------------------------------------------------
 # Picture captions. The file name of each picture is its key
 # (frontend/bilder/<key>.png); the pictures are taken on the fresh VM.
