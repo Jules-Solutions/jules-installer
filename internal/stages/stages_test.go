@@ -92,7 +92,9 @@ type fakeAuth struct {
 	flowErr   error
 	flows     []*fakeFlow // used in order before plain flows
 	exchanges []error     // nil: success
-	revoked   []string
+	revoked   []string    // the keys a revoke succeeded for
+	revokeErr []error     // the answers of the revoke attempts in order; then success
+	attempts  int         // revoke attempts, failed ones too
 	begun     int
 }
 
@@ -133,8 +135,25 @@ func (a *fakeAuth) Exchange(_ context.Context, _ Flow, _ string) (*secret.Secret
 func (a *fakeAuth) Revoke(_ context.Context, key *secret.Secret) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.attempts++
+	if len(a.revokeErr) > 0 {
+		err := a.revokeErr[0]
+		a.revokeErr = a.revokeErr[1:]
+		if err != nil {
+			return err
+		}
+	}
 	a.revoked = append(a.revoked, string(key.Bytes()))
 	return nil
+}
+
+// settle waits for the sign-in's revokes, which run in the background, so a
+// test reads what they did, and fails when they do not end.
+func settle(t *testing.T, s *SignIn) {
+	t.Helper()
+	if !s.WaitRevokes(10 * time.Second) {
+		t.Fatal("the revokes did not end")
+	}
 }
 
 // fakeProfiles answers with the scripted errors, then the profile.
@@ -143,13 +162,29 @@ type fakeProfiles struct {
 	answers []error
 	calls   int
 	keys    []string // the keys it was asked with
+	// With release set, the first call is held: it closes asked, waits for
+	// release whatever happens to its run meanwhile, and answers heldErr
+	// (nil: her profile). That is jules-api's answer arriving late.
+	asked, release chan struct{}
+	heldErr        error
 }
 
 func (p *fakeProfiles) Profile(_ context.Context, key *secret.Secret) (*downloads.Bundle, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.calls++
 	p.keys = append(p.keys, string(key.Bytes()))
+	held := p.release != nil && p.calls == 1
+	p.mu.Unlock()
+	if held {
+		close(p.asked)
+		<-p.release
+		if p.heldErr != nil {
+			return nil, p.heldErr
+		}
+		return herProfile()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if key.Empty() {
 		return nil, downloads.ErrKeyRejected
 	}
@@ -158,6 +193,16 @@ func (p *fakeProfiles) Profile(_ context.Context, key *secret.Secret) (*download
 		p.answers = p.answers[1:]
 		return nil, err
 	}
+	return herProfile()
+}
+
+func (p *fakeProfiles) keysAsked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.keys...)
+}
+
+func herProfile() (*downloads.Bundle, error) {
 	pr, err := profile.Parse([]byte(`{"v":1,"client":"beispiel","name":"Anna","address":"du","vault":{"mode":"clone"},"support":{"offer":true,"modes":["auf-anfrage"]}}`))
 	if err != nil {
 		return nil, err
@@ -237,6 +282,8 @@ func TestSignInRefusals(t *testing.T) {
 }
 
 // A key the platform rejects is forgotten, so the next try signs in again.
+// A minted one is revoked as it is dropped: jules-api's 401 does not disable
+// it at jules-auth.
 func TestSignInKeyRejected(t *testing.T) {
 	a := &fakeAuth{}
 	p := &fakeProfiles{answers: []error{downloads.ErrKeyRejected}}
@@ -248,34 +295,34 @@ func TestSignInKeyRejected(t *testing.T) {
 	if u.st.SignIn.Error != "anmelden.schluessel_fehler" || s.Key() != nil || u.last() != gui.PhaseWaiting {
 		t.Fatalf("error %q, key held %v, phase %v", u.st.SignIn.Error, s.Key() != nil, u.last())
 	}
+	settle(t, s)
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("revoked %q, want the rejected minted key once", got)
+	}
 }
 
-// Before her consent a stop revokes the key (flow.md page 2); after it, the
-// key is only wiped. Both wipe.
+// Before her consent a stop revokes the key (flow.md page 2) and wipes it.
 func TestCloseRevokesBeforeConsent(t *testing.T) {
-	for _, consented := range []bool{false, true} {
-		a := &fakeAuth{}
-		s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
-		if err := s.Enter(ctx(t), newUpdater()); err != nil {
-			t.Fatal(err)
-		}
-		k := s.Key()
-		s.Close(consented)
-		wantRevoked := 0
-		if !consented {
-			wantRevoked = 1
-		}
-		if len(a.revoked) != wantRevoked || (!consented && a.revoked[0] != "dck_stage_test_key") {
-			t.Errorf("consented %v: revoked %d keys, want %d", consented, len(a.revoked), wantRevoked)
-		}
-		if s.Key() != nil || !k.Empty() {
-			t.Errorf("consented %v: the key is not wiped", consented)
-		}
+	a := &fakeAuth{}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if err := s.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	k := s.Key()
+	s.Close(false)
+	settle(t, s)
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("revoked %d keys, want 1", len(got))
+	}
+	if s.Key() != nil || !k.Empty() {
+		t.Error("the key is not wiped")
 	}
 	// Nothing to revoke without a key.
-	a := &fakeAuth{}
-	(&SignIn{Auth: a}).Close(false)
-	if len(a.revoked) != 0 {
+	none := &fakeAuth{}
+	ns := &SignIn{Auth: none}
+	ns.Close(false)
+	settle(t, ns)
+	if len(none.revoked) != 0 {
 		t.Error("revoked without a key")
 	}
 }
@@ -322,8 +369,122 @@ func TestDriverCloses(t *testing.T) {
 	}
 	var d gui.Closer = &Driver{SignIn: s}
 	d.Close(false)
-	if len(a.revoked) != 1 {
+	if len(a.revokedKeys()) != 1 {
 		t.Errorf("Driver.Close did not revoke before consent")
+	}
+}
+
+// After her consent, a minted key page 5a has not stored yet is still
+// dropped by Close, so it is revoked (#12 review, finding 4). Once 5a has
+// stored it and read it back (ForgetKey), Close has nothing to revoke.
+func TestCloseRevokesAKeyNotYetStored(t *testing.T) {
+	a := &fakeAuth{}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if err := s.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	k := s.Key()
+	s.Close(true)
+	settle(t, s)
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("Close(true) before page 5a stored the key: revoked %q, want it once", got)
+	}
+	if s.Key() != nil || !k.Empty() {
+		t.Error("the key is not wiped")
+	}
+
+	// The permit side: page 5a stores it, wired as the program wires it.
+	a2 := &fakeAuth{}
+	s2 := &SignIn{Auth: a2, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if err := s2.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	store := &keystore.Fake{}
+	ks := &KeyStage{Store: store, Poll: time.Millisecond, Key: s2.Key, Forget: s2.ForgetKey}
+	if err := ks.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close(true)
+	settle(t, s2)
+	if got := a2.revokedKeys(); store.Puts() != 1 || len(got) != 0 {
+		t.Errorf("after page 5a stored the key (puts %d): revoked %q, want nothing", store.Puts(), got)
+	}
+}
+
+// A minted key that a paste replaces is dropped unstored, so it is revoked,
+// once; the pasted key that replaced it is not (#12 review, finding 4, its
+// probe P1). SignIn.Act takes the paste at any sub-step: a click on a view
+// drawn before the exchange's update arrived reaches it.
+func TestPasteRevokesTheMintedKeyItReplaces(t *testing.T) {
+	a := &fakeAuth{}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	if err := s.Enter(c, u); err != nil {
+		t.Fatal(err)
+	}
+	minted := s.Key()
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(c, gui.ActSchluessel, "dck_pasted_key_0123", u); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, s)
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("after the paste: revoked %q, want the minted key once", got)
+	}
+	if !minted.Empty() {
+		t.Error("the replaced minted key is not wiped")
+	}
+	if k := s.Key(); k == nil || !k.Equal([]byte("dck_pasted_key_0123")) {
+		t.Error("the pasted key is not the key held")
+	}
+	s.Close(false)
+	settle(t, s)
+	if got := a.revokedKeys(); len(got) != 1 {
+		t.Errorf("after Close: revoked %d keys, want only the minted one", len(got))
+	}
+}
+
+// A pasted key is never revoked, however it is dropped: replaced by another
+// paste, rejected by jules-api, or held at Close before or after her
+// consent. The revoke route refuses every key the exchange did not mint
+// (contracts section 4).
+func TestPastedKeyIsNeverRevoked(t *testing.T) {
+	a := &fakeAuth{}
+	p := &fakeProfiles{}
+	s := &SignIn{Auth: a, Profiles: p, Poll: time.Millisecond}
+	c := ctx(t)
+	paste := func(v string) *secret.Secret {
+		t.Helper()
+		if _, err := s.Act(c, gui.ActSchluessel, v, newUpdater()); err != nil {
+			t.Fatal(err)
+		}
+		return s.Key()
+	}
+	first := paste("dck_pasted_one")
+	p.mu.Lock()
+	p.answers = []error{downloads.ErrKeyRejected}
+	p.mu.Unlock()
+	paste("dck_pasted_two") // replaces the first, then jules-api rejects it
+	if !first.Empty() || s.Key() != nil {
+		t.Errorf("replaced key wiped %v, rejected key still held %v", first.Empty(), s.Key() != nil)
+	}
+	third := paste("dck_pasted_three")
+	s.Close(true)
+	s2 := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if _, err := s2.Act(c, gui.ActSchluessel, "dck_pasted_four", newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, s)
+	s2.Close(false)
+	settle(t, s2)
+	if got := a.revokedKeys(); len(got) != 0 {
+		t.Errorf("pasted keys were revoked (%d calls); the route refuses keys the exchange did not mint", len(got))
+	}
+	if third == nil || !third.Empty() || s.Key() != nil || s2.Key() != nil {
+		t.Error("a pasted key is not wiped at Close")
 	}
 }
 
@@ -392,6 +553,7 @@ func TestSignInPaste(t *testing.T) {
 	}
 	k := s.Key()
 	s.Close(false)
+	settle(t, s)
 	if n := len(a.revokedKeys()); n != 0 {
 		t.Errorf("a pasted key was revoked (%d calls); the route refuses keys it did not mint", n)
 	}
@@ -459,6 +621,7 @@ func TestEndedSignInKeepsNothing(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("the ended sign-in returned %v, want context.Canceled", err)
 	}
+	settle(t, s)
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("revoked %q, want the late key once", got)
 	}
@@ -502,6 +665,128 @@ func TestEndedSignInLeavesThePage(t *testing.T) {
 	<-done
 	if u.st.SignIn.Step != "paste" || u.st.SignIn.Error != "" || u.last() != gui.PhaseWaiting {
 		t.Errorf("step %q, error %q, phase %v; want the paste field untouched", u.st.SignIn.Step, u.st.SignIn.Error, u.last())
+	}
+}
+
+// F5 (a), #12 review finding 5: her profile arriving for a run that has
+// ended is not kept. «Schlüssel einfügen» ends the browser sign-in while
+// jules-api answers its profile request.
+func TestEndedRunSetsNoBundle(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	p := &fakeProfiles{asked: asked, release: release} // the held answer is her profile
+	s := &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	done := make(chan error, 1)
+	go func() { done <- s.Enter(c, u) }()
+	<-asked
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if s.Bundle() != nil {
+		t.Error("the ended run's profile was kept as her bundle")
+	}
+	if u.st.SignIn.Step != "paste" {
+		t.Errorf("step %q, want the paste field", u.st.SignIn.Step)
+	}
+}
+
+// F5 (b): jules-api's 401 for a run that has ended forgets nothing. The
+// browser sign-in asked with its minted key; before the answer came she
+// pasted a key, which the profile fetch accepted. The late 401 leaves the
+// pasted key in memory and the page done.
+func TestEndedRunForgetsNoKey(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	p := &fakeProfiles{asked: asked, release: release, heldErr: downloads.ErrKeyRejected}
+	s := &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	done := make(chan error, 1)
+	go func() { done <- s.Enter(c, u) }()
+	<-asked
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(c, gui.ActSchluessel, "dck_pasted_key_0123", u); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if k := s.Key(); k == nil || !k.Equal([]byte("dck_pasted_key_0123")) {
+		t.Errorf("key held %v; the ended run's 401 forgot the pasted key", k != nil)
+	}
+	if u.st.SignIn.Step != "done" || u.st.SignIn.Error != "" || u.last() != gui.PhaseDone {
+		t.Errorf("step %q, error %q, phase %v; want the paste's page left done", u.st.SignIn.Step, u.st.SignIn.Error, u.last())
+	}
+}
+
+// F5 (c): a run that has ended asks nothing with a key: not the key she
+// pasted meanwhile, and not its own. Her paste lands while the browser
+// sign-in is between the exchange and its first profile request; the run's
+// log line there is the one point between the two where it holds no lock,
+// so the test pastes from it.
+func TestEndedRunAsksWithNoKey(t *testing.T) {
+	p := &fakeProfiles{}
+	u := newUpdater()
+	c := ctx(t)
+	var s *SignIn
+	held := make(chan struct{})
+	var once sync.Once
+	pasted := make(chan error, 1)
+	logf := func(format string, _ ...any) {
+		switch {
+		case strings.HasPrefix(format, "signin: signed in"):
+			go func() {
+				_, err := s.Act(c, gui.ActSchluessel, "dck_pasted_key_0123", u)
+				pasted <- err
+			}()
+			<-held
+		case strings.HasPrefix(format, "signin: key pasted"):
+			once.Do(func() { close(held) })
+		}
+	}
+	s = &SignIn{Auth: &fakeAuth{}, Profiles: p, Poll: time.Millisecond, Log: logf}
+	_ = s.Enter(c, u)
+	if err := <-pasted; err != nil {
+		t.Fatal(err)
+	}
+	if got := p.keysAsked(); len(got) != 1 || got[0] != "dck_pasted_key_0123" {
+		t.Errorf("the profile was asked with %q; want the pasted key once, by the paste", got)
+	}
+	if u.st.SignIn.Step != "done" || s.Bundle() == nil {
+		t.Errorf("step %q, bundle held %v; want the paste's page done", u.st.SignIn.Step, s.Bundle() != nil)
+	}
+}
+
+// F5 (d): a run that has ended answers that it was ended, whatever its late
+// answer was, so the controller never reads it as page 2's: a nil would mark
+// the page done under a later run, an error would mark it failed.
+func TestEndedRunReportsItsEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flowErr error // the browser's late answer
+		exch    error // the exchange's late answer
+	}{
+		{"a late refusal", signin.ErrAccessDenied, nil},
+		{"a late failure", nil, errors.New("connection reset")},
+	} {
+		started, release := make(chan struct{}), make(chan struct{})
+		a := &fakeAuth{flows: []*fakeFlow{{started: started, release: release, deaf: true, err: tc.flowErr}}, exchanges: []error{tc.exch}}
+		s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+		u := newUpdater()
+		c := ctx(t)
+		done := make(chan error, 1)
+		go func() { done <- s.Enter(c, u) }()
+		<-started
+		if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: the ended run answered %v, want context.Canceled", tc.name, err)
+		}
 	}
 }
 
