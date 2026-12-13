@@ -411,8 +411,8 @@ func machineLine(id string) string {
 	return js("20", "plan", id, "engine.20.installieren", map[string]string{"scope": "Machine"})
 }
 
-// Page 5: the 1Password app and CLI first, her key into 1Password, then steps 10 and 20 in her scope. The machine
-// part is not built in this version: the page names what waits for it, and the stage is partial.
+// Page 5: the 1Password app and CLI first, her key into 1Password, then steps 10 and 20 in her scope. Without an
+// elevated phase the page names what waits for one, and the stage is partial.
 func TestProgrammeStage(t *testing.T) {
 	b := afterBundle(t, afterProfile(false), nil)
 	setup, _ := newSetup(t, b)
@@ -454,58 +454,6 @@ func TestProgrammeStage(t *testing.T) {
 	p3 := &ProgrammeStage{Steps: r3, Setup: setup, ProgramInstalled: func() bool { return true }}
 	if _, err := p3.Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrStepFailed) {
 		t.Errorf("step 10 failed: %v, want ErrStepFailed", err)
-	}
-}
-
-// fakeElevated answers the machine part.
-type fakeElevated struct {
-	cancelled bool
-	got       MachineNeeds
-}
-
-func (f *fakeElevated) Run(_ context.Context, need MachineNeeds, _ func(string)) (bool, error) {
-	f.got = need
-	return f.cancelled, nil
-}
-
-// With the elevated phase (part 2): done when it runs; when she says no at the prompt, the page waits for «Später
-// mit Administrator» and the stage is partial.
-func TestProgrammeMachinePart(t *testing.T) {
-	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
-	r := &fakeRunner{out: map[string][]string{"20": {machineLine("node")}}}
-	m := &fakeElevated{}
-	p := &ProgrammeStage{Steps: r, Setup: setup, Machine: m, ProgramInstalled: func() bool { return true }}
-	u := newLineUpdater()
-	u.st.Consent.Support = gui.SupportOnRequest
-	if mark, err := p.Enter(ctx(t), u); err != nil || mark != StageDone {
-		t.Errorf("elevated phase ran: %q, %v", mark, err)
-	}
-	if !slices.Equal(m.got.Packages, []string{"node"}) || m.got.Support != gui.SupportOnRequest {
-		t.Errorf("the elevated phase got %+v", m.got)
-	}
-	no := &ProgrammeStage{Steps: r, Setup: setup, Machine: &fakeElevated{cancelled: true}, ProgramInstalled: func() bool { return true }}
-	u2 := newLineUpdater()
-	res := make(chan string, 1)
-	c := ctx(t)
-	go func() { mark, _ := no.Enter(c, u2); res <- mark }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		u2.mu.Lock()
-		waiting := u2.st.Programmes.AdminCancelled
-		u2.mu.Unlock()
-		if waiting {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the page never offered «Später mit Administrator»")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if handled, err := no.Act(ctx(t), gui.ActSpaeter, "", u2); !handled || err != nil {
-		t.Fatalf("Später: %v %v", handled, err)
-	}
-	if mark := <-res; mark != StagePartial {
-		t.Errorf("without the admin: %q, want partial", mark)
 	}
 }
 

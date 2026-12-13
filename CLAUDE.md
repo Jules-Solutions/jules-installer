@@ -21,7 +21,10 @@ cmd/jules-setup/main.go  →  parses flags (--tier, --local-tools-mcp, --yes, --
                             unless --headless, --yes or --tier; else runner.Run (headless) or TUI
 internal/stages/         →  the window's stages, pages 2 to 10: the engine's and the profile's
                             steps in her scope, the stage marks in setup-state.json, --resume,
-                            «Rückgängig machen»; the machine part (5c) and page 9 wait for t26 part 2
+                            «Rückgängig machen»; the machine part through internal/elevate (5c's
+                            one admin prompt with the support setup, page 9, the machine undo)
+internal/elevate/        →  --elevated <plan>: the one admin phase behind its allow-list
+internal/support/        →  the support gate's machine setup and removal, run in the admin phase
 internal/runlog/         →  the window's log file under %LOCALAPPDATA%\JulesSolutions\installer, masked
 cmd/jules-setup/gate.go  →  routes `jules-setup gate status|fertig|run|guard` to internal/gate,
                             before the installer's flags are parsed
