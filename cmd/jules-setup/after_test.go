@@ -1,0 +1,171 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/downloads"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/profile"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
+	"github.com/Jules-Solutions/jules-installer/internal/stages"
+)
+
+// The window is the default on Windows; --headless, --yes and --tier keep the terminal; --window asks for the
+// window anywhere.
+func TestUseWindow(t *testing.T) {
+	for _, c := range []struct {
+		goos                  string
+		window, headless, yes bool
+		tier                  string
+		want                  bool
+	}{
+		{"windows", false, false, false, "", true},
+		{"windows", false, true, false, "", false},
+		{"windows", false, false, true, "", false},
+		{"windows", false, false, false, "1", false},
+		{"windows", true, true, false, "", true},
+		{"darwin", false, false, false, "", false},
+		{"linux", true, false, false, "", true},
+	} {
+		if got := useWindow(c.goos, c.window, c.headless, c.yes, c.tier); got != c.want {
+			t.Errorf("useWindow(%+v) = %v", c, got)
+		}
+	}
+}
+
+// The window gets every stage after her consent: pages 5 to 8 and 10 at her scope, page 9 honestly not built, the
+// state record's marks between them, page 4's -WhatIf pass of the steps after it, her key's item found for a
+// resumed run, and page 10 with the run's log file.
+func TestWindowConfigAfterConsent(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	logw := openRunLog(io.Discard, time.Now())
+	defer logw.close()
+	cfg, err := windowConfig(exeFile(t), logw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := cfg.Driver.(*stages.Driver)
+	if d.Setup == nil || d.Programmes == nil || d.JulesLocal == nil || d.Profil == nil || d.Claude == nil || d.Fertig == nil {
+		t.Fatalf("stages after her consent not wired: %+v", d)
+	}
+	if _, ok := d.Support.(stages.SupportNotBuilt); !ok {
+		t.Errorf("page 9 is %T, want stages.SupportNotBuilt until part 2", d.Support)
+	}
+	if p, ok := d.Programmes.(*stages.ProgrammeStage); !ok || p.Key != d.Key || p.Machine != nil {
+		t.Errorf("page 5 %#v: want 5a's key stage and no elevated runner (part 2)", d.Programmes)
+	}
+	if j, ok := d.JulesLocal.(*stages.JulesLocalStage); !ok || j.Channel() != apiURL+stages.JulesLocalPath {
+		t.Errorf("page 6 %#v", d.JulesLocal)
+	}
+	before, _ := d.Check.Steps.(*stages.Engine)
+	if after, _ := d.Consent.After.(*stages.Engine); after == nil || after != before || d.Consent.Setup != d.Setup {
+		t.Error("page 4's -WhatIf pass of the steps after it does not run from the engine of pages 3 and 4")
+	}
+	if d.Key.Find == nil || d.Key.Stored == nil || d.Setup.FindKey == nil {
+		t.Error("her key's item is not found for a resumed run, or 5a does not tell the stages where it went")
+	}
+	f, ok := d.Fertig.(*stages.FertigStage)
+	if !ok || f.LogPath == "" || f.LogPath != logw.Path() || f.Report != nil {
+		t.Errorf("page 10 %#v; want the log %s and no report sender", d.Fertig, logw.Path())
+	}
+	dir, _ := stages.InstallerDir()
+	if !strings.HasPrefix(logw.Path(), dir) {
+		t.Errorf("log at %s, outside %s", logw.Path(), dir)
+	}
+}
+
+// The window's log masks what looks like a key, in the file and on stderr.
+func TestRunLogMasks(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	var stderr bytes.Buffer
+	logw := openRunLog(&stderr, time.Now())
+	if _, err := io.WriteString(logw, "engine: X-API-Key: dck_live_secret\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := logw.close(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(logw.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{"file": string(file), "stderr": stderr.String()} {
+		if strings.Contains(got, "secret") || !strings.Contains(got, "X-API-Key: ***") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// resumeBundle writes a bundle of an earlier run to the profile folder, as page 4 of that run did.
+func resumeBundle(t *testing.T) {
+	t.Helper()
+	pj := `{"v":1,"client":"beispiel","name":"Anna","address":"du","vault":{"mode":"clone","repo":"a/b","dir":"%USERPROFILE%\\B"},` +
+		`"steps":[],"texts":"t","support":{"offer":true,"modes":["auf-anfrage","staendig"]}}`
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range map[string]string{"profile.json": pj, "clients/beispiel.psd1": "@{}"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := profile.Parse([]byte(pj))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	dir, err := stages.ProfileDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stages.Unpack(dir, &downloads.Bundle{Zip: buf.Bytes(), Sha256: hex.EncodeToString(sum[:]), Profile: p}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// --resume: the window starts at the first stage after her consent not marked done, with her consent and her
+// profile from the earlier run; without a consent it starts at page 1.
+func TestResumeAt(t *testing.T) {
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv(setupstate.EnvOverride, "")
+	resumeBundle(t)
+	state := filepath.Join(local, "JulesSolutions", "setup-state.json")
+	cfg := gui.RunConfig{State: gui.NewState(i18n.Sie, "")}
+	resumeAt(&cfg, func(string, ...any) {})
+	if cfg.Resume != "" || cfg.State.Consent.Given {
+		t.Errorf("no record: resume %q, consent %v; want page 1", cfg.Resume, cfg.State.Consent.Given)
+	}
+	if _, err := setupstate.Update(state, func(r *setupstate.Record) error {
+		r.Consent = setupstate.NewConsent(time.Now(), "cafe01", setupstate.SupportStanding, true)
+		for _, p := range []gui.PageID{gui.PageAnmelden, gui.PagePruefen, gui.PageEinverstanden, gui.PageProgramme} {
+			r.Stages[string(p)] = setupstate.StageDone
+		}
+		r.Stages[string(gui.PageJulesLocal)] = setupstate.StagePartial
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg = gui.RunConfig{State: gui.NewState(i18n.Sie, "")}
+	resumeAt(&cfg, func(string, ...any) {})
+	if cfg.Resume != gui.PageJulesLocal || !cfg.State.Consent.Given || cfg.State.Consent.Support != setupstate.SupportStanding ||
+		cfg.State.Profile == nil || cfg.State.Name != "Anna" || cfg.State.Address != i18n.Du {
+		t.Errorf("resumed: page %q, consent %+v, profile %v, name %q, address %q", cfg.Resume, cfg.State.Consent, cfg.State.Profile != nil, cfg.State.Name, cfg.State.Address)
+	}
+}
