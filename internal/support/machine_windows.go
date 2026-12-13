@@ -1048,6 +1048,23 @@ func (winMachine) RemoveShortcut() error {
 
 const pipeWait = 10 * time.Second
 
+// EnableEventChannel: wevtutil from System32, with a deadline.
+func (winMachine) EnableEventChannel() error {
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), psRead)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(sys, "wevtutil.exe"), "sl", gate.OpenSSHChannel, "/e:true")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.WaitDelay = time.Second
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("wevtutil sl %s: %w: %s", gate.OpenSSHChannel, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func (winMachine) Observe(exe string) (gate.Fingerprint, error) { return gate.ObserveAs(exe) }
 func (winMachine) GateStatus() (gate.Response, error)           { return gate.Ask(gate.CmdStatus, pipeWait) }
 func (winMachine) GateRemove() (gate.Response, error)           { return gate.Ask(gate.CmdRemove, pipeWait) }

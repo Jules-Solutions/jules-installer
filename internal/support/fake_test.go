@@ -77,6 +77,7 @@ type fake struct {
 	shortcut     *[2]string
 	procs        int
 	exe          string
+	channelOff   bool   // OpenSSH/Operational disabled
 	key          string // the support key blob setup runs with, generated once per fake
 }
 
@@ -532,8 +533,16 @@ func (f *fake) Observe(exe string) (gate.Fingerprint, error) {
 		SshdStartType: sshd.StartType, SshdDependsOnGate: containsFold(sshd.Deps, gate.ServiceName),
 		SshdConfigSHA256: sha(f.sshFiles[SshdConfigFile]), SupportKeysSHA256: sha(f.sshFiles[SupportKeysFile]),
 		AdminMembers: admins, BlockEnabled: block.Enabled, RuleShape: block.Shape, RuleRemote: block.Remote,
-		EventChannelEnabled: true, GuardTaskSHA256: sha([]byte(f.tasks[TaskFolder][GuardTaskName])), GateBinarySHA256: sha([]byte(exe)),
+		EventChannelEnabled: !f.channelOff, GuardTaskSHA256: sha([]byte(f.tasks[TaskFolder][GuardTaskName])), GateBinarySHA256: sha([]byte(exe)),
 	}.Normalized(), nil
+}
+
+func (f *fake) EnableEventChannel() error {
+	if err := f.hit("EnableEventChannel"); err != nil || f.lies("EnableEventChannel") {
+		return err
+	}
+	f.channelOff = false
+	return nil
 }
 
 func (f *fake) GateStatus() (gate.Response, error) {
