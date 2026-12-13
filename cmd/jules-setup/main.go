@@ -53,11 +53,7 @@ func main() {
 
 	// --window: the guided installer's window (gi-ui, window.go).
 	if *windowFlag {
-		if err := runWindow(os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "window: %v\n", err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+		os.Exit(windowMain(os.Stderr))
 	}
 
 	// Resolve --tier flag → canonical config.Tier value.

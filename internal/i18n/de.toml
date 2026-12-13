@@ -23,12 +23,14 @@
 du = "Jules Solutions Einrichtung"
 sie = "Jules Solutions Einrichtung"
 
-# Draft for his read (t52): the first line of the terminal fallback when the
-# window cannot open because WebView2 is missing or too old
-# (gui.ErrNoWebView2). The caller that wires the fallback shows it.
-[fenster.ohne_webview2]
-du = "Das Fenster dieses Programms braucht Microsoft WebView2. Auf deinem Laptop fehlt es oder ist zu alt, darum geht es hier weiter, ohne Fenster. Installiert oder verändert wurde nichts."
-sie = "Das Fenster dieses Programms braucht Microsoft WebView2. Auf Ihrem Computer fehlt es oder ist zu alt, darum geht es hier weiter, ohne Fenster. Installiert oder verändert wurde nichts."
+# Draft for his read (t52): the box jules-setup --window shows when the
+# window cannot open in a build without it (cmd/jules-setup/nowindow.go,
+# under fenster.titel). When WebView2 is the cause, the box shows
+# fenster.webview2.fehlt under fenster.webview2.fehlt_titel instead. Then the
+# run ends: the terminal installer is English (#7 review, finding 9).
+[fenster.kein_fenster]
+du = "Dieses Programm kann sein Fenster auf deinem Laptop nicht öffnen. Es hat nichts installiert und nichts verändert. Ruf Jules an, er hilft dir weiter."
+sie = "Dieses Programm kann sein Fenster auf Ihrem Computer nicht öffnen. Es hat nichts installiert und nichts verändert. Rufen Sie Jules an, er hilft Ihnen weiter."
 
 # Wails' own texts (its pkg/options/windows Messages; internal/gui/webview2.go
 # sets each one). Wails shows them outside the page, in a Windows message box:
@@ -36,9 +38,10 @@ sie = "Das Fenster dieses Programms braucht Microsoft WebView2. Auf Ihrem Comput
 # when WebView2 crashes. Drafts for his read (t52).
 #
 # What she can meet: the window build checks WebView2 itself first and, when
-# it is missing or too old, opens no window and shows none of these (the
-# caller falls back). Built with wv2runtime.error, Wails' only path left is
-# `fehlt` in a box titled `fehler_titel`; `nicht_installiert` and
+# it is missing or too old, does not start Wails; jules-setup then shows
+# `fehlt` under `fehlt_titel` in its own box (fenster.kein_fenster above).
+# Built with wv2runtime.error, Wails' only path left is `fehlt` in a box
+# titled `fehler_titel`; `nicht_installiert` and
 # `fester_pfad_ungueltig` are error texts for the log; `abgestuerzt` is the
 # crash box (Wails titles that box "Error" itself, in English). The texts
 # that offer an install belong to Wails' other strategies, which the build

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -27,20 +28,33 @@ const opBin = "op"
 // windowFlag opens the window instead of the terminal installer.
 var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags "+gui.WindowBuildTags+")")
 
-// runWindow opens the guided installer's window and blocks until it closes.
-// It is opt-in (--window) until t27 makes it the default and retires the
-// terminal installer: pages 3 and 4 come with t21's engine, 5b onward with
-// t26, and until then those pages say so instead of passing.
-func runWindow(logw io.Writer) error {
+// windowMain is --window: it opens the guided installer's window, blocks
+// until it closes and returns the exit code. It is opt-in until t27 makes it
+// the default and retires the terminal installer: pages 3 and 4 come with
+// t21's engine, 5b onward with t26, and until then those pages say so
+// instead of passing. Without a window (noWindow) she gets one box in German
+// and the run ends.
+func windowMain(logw io.Writer) int {
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		fmt.Fprintf(logw, "window: %v\n", err)
+		return 1
 	}
 	cfg, err := windowConfig(exe, logw)
 	if err != nil {
-		return err
+		fmt.Fprintf(logw, "window: %v\n", err)
+		return 1
 	}
-	return gui.Run(cfg)
+	err = runGUI(cfg)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, gui.ErrNoWindow):
+		return noWindow(cfg, err, logw)
+	default:
+		fmt.Fprintf(logw, "window: %v\n", err)
+		return 1
+	}
 }
 
 // windowConfig assembles the window: her name and form of address from the

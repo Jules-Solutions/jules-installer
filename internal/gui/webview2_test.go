@@ -110,10 +110,6 @@ func TestNoWebView2IsNoWindow(t *testing.T) {
 	if !strings.Contains(ErrNoWebView2.Error(), minWebView2) {
 		t.Errorf("ErrNoWebView2 does not name the minimum: %v", ErrNoWebView2)
 	}
-	// The fallback's first line for her, drafted for t52.
-	if !catalog(t).Has("fenster.ohne_webview2") {
-		t.Error("the catalog has no fenster.ohne_webview2 for the fallback")
-	}
 }
 
 const wv2installerPkg = "github.com/wailsapp/wails/v2/internal/wv2installer"
