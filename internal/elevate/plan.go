@@ -113,14 +113,31 @@ type scriptStep struct {
 	Script   string // under steps\ of the engine
 	Args     map[string]argRule
 	Required []string
+	// Switches are the step's switch parameters among Args: the plan gives each as "true", and the runner passes it
+	// bare (-Uninstall), never with a value PowerShell would bind to the next positional parameter.
+	Switches map[string]bool
 }
+
+// UninstallArg is the switch that runs a machine-scope step's -Uninstall: «Rückgängig machen» of the user phase
+// reverts what the step recorded in the machine state record (contracts.md section 5).
+const UninstallArg = "Uninstall"
 
 // The engine's machine-scope steps and the arguments each may carry. TargetUserSid and TargetProfile are optional
 // in the plan (the elevated phase always passes its own), and must name her when present.
 var scriptSteps = map[string]scriptStep{
 	"00": {Script: "00-Preflight.ps1", Args: targetArgs(nil)},
-	"10": {Script: "10-Prepare-Windows.ps1", Args: targetArgs(nil)},
-	"20": {Script: "20-Install-Toolchain.ps1", Args: targetArgs(map[string]argRule{"Only": onlyMachinePackages}), Required: []string{"Only"}},
+	"10": {Script: "10-Prepare-Windows.ps1", Args: targetArgs(map[string]argRule{UninstallArg: switchTrue}),
+		Switches: map[string]bool{UninstallArg: true}},
+	"20": {Script: "20-Install-Toolchain.ps1", Args: targetArgs(map[string]argRule{"Only": onlyMachinePackages, UninstallArg: switchTrue}),
+		Required: []string{"Only"}, Switches: map[string]bool{UninstallArg: true}},
+}
+
+// switchTrue is the only value of a switch in the plan.
+func switchTrue(v string, _ Context) error {
+	if v != "true" {
+		return fmt.Errorf("%q: a switch is given as \"true\" only", v)
+	}
+	return nil
 }
 
 func targetArgs(extra map[string]argRule) map[string]argRule {

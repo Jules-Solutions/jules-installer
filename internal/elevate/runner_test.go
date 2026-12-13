@@ -206,6 +206,39 @@ func TestElevatedReportsAFailingStep(t *testing.T) {
 	}
 }
 
+// «Rückgängig machen» of the machine part: the plan gives -Uninstall as "true", and the step gets the bare switch.
+// With a value after it, Windows PowerShell would bind "true" to the step's first positional parameter.
+func TestElevatedPassesTheUndoSwitchBare(t *testing.T) {
+	e := newFakeEnv(t)
+	plan := `[{"step":"20","args":{"Only":"node,tailscale","` + UninstallArg + `":"true"}},{"step":"10","args":{"` + UninstallArg + `":"true"}}]`
+	if code := elevated(e).Run(context.Background(), writePlanFile(t, plan)); code != ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if len(e.calls) != 2 {
+		t.Fatalf("%d PowerShell runs, want 2", len(e.calls))
+	}
+	for i, call := range e.calls {
+		n := 0
+		for j, a := range call {
+			if a == "-"+UninstallArg {
+				n++
+				if j+1 < len(call) && call[j+1] == "true" {
+					t.Errorf("run %d passes the switch with a value: %q", i, call)
+				}
+			}
+			if a == "true" {
+				t.Errorf("run %d passes the plan's value of the switch: %q", i, call)
+			}
+		}
+		if n != 1 {
+			t.Errorf("run %d has -%s %d times, want once: %q", i, UninstallArg, n, call)
+		}
+	}
+	if call := strings.Join(e.calls[0], " "); !strings.Contains(call, "-Only node,tailscale") {
+		t.Errorf("step 20's other argument is gone: %s", call)
+	}
+}
+
 func TestWritePlanAndReadResultAgreeOnTheRunID(t *testing.T) {
 	dir := t.TempDir()
 	path, id, err := WritePlan(dir, Plan{{Step: "10", Args: map[string]string{}}})
