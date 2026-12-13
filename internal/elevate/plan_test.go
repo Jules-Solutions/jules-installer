@@ -42,6 +42,8 @@ func permitPlan(c Context) Plan {
 				args[name] = c.ProfileDir
 			case "Only":
 				args[name] = strings.Join(MachinePackages, ",")
+			case UninstallArg:
+				args[name] = "true"
 			}
 		}
 		p = append(p, Entry{Step: id, Args: args})
@@ -83,6 +85,9 @@ func TestValidateRefusesForgedEntries(t *testing.T) {
 		{"a well-known SID", Entry{Step: "10", Args: map[string]string{"TargetUserSid": "S-1-1-0"}}, "TargetUserSid"},
 		{"another profile folder", Entry{Step: "10", Args: map[string]string{"TargetProfile": `C:\Users\admin`}}, "TargetProfile"},
 		{"a profile folder reached with ..", Entry{Step: "10", Args: map[string]string{"TargetProfile": `C:\Users\anna\..\admin`}}, "TargetProfile"},
+		{"the undo switch with a value", Entry{Step: "10", Args: map[string]string{UninstallArg: "calc"}}, UninstallArg},
+		{"the undo switch as false", Entry{Step: "20", Args: map[string]string{"Only": "node", UninstallArg: "false"}}, UninstallArg},
+		{"another switch of step 10", Entry{Step: "10", Args: map[string]string{"RemoveSigning": "true"}}, "RemoveSigning"},
 		{"vault alias: link in another user's profile", alias(`C:\Users\admin\Vault`, `C:\Users\anna\Vault`), "link"},
 		{"vault alias: link in her own profile", alias(`C:\Users\anna\Old`, `C:\Users\anna\Vault`), "link"},
 		{"vault alias: link outside the profiles folder", alias(`C:\Windows\Vault`, `C:\Users\anna\Vault`), "link"},
@@ -109,6 +114,18 @@ func TestValidateRefusesForgedEntries(t *testing.T) {
 				t.Fatalf("refused as entry %d argument %q (%v), want entry 1 argument %q", r.Index, r.Arg, r, tc.arg)
 			}
 		})
+	}
+}
+
+// Step 00 takes no undo switch: only steps 10 and 20 revert in machine scope.
+func TestValidateRefusesTheUndoSwitchOnStep00(t *testing.T) {
+	err := Validate(Plan{{Step: "00", Args: map[string]string{UninstallArg: "true"}}}, testContext(), testTasks)
+	var r *Refusal
+	if !errors.As(err, &r) || r.Index != 0 || r.Arg != UninstallArg {
+		t.Fatalf("step 00 with -%s: %v, want a refusal of the argument", UninstallArg, err)
+	}
+	if err := Validate(Plan{{Step: "10", Args: map[string]string{UninstallArg: "true"}}}, testContext(), testTasks); err != nil {
+		t.Fatalf("control: step 10 with -%s is refused: %v", UninstallArg, err)
 	}
 }
 
