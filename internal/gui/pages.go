@@ -425,7 +425,9 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	if s.Profile != nil && contains(s.Profile.Extras, "index") {
 		leaves = append(leaves, "einverstanden.verlaesst.index")
 	}
-	leaves = append(leaves, "einverstanden.verlaesst.bericht")
+	if !s.NoReport { // the report leaves only by its button, which is not offered without a sender
+		leaves = append(leaves, "einverstanden.verlaesst.bericht")
+	}
 	items := make([][]Span, 0, len(leaves))
 	for _, k := range leaves {
 		items = append(items, Rich(t.k(k)))

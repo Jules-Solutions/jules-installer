@@ -3,7 +3,9 @@ package stages
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -57,9 +59,11 @@ type CheckStage struct {
 
 // The check's notes (drafts for his read at t52).
 const (
-	notePruefenHindernis = i18n.Key("pruefen.hindernis")   // a FEHLT line she can fix, then «Nochmals versuchen»
-	notePruefenStopp     = i18n.Key("pruefen.stopp")       // a policy or Smart App Control blocks: nothing is installed
-	notePruefenStart     = i18n.Key("pruefen.stopp_start") // Windows did not let the check run at all
+	notePruefenHindernis   = i18n.Key("pruefen.hindernis")     // a FEHLT line she can fix, then «Nochmals versuchen»
+	notePruefenStopp       = i18n.Key("pruefen.stopp")         // a policy or Smart App Control blocks: nothing is installed
+	notePruefenStart       = i18n.Key("pruefen.stopp_start")   // Windows did not let the check run at all
+	notePruefenAbbruch     = i18n.Key("pruefen.stopp_abbruch") // the check began, then ended without naming why
+	notePruefenKeinBericht = i18n.Key("pruefen.kein_bericht")  // the check ran but its record is not there
 )
 
 // Enter runs page 3.
@@ -95,11 +99,18 @@ func (c *CheckStage) Enter(ctx context.Context, u LineUpdater) error {
 	if err != nil {
 		return err
 	}
+	rec, recErr := ourRecord(recordPath(evs))
 	c.mu.Lock()
-	c.last, c.rec = Report{Log: lines}, recordPath(evs)
+	c.last, c.rec = Report{Log: lines}, rec
 	c.mu.Unlock()
 
 	phase, note := checkOutcome(evs, exit)
+	if phase == gui.PhaseDone && recErr != nil {
+		// flow.md page 3, done when the record is written: without it the page is not done, and never says
+		// «Alles bereit». «Nochmals versuchen» runs the check again.
+		c.Log.printf("pruefen: step 00 ended without its record: %v", recErr)
+		phase, note = gui.PhaseFailed, notePruefenKeinBericht
+	}
 	if stderr != "" && phase != gui.PhaseDone {
 		c.Log.printf("pruefen: step 00 ended with %d; stderr: %s", exit, stderr)
 	}
@@ -114,14 +125,14 @@ func (c *CheckStage) Enter(ctx context.Context, u LineUpdater) error {
 	return nil
 }
 
-// checkOutcome reads the step's lines and exit code as the page's outcome.
+// checkOutcome reads the step's lines and exit code as the page's outcome (flow.md page 3):
+//   - a FEHLT row she cannot fix here (a script policy, Smart App Control) stops the page;
+//   - any other FEHLT row fails it, and «Nochmals versuchen» checks again once she fixed it;
+//   - a step that ended with an error and named no FEHLT row stops the page: nothing of it reached us (Windows did
+//     not let it run), or it began and was ended (Constrained Language Mode or AppLocker end it at the first blocked
+//     call). No row above names something she could fix.
 func checkOutcome(evs []gui.EngineEvent, exit int) (gui.Phase, i18n.Key) {
-	if len(evs) == 0 && exit != 0 {
-		// Nothing of the step reached us: Windows did not let it run (a group policy outranks -ExecutionPolicy
-		// Bypass, Constrained Language Mode, AppLocker).
-		return gui.PhaseStopped, notePruefenStart
-	}
-	fixable := exit != 0
+	missed := false
 	for _, ev := range evs {
 		if ev.Kind != gui.KindMiss {
 			continue
@@ -129,12 +140,43 @@ func checkOutcome(evs []gui.EngineEvent, exit int) (gui.Phase, i18n.Key) {
 		if blocksForGood(ev) {
 			return gui.PhaseStopped, notePruefenStopp
 		}
-		fixable = true
+		missed = true
 	}
-	if fixable {
+	switch {
+	case missed:
 		return gui.PhaseFailed, notePruefenHindernis
+	case exit != 0 && len(evs) == 0:
+		return gui.PhaseStopped, notePruefenStart
+	case exit != 0:
+		return gui.PhaseStopped, notePruefenAbbruch
 	}
 	return gui.PhaseDone, ""
+}
+
+// ourRecord takes the record step 00 named only inside %LOCALAPPDATA%\JulesSolutions, where step 00 writes it, and
+// only when it is there: the page is done with it, and the report reads nothing else.
+func ourRecord(p string) (string, error) {
+	if p == "" {
+		return "", errors.New("step 00 named no record")
+	}
+	base, err := InstallerDir()
+	if err != nil {
+		return "", err
+	}
+	ours := filepath.Dir(base)
+	clean := filepath.Clean(p)
+	rel, err := filepath.Rel(ours, clean)
+	if err != nil || !filepath.IsAbs(clean) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("the record %s is not inside %s", p, ours)
+	}
+	fi, err := os.Stat(clean)
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("the record %s is not a file", p)
+	}
+	return clean, nil
 }
 
 // blocksForGood is a FEHLT line she cannot fix here: a script policy (the skripte rows, lib/Signing.ps1) or Smart

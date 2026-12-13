@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
@@ -48,13 +49,78 @@ type ConsentStage struct {
 	Installer        string // the program's version, "<version>+<commit>"
 	Now              func() time.Time
 	Log              Logf
+
+	mu   sync.Mutex
+	stop context.CancelFunc // ends the current -WhatIf pass: at «Abbrechen», or when the next one starts
 }
 
-// notePlanFehler: the -WhatIf pass failed; «Nochmals versuchen» runs it again (a draft for his read at t52).
-const notePlanFehler = i18n.Key("einverstanden.plan_fehler")
+// The page's notes (drafts for his read at t52).
+const (
+	notePlanFehler      = i18n.Key("einverstanden.plan_fehler")      // the -WhatIf pass failed; «Nochmals versuchen» runs it again
+	noteSpeichernFehler = i18n.Key("einverstanden.speichern_fehler") // her consent could not be recorded; the button stays
+)
+
+// pageRun is one run of page 4's -WhatIf pass. Starting the next ends the one before, and «Abbrechen» ends the
+// current one, both under the stage's lock. Every effect of the run passes do, under the same lock, while the run is
+// current, so an ended run changes nothing on the page: not its rows, its plan or its phase (the run of page 2 since
+// #17, here for page 4). Its answer to the controller is then that it was ended, which ends nothing.
+type pageRun struct {
+	mu   *sync.Mutex
+	ctx  context.Context
+	page LineUpdater
+}
+
+func (r *pageRun) do(f func()) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ctx.Err() != nil {
+		return false
+	}
+	f()
+	return true
+}
+
+func (r *pageRun) Update(f func(st *gui.State)) { r.do(func() { r.page.Update(f) }) }
+func (r *pageRun) Phase(p gui.Phase)            { r.do(func() { r.page.Phase(p) }) }
+func (r *pageRun) Line(raw string)              { r.do(func() { r.page.Line(raw) }) }
+
+// end is the run's answer: that it was ended, once it was, whatever it was doing.
+func (r *pageRun) end(err error) error {
+	if !r.do(func() {}) {
+		return r.ctx.Err()
+	}
+	return err
+}
+
+// start ends the running pass, if any, and starts the next.
+func (c *ConsentStage) start(ctx context.Context, u LineUpdater) *pageRun {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stop != nil {
+		c.stop()
+	}
+	r := &pageRun{mu: &c.mu, page: u}
+	r.ctx, c.stop = context.WithCancel(ctx)
+	return r
+}
+
+// cancel ends the running pass: its steps are stopped, and it changes nothing after.
+func (c *ConsentStage) cancel() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stop != nil {
+		c.stop()
+	}
+}
 
 // Enter runs page 4's -WhatIf pass. It changes nothing: every step runs with -WhatIf, and nothing is written.
 func (c *ConsentStage) Enter(ctx context.Context, u LineUpdater) error {
+	r := c.start(ctx, u)
+	return r.end(c.pass(r))
+}
+
+func (c *ConsentStage) pass(u *pageRun) error {
+	ctx := u.ctx
 	u.Update(func(st *gui.State) {
 		delete(st.Progress, gui.PageEinverstanden)
 		delete(st.Notes, gui.PageEinverstanden)
@@ -97,6 +163,9 @@ func (c *ConsentStage) Enter(ctx context.Context, u LineUpdater) error {
 		})
 		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err() // «Abbrechen»: the rest of the pass does not run
 		}
 		if exit != 0 {
 			failed = true
@@ -168,11 +237,20 @@ var ErrNoChoice = errors.New("stages: no support choice to record")
 // Act handles page 4's own actions: her consent, recorded in the state record before the controller lets anything
 // after page 4 run (gui.Controller, ActEinverstanden: an error here keeps her consent unrecorded and the pages after
 // it closed); and «Abbrechen», which stops the page. handled is false for anything else.
+//
+// A consent that cannot be recorded says so on the page, and the button stays: she can try again.
 func (c *ConsentStage) Act(action string, u Updater, r StateReader) (handled bool, err error) {
 	switch action {
 	case gui.ActEinverstanden:
-		return true, c.record(r)
+		if err := c.record(r); err != nil {
+			c.Log.printf("einverstanden: her consent is not recorded: %v", err)
+			u.Update(func(st *gui.State) { st.Notes[gui.PageEinverstanden] = gui.T(noteSpeichernFehler) })
+			return true, err
+		}
+		u.Update(func(st *gui.State) { delete(st.Notes, gui.PageEinverstanden) })
+		return true, nil
 	case gui.ActAbbrechen:
+		c.cancel() // the -WhatIf pass, if it still runs, ends here and changes nothing after
 		u.Phase(gui.PhaseStopped)
 		return true, nil
 	}
