@@ -505,7 +505,7 @@ func TestConsentNotGivenWithoutTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	cat, _ := i18n.Default()
-	want, _ := cat.For(i18n.Sie).T(noteSpeichernFehler, nil)
+	want, _ := cat.For(b.Profile.Address).T(noteSpeichernFehler, nil) // her profile's form of address, since page 2
 	ja, ok := action(vm, gui.ActEinverstanden)
 	if !ok || ja.Disabled || !strings.Contains(viewText(vm), want) {
 		t.Errorf("after a failed record: button offered %v disabled %v, note shown %v", ok, ja.Disabled, strings.Contains(viewText(vm), want))

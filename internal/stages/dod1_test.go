@@ -383,6 +383,9 @@ func TestNothingWrittenBeforeHerConsent(t *testing.T) {
 	}
 	// Her key is in no file (REQ-GI-006), with a control that the scan reads the files.
 	for p := range after {
+		if strings.HasSuffix(p, "/") {
+			continue // a folder: its files are in the list too
+		}
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
 		if err != nil {
 			t.Fatal(err)
