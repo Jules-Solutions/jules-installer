@@ -15,7 +15,7 @@ func runSetup(t *testing.T, f *fake, args map[string]string) (lines, error) {
 	t.Helper()
 	var out lines
 	now, sleep := testClock()
-	err := Setup{M: f, Key: testKeyBlob(t), Now: now, Sleep: sleep}.Run(context.Background(), args, herContext(), out.emit)
+	err := Setup{M: f, Key: f.key, Now: now, Sleep: sleep}.Run(context.Background(), args, herContext(), out.emit)
 	return out, err
 }
 
@@ -337,3 +337,4 @@ func TestSetupRefusesAKeyFileOthersCanChange(t *testing.T) {
 		t.Error("setup went on past the key file")
 	}
 }
+
