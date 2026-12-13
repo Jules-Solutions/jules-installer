@@ -5,7 +5,7 @@
 //	gi-preview -serve 127.0.0.1:8471   the page in a browser; /?scene=<page>&a=du|sie
 //	                                   shows one page at its telling moment, / runs a replay
 //	gi-preview -window -a du           the real WebView2 window replaying a run
-//	                                   (build with -tags desktop,production)
+//	                                   (build with -tags desktop,production,wv2runtime.error)
 package main
 
 import (
