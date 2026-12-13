@@ -5,10 +5,6 @@ project_name: jules-setup
 before:
   hooks:
     - go mod tidy
-    # The Windows manifest (asInvoker, per-monitor DPI, Common Controls 6) into
-    # jules-setup, as rsrc_windows_<arch>.syso, which go build links into the
-    # Windows binary only. Generated here, not kept in git (.gitignore).
-    - go run ./tools/winres -manifest build/windows/jules-installer.exe.manifest cmd/jules-setup
 
 builds:
   - id: jules-setup
