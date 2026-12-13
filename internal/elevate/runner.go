@@ -51,7 +51,8 @@ type Env interface {
 	// it creates anything: started without elevation it would plant a %ProgramData% folder she owns, which every later
 	// elevated run then refuses (review of #13, finding 9).
 	CheckElevated() error
-	// Console determines her from the active console session: SID, profile folder, every profile folder.
+	// Console determines her from the session this process runs in (the one where the prompt was approved, over Remote
+	// Desktop too): SID, profile folder, every profile folder.
 	Console() (Context, error)
 	// InstallDir is %ProgramFiles%\Jules Solutions: write for Administrators and SYSTEM only.
 	InstallDir() (string, error)

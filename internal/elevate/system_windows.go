@@ -87,23 +87,26 @@ func checkElevated(elevated bool, isAdmin func() (bool, error)) error {
 	return nil
 }
 
-// Console reads the active console session's user (WTSQuerySessionInformation works for an administrator; the
+// Console reads the user of the session this process runs in (WTSQuerySessionInformation works for an administrator; the
 // session's token would need SeTcbPrivilege), turns it into a SID, and reads the profile folders from ProfileList.
 func (systemEnv) Console() (Context, error) {
-	s := windows.WTSGetActiveConsoleSessionId()
-	if s == 0xFFFFFFFF {
-		return Context{}, errors.New("no session is attached to the console")
+	// Her session is the one this process runs in: UAC starts the elevated process in the session where the prompt
+	// was approved, also when an administrator typed the password for her, and also over Remote Desktop, where the
+	// console session is someone else's or nobody's (review of #13, r1 finding 5).
+	s, err := ownSession()
+	if err != nil {
+		return Context{}, err
 	}
 	user, err := wtsQuery(s, wtsUserName)
 	if err != nil {
-		return Context{}, fmt.Errorf("the console session's user: %w", err)
+		return Context{}, fmt.Errorf("the session's user: %w", err)
 	}
 	if user == "" {
-		return Context{}, errors.New("nobody is signed in at this PC's screen")
+		return Context{}, errors.New("nobody is signed in in this program's session")
 	}
 	domain, err := wtsQuery(s, wtsDomainName)
 	if err != nil {
-		return Context{}, fmt.Errorf("the console session's domain: %w", err)
+		return Context{}, fmt.Errorf("the session's domain: %w", err)
 	}
 	sid, _, _, err := windows.LookupSID("", domain+`\`+user)
 	if err != nil {
@@ -741,4 +744,16 @@ func Relaunch(ctx context.Context, planPath string) (int, error) {
 		return -1, err
 	}
 	return int(code), nil
+}
+
+// ownSession is the Remote Desktop Services session this process runs in; session 0 (services) has nobody signed in.
+func ownSession() (uint32, error) {
+	var s uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &s); err != nil {
+		return 0, fmt.Errorf("this program's session: %w", err)
+	}
+	if s == 0 {
+		return 0, errors.New("this program runs in session 0, where nobody is signed in")
+	}
+	return s, nil
 }
