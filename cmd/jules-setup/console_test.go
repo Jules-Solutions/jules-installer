@@ -2,14 +2,18 @@ package main
 
 import (
 	"flag"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/console"
 )
 
-// Each verb gets the console it needs in the GUI-subsystem release (#12
-// review, finding 9): the window none; the terminal installer its own; every
-// other verb its terminal's, never a new one.
+// Each verb gets the console it needs in the console-subsystem release (#12
+// review, finding 9; the #20 review): the window and every verb that prints
+// free a console Windows opened for them alone; the terminal installer keeps
+// the console it has.
 func TestConsoleMode(t *testing.T) {
 	window := "--" + flag.Lookup("window").Name // the flag as main defines it
 	for _, tc := range []struct {
@@ -43,4 +47,57 @@ func TestConsoleMode(t *testing.T) {
 			t.Errorf("%q: %v, want %v", tc.args, got, tc.want)
 		}
 	}
+}
+
+// main sets up the console before anything else: before a subcommand or a
+// flag writes to os.Stdout or os.Stderr, and before the window opens, so a
+// console Windows opened for the program alone is freed at once. No test
+// sees a short-lived verb free its console from outside, so this reads
+// main.go: its first statement is setupConsole(os.Args[1:]).
+func TestMainSetsUpTheConsoleFirst(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "main" || fn.Recv != nil {
+			continue
+		}
+		if len(fn.Body.List) == 0 {
+			t.Fatal("main is empty")
+		}
+		call, ok := fn.Body.List[0].(*ast.ExprStmt)
+		var name string
+		var args []ast.Expr
+		if ok {
+			if c, ok := call.X.(*ast.CallExpr); ok {
+				if id, ok := c.Fun.(*ast.Ident); ok {
+					name, args = id.Name, c.Args
+				}
+			}
+		}
+		if name != "setupConsole" || len(args) != 1 || exprText(args[0]) != "os.Args[1:]" {
+			t.Error("main's first statement is not setupConsole(os.Args[1:])")
+		}
+		return
+	}
+	t.Fatal("no func main in main.go")
+}
+
+// exprText prints a slice of a package variable, enough for os.Args[1:].
+func exprText(e ast.Expr) string {
+	s, ok := e.(*ast.SliceExpr)
+	if !ok || s.High != nil {
+		return ""
+	}
+	sel, ok := s.X.(*ast.SelectorExpr)
+	lo, ok2 := s.Low.(*ast.BasicLit)
+	if !ok || !ok2 {
+		return ""
+	}
+	if pkg, ok := sel.X.(*ast.Ident); ok {
+		return pkg.Name + "." + sel.Sel.Name + "[" + lo.Value + ":]"
+	}
+	return ""
 }
