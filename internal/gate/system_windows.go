@@ -310,27 +310,51 @@ func (w *winSystem) EnsureHelper(session uint32) error {
 		return fmt.Errorf("her environment: %w", err)
 	}
 	defer windows.DestroyEnvironmentBlock(env)
-	exe, err := windows.UTF16PtrFromString(w.exe)
+	pi, err := spawnHelper(windows.CreateProcessAsUser, tok, env, w.exe)
 	if err != nil {
-		return err
-	}
-	cmdline, err := windows.UTF16PtrFromString(`"` + w.exe + `" gate helper`)
-	if err != nil {
-		return err
-	}
-	desktop, err := windows.UTF16PtrFromString(`winsta0\default`)
-	if err != nil {
-		return err
-	}
-	si := windows.StartupInfo{Desktop: desktop}
-	si.Cb = uint32(unsafe.Sizeof(si))
-	var pi windows.ProcessInformation
-	if err := windows.CreateProcessAsUser(tok, exe, cmdline, nil, nil, false, windows.CREATE_UNICODE_ENVIRONMENT, env, nil, &si, &pi); err != nil {
 		return fmt.Errorf("start the helper in session %d: %w", session, err)
 	}
 	windows.CloseHandle(pi.Thread)
 	w.helpers[session] = pi.Process
 	return nil
+}
+
+// helperFlags are the helper's creation flags: her environment block, and no
+// console. The program is a console program, so without CREATE_NO_WINDOW her
+// session would get a console window for the helper's whole life, where
+// nothing may show while no connection is active (support-gate.md, What she
+// sees).
+const helperFlags = windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NO_WINDOW
+
+// createAsUser is windows.CreateProcessAsUser, a parameter so the spawn is
+// tested without her token.
+type createAsUser func(token windows.Token, appName, commandLine *uint16,
+	procSecurity, threadSecurity *windows.SecurityAttributes, inheritHandles bool,
+	creationFlags uint32, env, currentDir *uint16,
+	startupInfo *windows.StartupInfo, outProcInfo *windows.ProcessInformation) error
+
+// spawnHelper starts `"<exe>" gate helper` with her token and environment on
+// her desktop, with helperFlags. Its STARTUPINFO leaves wShowWindow alone:
+// STARTF_USESHOWWINDOW with SW_HIDE would also apply to the first window the
+// helper shows, which is her banner.
+func spawnHelper(create createAsUser, tok windows.Token, env *uint16, exePath string) (windows.ProcessInformation, error) {
+	var pi windows.ProcessInformation
+	exe, err := windows.UTF16PtrFromString(exePath)
+	if err != nil {
+		return pi, err
+	}
+	cmdline, err := windows.UTF16PtrFromString(`"` + exePath + `" gate helper`)
+	if err != nil {
+		return pi, err
+	}
+	desktop, err := windows.UTF16PtrFromString(`winsta0\default`)
+	if err != nil {
+		return pi, err
+	}
+	si := windows.StartupInfo{Desktop: desktop}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	err = create(tok, exe, cmdline, nil, nil, false, helperFlags, env, nil, &si, &pi)
+	return pi, err
 }
 
 // stillActive is STILL_ACTIVE, the exit code of a running process.
