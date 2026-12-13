@@ -129,6 +129,10 @@ func (r Runner) Run(ctx context.Context, p Plan, c Context) []StepResult {
 				if name == "TargetUserSid" || name == "TargetProfile" {
 					continue // validated equal to what the elevated phase passes itself
 				}
+				if s.Switches[name] {
+					args = append(args, "-"+name) // validated "true"
+					continue
+				}
 				args = append(args, "-"+name, e.Args[name])
 			}
 			stdout, code, err := r.Exec(ctx, r.PowerShell, args, r.Env)
