@@ -20,8 +20,10 @@ const releaseWindowTags = "desktop,production,wv2runtime.error"
 // The Windows release binary is the guided installer's window in a
 // GUI-subsystem program (#12 review, finding 9): .goreleaser.yaml builds
 // cmd/jules-setup for Windows once, with the window's tags and -H windowsgui,
-// embeds the manifest, and ships it in the archive. No console-subsystem
-// Windows binary of it is built.
+// and ships it in the archive. No console-subsystem Windows binary of it is
+// built. Its manifest (asInvoker, per-monitor DPI, Common Controls 6) is
+// linked from the objects committed in cmd/jules-setup with the elevation
+// work (#13), whose manifest_test pins them to build/windows.
 func TestReleaseConfig(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", ".goreleaser.yaml"))
 	if err != nil {
@@ -63,21 +65,6 @@ func TestReleaseConfig(t *testing.T) {
 	}
 	if id == "" || !shipped {
 		t.Errorf("the Windows build %q is in no archive", id)
-	}
-	// The manifest, embedded by the before-hook, exists and keeps the program
-	// as her (asInvoker).
-	hook := regexp.MustCompile(`^go run \./tools/winres -manifest (\S+) cmd/jules-setup$`)
-	var manifest string
-	for _, h := range strs(root["before"].(map[string]any)["hooks"]) {
-		if m := hook.FindStringSubmatch(h); m != nil {
-			manifest = m[1]
-		}
-	}
-	if manifest == "" {
-		t.Fatal("no before-hook embeds the Windows manifest into cmd/jules-setup")
-	}
-	if m, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(manifest))); err != nil || !strings.Contains(string(m), `level="asInvoker"`) {
-		t.Errorf("manifest %s: %v, or no asInvoker", manifest, err)
 	}
 	// The tags compile the window (internal/gui's Windows files), and no
 	// guard file that stops a window build without a needed tag.
