@@ -1,8 +1,8 @@
 package helper
 
 import (
-	"os"
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -24,13 +24,10 @@ func mustLoc(name string) *time.Location {
 	return loc
 }
 
+// testCatalog is the embedded catalog: the tests render what she reads.
 func testCatalog(t *testing.T) *i18n.Catalog {
 	t.Helper()
-	b, err := os.ReadFile("testdata/gate-keys.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := i18n.Parse(b)
+	c, err := i18n.Default()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,21 +139,56 @@ func TestRenderBothAddresses(t *testing.T) {
 	}
 }
 
-// Every key the helper shows is in the embedded catalog, with the
-// placeholders the helper fills. Red until gi-ui-1 adds the gate.* texts.
+// Every key the helper shows is in the embedded catalog, with exactly the
+// placeholders the helper fills: the values come from Decide itself, for a
+// screen that uses every text (the banner, an ended and a running visit,
+// more beyond the page, the button).
 func TestKeysInCatalog(t *testing.T) {
-	c, err := i18n.Default()
-	if err != nil {
-		t.Fatal(err)
+	c := testCatalog(t)
+	s := Decide(gate.Response{OK: true, State: gate.Verbunden,
+		Banner:  &gate.Banner{Since: now},
+		Notices: []gate.Visit{{From: now.Add(-2 * time.Hour), To: now.Add(-time.Hour)}, {From: now}}, NoticesTotal: 5,
+	}, now, zurich)
+	filled := map[i18n.Key]map[string]string{}
+	add := func(x Text) { filled[x.Key] = x.Vars }
+	add(s.Banner.Line)
+	add(s.Banner.Action)
+	add(s.Notice.Title)
+	add(s.Notice.Intro)
+	add(s.Notice.Close)
+	add(*s.Notice.More)
+	for _, l := range s.Notice.Lines {
+		add(l)
 	}
-	draft := testCatalog(t)
 	for _, k := range Keys {
+		vars, ok := filled[k]
+		if !ok {
+			t.Errorf("%s: no screen of the test uses it", k)
+			continue
+		}
 		if !c.Has(k) {
 			t.Errorf("catalog lacks %s", k)
 			continue
 		}
-		if got, want := c.Placeholders(k), draft.Placeholders(k); !reflect.DeepEqual(got, want) {
+		want := []string{}
+		for v := range vars {
+			want = append(want, v)
+		}
+		sort.Strings(want)
+		got := append([]string{}, c.Placeholders(k)...)
+		sort.Strings(got)
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: placeholders %v, the helper fills %v", k, got, want)
+		}
+	}
+}
+
+// One rule for her form of address, the helper's and the window's: what the
+// gate sends, in any case; empty or unknown is Sie (page 1 without a mark).
+func TestAddress(t *testing.T) {
+	for in, want := range map[string]i18n.Address{"du": i18n.Du, "DU": i18n.Du, "sie": i18n.Sie, "Sie": i18n.Sie, "": i18n.Sie, "ihr": i18n.Sie} {
+		if got := Address(in); got != want {
+			t.Errorf("Address(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

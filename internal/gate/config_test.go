@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 )
 
 func goodConfig() Config {
@@ -58,6 +60,32 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if _, err := LoadConfig(filepath.Join(t.TempDir(), "missing.json")); err == nil {
 		t.Error("a missing config was accepted")
+	}
+}
+
+// Her form of address is parsed when the config loads: setup may write it in
+// any case, a value that is neither du nor sie refuses the config, and an
+// absent one stays empty (her helper and window then use Sie).
+func TestLoadConfigAddress(t *testing.T) {
+	with := func(addr any) map[string]any {
+		m := map[string]any{"owner_sid": testID.OwnerSID, "support_sid": testID.SupportSID,
+			"offered": []string{"auf-anfrage"}, "baseline": setupFingerprint()}
+		if addr != nil {
+			m["address"] = addr
+		}
+		return m
+	}
+	for in, want := range map[string]i18n.Address{"Sie": i18n.Sie, "sie": i18n.Sie, " DU ": i18n.Du} {
+		c, err := LoadConfig(writeConfig(t, with(in)))
+		if err != nil || c.Address != want {
+			t.Errorf("address %q: read %q, %v; want %q", in, c.Address, err, want)
+		}
+	}
+	if c, err := LoadConfig(writeConfig(t, with(nil))); err != nil || c.Address != "" {
+		t.Errorf("no address: read %q, %v; want empty", c.Address, err)
+	}
+	if _, err := LoadConfig(writeConfig(t, with("ihr"))); err == nil {
+		t.Error(`address "ihr" accepted`)
 	}
 }
 

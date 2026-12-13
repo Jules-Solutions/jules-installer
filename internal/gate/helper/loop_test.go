@@ -185,3 +185,20 @@ func TestLoopRun(t *testing.T) {
 		t.Fatalf("still shown after Run stopped: %+v", last)
 	}
 }
+
+// The gate's answer carries her form of address; without one the helper
+// speaks Sie, as her window does.
+func TestLoopAddress(t *testing.T) {
+	away := []gate.Visit{{From: now.Add(-2 * time.Hour), To: now.Add(-time.Hour)}}
+	for addr, intro := range map[string]string{
+		"":    "Während Sie weg waren, war Jules mit Ihrem Computer verbunden:",
+		"Sie": "Während Sie weg waren, war Jules mit Ihrem Computer verbunden:",
+		"du":  "Während du weg warst, war Jules mit deinem Computer verbunden:",
+	} {
+		l, _, d := newLoop(t, gate.Response{OK: true, State: gate.Zu, Address: addr, Notices: away, NoticesTotal: 1})
+		l.Step()
+		if n := d.last().Notice; n == nil || n.Intro != intro {
+			t.Errorf("address %q: notice %+v, want the intro %q", addr, n, intro)
+		}
+	}
+}

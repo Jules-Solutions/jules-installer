@@ -28,7 +28,11 @@ type winDisplay struct {
 	noticeText     *RenderedNotice
 	bannerButton   rect // client coordinates of "Trennen"
 	noticeButton   rect // client coordinates of "Schliessen"
-	closing        bool
+	// closed is the notice she closed last. The same notice is not shown again:
+	// a poll that raced her click would bring it back for a second, until
+	// her acknowledgment reaches the gate. A different notice shows.
+	closed  *RenderedNotice
+	closing bool
 
 	done chan struct{} // closed when the UI thread ends
 }
@@ -80,7 +84,7 @@ func (d *winDisplay) run(ready chan<- error) {
 	}
 	inst, _, _ := procGetModuleHandleW.Call(0)
 	h, _, err := procCreateWindowExW.Call(wsExTopmost|wsExToolWindow|wsExNoActivate,
-		ptr(bannerClass), ptr(utf16("Jules")), wsPopup, 0, 0, 1, 1, 0, 0, inst, 0)
+		ptr(bannerClass), ptr(utf16("")), wsPopup, 0, 0, 1, 1, 0, 0, inst, 0)
 	if h == 0 {
 		ready <- fmt.Errorf("create the banner: %w", err)
 		return
@@ -185,6 +189,9 @@ func (d *winDisplay) apply() {
 		b := *r.Banner
 		d.bannerText = &b
 		if changed {
+			// Its title is the line, from the catalog, for whatever reads
+			// window titles (a screen reader); it has no caption to show it.
+			procSetWindowTextW.Call(d.banner, ptr(utf16(b.Line)))
 			d.layoutBanner()
 			procInvalidateRect.Call(d.banner, 0, 1)
 		}
@@ -193,6 +200,7 @@ func (d *winDisplay) apply() {
 	}
 
 	if r.Notice == nil {
+		d.closed = nil
 		if d.notice != 0 {
 			h := d.notice
 			d.notice, d.noticeText = 0, nil
@@ -202,6 +210,12 @@ func (d *winDisplay) apply() {
 	}
 	if d.noticeText != nil && reflect.DeepEqual(*d.noticeText, *r.Notice) {
 		return
+	}
+	if d.closed != nil {
+		if reflect.DeepEqual(*d.closed, *r.Notice) {
+			return
+		}
+		d.closed = nil
 	}
 	n := *r.Notice
 	n.Lines = append([]string(nil), r.Notice.Lines...)
@@ -351,6 +365,9 @@ func (d *winDisplay) closeNotice() {
 	count := 0
 	if d.noticeText != nil {
 		count = d.noticeText.Count
+		c := *d.noticeText
+		c.Lines = append([]string(nil), d.noticeText.Lines...)
+		d.closed = &c
 	}
 	h := d.notice
 	d.notice, d.noticeText = 0, nil

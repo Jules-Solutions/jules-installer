@@ -90,7 +90,7 @@ func (l *Loop) Step() {
 	if !ok {
 		return
 	}
-	r, err := Render(Decide(resp, l.Now(), l.Loc), l.Catalog.For(i18n.Address(resp.Address)))
+	r, err := Render(Decide(resp, l.Now(), l.Loc), l.Catalog.For(Address(resp.Address)))
 	if err != nil {
 		l.Log(fmt.Sprintf("texts: %v", err))
 		return

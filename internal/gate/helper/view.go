@@ -28,6 +28,17 @@ var Keys = []i18n.Key{
 	KeyNoticeLine, KeyNoticeLineActive, KeyNoticeMore, KeyClose,
 }
 
+// Address is her form of address from the gate's answer. An empty or unknown
+// value is Sie, as on the installer's page 1 when the download has no mark:
+// the helper and her window use this one rule.
+func Address(s string) i18n.Address {
+	a, err := i18n.ParseAddress(s)
+	if err != nil {
+		return i18n.Sie
+	}
+	return a
+}
+
 // Text is one catalog text with its placeholders' values.
 type Text struct {
 	Key  i18n.Key

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -32,6 +33,7 @@ func (f pipeFunc) Call(r gate.Request) (gate.Response, error) { return f(r) }
 // Main runs her helper until its windows end (her sign-out ends the
 // process). It returns the gate's exit codes.
 func Main(stderr io.Writer) int {
+	errlog := log.New(stderr, "gate helper: ", 0)
 	name, err := windows.UTF16PtrFromString(instanceMutex)
 	if err != nil {
 		return gate.ExitUnavailable
@@ -41,22 +43,22 @@ func Main(stderr io.Writer) int {
 		return gate.ExitOK // her helper already runs in this session
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "gate helper:", err)
+		errlog.Println(err)
 		return gate.ExitUnavailable
 	}
 	defer windows.CloseHandle(m)
 
 	cat, err := i18n.Default()
 	if err != nil {
-		fmt.Fprintln(stderr, "gate helper:", err)
+		errlog.Println(err)
 		return gate.ExitUnavailable
 	}
-	log := newDedupLog(helperLogPath())
+	hlog := newDedupLog(helperLogPath())
 	actions := make(chan Action, 8)
 	d, err := newWinDisplay(actions)
 	if err != nil {
-		log.Line(err.Error())
-		fmt.Fprintln(stderr, "gate helper:", err)
+		hlog.Line(err.Error())
+		errlog.Println(err)
 		return gate.ExitUnavailable
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -71,19 +73,20 @@ func Main(stderr io.Writer) int {
 		Tick:    t.C,
 		Now:     time.Now,
 		Loc:     time.Local,
-		Log:     log.Line,
+		Log:     hlog.Line,
 	}
 	l.Run(ctx)
 	return gate.ExitOK
 }
 
-// helperLogPath is her own log, %LOCALAPPDATA%\Jules Solutions\gate-helper.log.
+// helperLogPath is her own log, %LOCALAPPDATA%\JulesSolutions\gate\helper.log:
+// her side's root (contracts.md section 1), beside the window's WebView2 folder.
 func helperLogPath() string {
 	dir, err := os.UserCacheDir() // %LOCALAPPDATA% on Windows
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "Jules Solutions", "gate-helper.log")
+	return filepath.Join(dir, "JulesSolutions", "gate", "helper.log")
 }
 
 // dedupLog writes a line only when it differs from the one before, so a
