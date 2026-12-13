@@ -1627,6 +1627,18 @@ sie = "Der SSH-Dienst von Windows ist deinstalliert."
 du = "Der SSH-Dienst von Windows bleibt: Er war schon vor der Fernwartung installiert."
 sie = "Der SSH-Dienst von Windows bleibt: Er war schon vor der Fernwartung installiert."
 
+[engine.support_entfernen.11.erledigt]
+du = "Das Protokoll und die Fensterdaten der Fernwartung in den Benutzerprofilen sind entfernt."
+sie = "Das Protokoll und die Fensterdaten der Fernwartung in den Benutzerprofilen sind entfernt."
+
+[engine.support_entfernen.11.nichts]
+du = "In den Benutzerprofilen lagen keine Dateien der Fernwartung."
+sie = "In den Benutzerprofilen lagen keine Dateien der Fernwartung."
+
+[engine.support_entfernen.11.beim_neustart]
+du = "Die Dateien der Fernwartung in den Benutzerprofilen sind entfernt; was das offene Fenster noch braucht, wird beim nächsten Neustart gelöscht."
+sie = "Die Dateien der Fernwartung in den Benutzerprofilen sind entfernt; was das offene Fenster noch braucht, wird beim nächsten Neustart gelöscht."
+
 [engine.support_entfernen.3.beim_neustart]
 du = "Das Konto jules-support ist entfernt. Sein Profil wird beim nächsten Neustart gelöscht."
 sie = "Das Konto jules-support ist entfernt. Sein Profil wird beim nächsten Neustart gelöscht."
