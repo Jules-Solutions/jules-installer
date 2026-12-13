@@ -890,6 +890,37 @@ $stT = @(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $stProbe -args $co
 $machineState = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Jules Solutions\engine\setup-state-machine.json'
 Assert ($stM -eq "STATE=$machineState") "elevated phase: a planted JULES_SETUP_STATE is ignored ($stM)"
 Assert ($stT -eq "STATE=$plantedState") "control: outside the elevated phase JULES_SETUP_STATE is honoured for tests ($stT)"
+# the machine PATH (review of #13, finding 7): in the elevated phase only folders no standard user can write. A folder
+# this account owns and writes, with a stand-in node.exe, and a missing folder are left out; System32 stays. Read-only:
+# the probe sets the PATH of its own process, the machine PATH is only read.
+$plantDir = Join-Path $sb 'machine-path-plant'; New-Item -ItemType Directory -Force $plantDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $plantDir 'node.exe'), 'stand-in')
+$missingDir = Join-Path $sb 'machine-path-missing'
+$mpProbe = {
+    param($c, $mode, $start)
+    $env:Path = $start
+    if ($mode -eq '1') { $env:JULES_ENGINE_MACHINE = '1' } else { Remove-Item Env:JULES_ENGINE_MACHINE -ErrorAction SilentlyContinue }
+    . $c
+    'PATH=' + $env:Path
+    foreach ($d in @("$([Environment]::GetEnvironmentVariable('Path', 'Machine'))" -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        'MACHINE=' + $(if (Test-AdminOnlyFolder ([Environment]::ExpandEnvironmentVariables($d))) { 'ok' } else { 'drop' }) + '|' + $d
+    }
+    'ROOT=' + (Test-AdminOnlyFolder ($env:SystemDrive + '\'))
+}
+$mpStart = "$sysPath;$plantDir;$missingDir"
+$mpM = @(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $mpProbe -args $commonPath, '1', $mpStart)
+$mpU = @(& $wgExe -NoProfile -ExecutionPolicy Bypass -Command $mpProbe -args $commonPath, '0', $mpStart)
+$mp7 = @(& $exe -NoProfile -ExecutionPolicy Bypass -Command $mpProbe -args $commonPath, '1', $mpStart)
+$pathOf = { param($out) @((@($out | Where-Object { "$_" -like 'PATH=*' }) -join '').Substring(5) -split ';' | ForEach-Object { $_.TrimEnd('\') }) }
+$partsM = & $pathOf $mpM; $partsU = & $pathOf $mpU; $parts7 = & $pathOf $mp7
+Assert ($partsM -notcontains $plantDir -and $partsM -notcontains $missingDir -and $partsM -contains $sysPath) "elevated phase: a PATH folder this account writes, and a missing one, are left out; System32 stays ($($partsM.Count) folders)"
+Assert ($parts7 -notcontains $plantDir -and $parts7 -contains $sysPath) "elevated phase, edition $($Edition): the same PATH filter ($($parts7.Count) folders)"
+Assert ($partsU -contains $plantDir) 'control: in user scope the same folder stays on the PATH'
+Assert (@($mpM | Where-Object { "$_" -eq 'ROOT=False' }).Count -eq 1) "deny: the drive's root, owned by an administrator account but open to every signed-in user's new folders, is not admin-only"
+$mpRows = @($mpM | Where-Object { "$_" -like 'MACHINE=*' } | ForEach-Object { $v, $d = "$_".Substring(8).Split('|', 2); [pscustomobject]@{ Ok = ($v -eq 'ok'); Dir = $d.TrimEnd('\') } })
+$mpWrong = @($mpRows | Where-Object { $_.Ok -ne ($partsM -contains $_.Dir) })
+$mpDropped = @($mpRows | Where-Object { -not $_.Ok } | ForEach-Object { $_.Dir })
+Assert ($mpRows.Count -ge 1 -and @($mpRows | Where-Object Ok).Count -ge 1 -and $mpWrong.Count -eq 0) "elevated phase: each of $($mpRows.Count) machine PATH folders is on the step's PATH exactly when it is admin-only; $($mpDropped.Count) left out$(if ($mpDropped.Count) { ': ' + ($mpDropped -join ', ') }); $($mpWrong.Count) misplaced$(if ($mpWrong.Count) { ': ' + (($mpWrong | ForEach-Object { $_.Dir }) -join ', ') })"
 
 # ---------------------------------------------------------------- 5. every row has its id
 # contracts.md section 1: id is required on change, check and plan lines, and the window drops a line without one

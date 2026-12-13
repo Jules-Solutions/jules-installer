@@ -178,6 +178,29 @@ function Get-StatusWord([string]$Word) {
     return $Word
 }
 
+function Test-AdminOnlyFolder([string]$Dir) {
+    # $true when no standard user can put or change a program in $Dir: it is a folder, its owner is SYSTEM, the
+    # Administrators or TrustedInstaller, and no allow entry of its DACL (an entry only its files inherit included) gives
+    # anyone else a right to create, write, delete, or change the permissions or the owner. CREATOR OWNER counts as
+    # neither: it reaches only an entry its creator was already allowed to create. A folder that is missing or cannot be
+    # read is $false.
+    $admins = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    # WriteData, AppendData, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership, GENERIC_ALL, GENERIC_WRITE
+    $write = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    try {
+        if (-not [IO.Directory]::Exists($Dir)) { return $false }
+        $acl = Get-Acl -LiteralPath $Dir -ErrorAction Stop
+        if ($admins -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { return $false }
+        foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ("$($r.AccessControlType)" -ne 'Allow') { continue }
+            $sid = $r.IdentityReference.Value
+            if ($admins -contains $sid -or $sid -eq 'S-1-3-0') { continue }
+            if (([int64]$r.FileSystemRights -band $write) -ne 0) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+
 function Update-SessionPath {
     # This process's PATH, then every folder of the machine and user PATH (the registry) it does not have yet. A shell
     # opened before step 20 keeps its old PATH, and so does every step it starts; this makes the tools step 20 has
@@ -186,16 +209,21 @@ function Update-SessionPath {
     $exclude = @{}
     foreach ($d in ("$env:JULES_SETUP_PATH_EXCLUDE" -split ';')) { if ($d.Trim()) { $exclude[$d.Trim().TrimEnd('\').ToLowerInvariant()] = $true } }
     $seen = @{}; $parts = New-Object System.Collections.Generic.List[string]
-    # In the elevated phase (the program sets JULES_ENGINE_MACHINE) a user's PATH stays out: an administrator's step finds
-    # no program in a folder that user can write to.
+    # In the elevated phase (the program sets JULES_ENGINE_MACHINE) an administrator's step finds no program in a folder a
+    # standard user can write to: the user PATH stays out, and of every other PATH folder only the ones Test-AdminOnlyFolder
+    # accepts are kept (a machine PATH folder such as C:\tools or an old C:\Python27 inherits C:\'s write for every
+    # signed-in user). Review of #13, finding 7.
+    $machine = $env:JULES_ENGINE_MACHINE -eq '1'
     $sources = @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'))
-    if ($env:JULES_ENGINE_MACHINE -ne '1') { $sources += [Environment]::GetEnvironmentVariable('Path', 'User') }
+    if (-not $machine) { $sources += [Environment]::GetEnvironmentVariable('Path', 'User') }
     foreach ($src in $sources) {
         foreach ($d in ("$src" -split ';')) {
             $d = $d.Trim(); if (-not $d) { continue }
             $k = $d.TrimEnd('\').ToLowerInvariant()
             if ($seen.ContainsKey($k) -or $exclude.ContainsKey($k)) { continue }
-            $seen[$k] = $true; $parts.Add($d)
+            $seen[$k] = $true
+            if ($machine -and -not (Test-AdminOnlyFolder ([Environment]::ExpandEnvironmentVariables($d)))) { continue }
+            $parts.Add($d)
         }
     }
     $env:Path = $parts -join ';'
