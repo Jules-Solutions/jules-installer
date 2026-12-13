@@ -5,9 +5,12 @@
 //
 // Without -root it scans what the requirement names: her profile
 // (%USERPROFILE%), %LOCALAPPDATA%, %PROGRAMDATA%, %ProgramFiles%\Jules
-// Solutions and the vault (-vault). Text and binary files alike, for the
-// prefix and, with -key-stdin, her key's value (one line on stdin, never on
-// the command line), each in UTF-8 and in UTF-16, as Windows writes text.
+// Solutions and the vault (-vault). A folder named on the command line
+// (-root, -vault) must be there, or the verdict is could-not-check; a default
+// folder this PC does not have is listed and left. Text and binary files
+// alike, for the prefix and, with -key-stdin, her key's value (one line on
+// stdin, never on the command line), each in UTF-8 and in UTF-16, as Windows
+// writes text.
 //
 // The control: before the scan it plants the prefix in a text file and in a
 // binary file under -control (default: the first root) and the same pass
@@ -18,8 +21,9 @@
 // only when both match, so a file that only has its name is scanned.
 //
 // Exit codes: 0 clean, 1 found (the report lists path, pattern, encoding
-// and offsets, never the bytes), 2 clean except files that could not be
-// read (listed), 3 could not check.
+// and offsets, never the bytes; a found key outranks a failed control, which
+// the report names), 2 clean except files that could not be read (listed),
+// 3 could not check (a named folder missing, a control not found).
 package main
 
 import (
@@ -52,12 +56,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return ExitCouldNotScan
 	}
-	if len(roots) == 0 {
-		roots = defaultRoots(*vault)
-	} else if *vault != "" {
-		roots = append(roots, *vault)
-	}
 	s := &Scanner{Roots: roots}
+	if len(roots) == 0 {
+		s.Optional = defaultRoots()
+	}
+	if *vault != "" {
+		s.Roots = append(s.Roots, *vault)
+	}
 	for _, e := range excludes {
 		p, sum, ok := strings.Cut(e, "=")
 		if !ok || p == "" || len(sum) != 64 {
@@ -88,7 +93,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	dir := *control
 	if dir == "" {
-		existing := firstExisting(roots)
+		existing := firstExisting(append(append([]string{}, s.Roots...), s.Optional...))
 		if existing == "" {
 			fmt.Fprintln(stderr, "keyscan: no root exists")
 			return ExitCouldNotScan
@@ -101,31 +106,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return ExitCouldNotScan
 	}
 	defer remove()
-	var existing []string
-	for _, r := range roots {
-		if fi, err := os.Stat(r); err == nil && fi.IsDir() {
-			existing = append(existing, r)
-		} else {
-			fmt.Fprintf(stdout, "keyscan: not there, not scanned: %s\n", r)
-		}
-	}
-	s.Roots = existing
 	res, err := s.Scan()
 	if err != nil {
 		fmt.Fprintf(stderr, "keyscan: %v\n", err)
+		if res != nil {
+			for _, p := range res.Missing {
+				fmt.Fprintf(stderr, "MISSING: %s: named, not a folder here; not scanned\n", p)
+			}
+		}
 		return ExitCouldNotScan
 	}
 	return s.Report(stdout, res)
 }
 
-// defaultRoots are the folders REQ-GI-006 names.
-func defaultRoots(vault string) []string {
+// defaultRoots are the folders REQ-GI-006 names, but her vault.
+func defaultRoots() []string {
 	roots := []string{os.Getenv("USERPROFILE"), os.Getenv("LOCALAPPDATA"), os.Getenv("PROGRAMDATA")}
 	if pf := os.Getenv("ProgramFiles"); pf != "" {
 		roots = append(roots, filepath.Join(pf, "Jules Solutions"))
-	}
-	if vault != "" {
-		roots = append(roots, vault)
 	}
 	var out []string
 	for _, r := range roots {
@@ -138,7 +136,7 @@ func defaultRoots(vault string) []string {
 
 func firstExisting(roots []string) string {
 	for _, r := range roots {
-		if fi, err := os.Stat(r); err == nil && fi.IsDir() {
+		if isDir(r) {
 			return r
 		}
 	}

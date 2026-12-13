@@ -82,7 +82,9 @@ type Hit struct {
 
 // Result is a scan's findings.
 type Result struct {
-	Roots     []string
+	Roots     []string // the folders scanned
+	Missing   []string // named folders that are not there: the scan could not check them
+	Absent    []string // default folders that are not there on this PC, not scanned
 	Files     int
 	Bytes     int64
 	Hits      []Hit    // outside the controls and the exclusions
@@ -95,7 +97,8 @@ type Result struct {
 
 // Scanner searches roots for her key and the key prefix.
 type Scanner struct {
-	Roots    []string
+	Roots    []string // folders named by the caller: each must be there, or the verdict is could-not-check
+	Optional []string // the default folders, scanned when this PC has them
 	Exclude  []Exclusion
 	Key      []byte // her key's value; nil: the prefix only
 	controls map[string]bool
@@ -189,16 +192,34 @@ func (s *Scanner) PlantControls(dir string) (func(), error) {
 	return remove, nil
 }
 
-// Scan searches the roots.
+// Scan searches the roots. A named root that is not a folder is listed as
+// missing and makes the verdict could-not-check; a default one that is not
+// there is listed and left.
 func (s *Scanner) Scan() (*Result, error) {
-	roots, err := dedupe(s.Roots)
+	res := &Result{}
+	var there []string
+	for _, r := range s.Roots {
+		if isDir(r) {
+			there = append(there, r)
+		} else {
+			res.Missing = append(res.Missing, r)
+		}
+	}
+	for _, r := range s.Optional {
+		if isDir(r) {
+			there = append(there, r)
+		} else {
+			res.Absent = append(res.Absent, r)
+		}
+	}
+	roots, err := dedupe(there)
 	if err != nil {
 		return nil, err
 	}
 	if len(roots) == 0 {
-		return nil, errors.New("no root to scan")
+		return res, errors.New("no root to scan")
 	}
-	res := &Result{Roots: roots}
+	res.Roots = roots
 	ps := patterns(s.Key)
 	matched := make([]bool, len(s.Exclude))
 	for _, root := range roots {
@@ -258,6 +279,11 @@ func (s *Scanner) Scan() (*Result, error) {
 	return res, nil
 }
 
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return p != "" && err == nil && fi.IsDir()
+}
+
 func (s *Scanner) excluded(p string) int {
 	for i, e := range s.Exclude {
 		if a, err := filepath.Abs(e.Path); err == nil && samePath(filepath.Clean(a), p) {
@@ -289,6 +315,18 @@ func (s *Scanner) ControlsFound() bool {
 		}
 	}
 	return true
+}
+
+// unfound lists the planted controls this pass did not find, in order.
+func (s *Scanner) unfound() []string {
+	var out []string
+	for c, found := range s.controls {
+		if !found {
+			out = append(out, c)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func fileSum(p string) (string, error) {
@@ -363,14 +401,16 @@ func searchFile(p string, ps []pattern) ([]Hit, int64, error) {
 	return out, total, nil
 }
 
-// Verdict is the exit code of a result: could not check when the controls
-// were not all found, found on any hit, clean except unread files, clean.
+// Verdict is the exit code of a result: found on any hit (a key found
+// outranks a broken control, which the report names); could not check when a
+// named folder is missing or the controls were not all found; clean except
+// unread files; clean.
 func (s *Scanner) Verdict(r *Result) int {
 	switch {
-	case !s.ControlsFound():
-		return ExitCouldNotScan
 	case len(r.Hits) > 0:
 		return ExitFound
+	case len(r.Missing) > 0 || !s.ControlsFound():
+		return ExitCouldNotScan
 	case len(r.Unread) > 0:
 		return ExitUnread
 	}
@@ -384,8 +424,17 @@ func (s *Scanner) Report(w io.Writer, r *Result) int {
 	code := s.Verdict(r)
 	fmt.Fprintf(w, "keyscan: roots %s\n", strings.Join(r.Roots, ", "))
 	fmt.Fprintf(w, "keyscan: %d files, %d bytes read; %d links and devices not followed\n", r.Files, r.Bytes, r.Skipped)
+	for _, p := range r.Missing {
+		fmt.Fprintf(w, "MISSING: %s: named, not a folder here; not scanned\n", p)
+	}
+	for _, p := range r.Absent {
+		fmt.Fprintf(w, "not there, not scanned (a default folder): %s\n", p)
+	}
 	for _, h := range r.Controls {
 		fmt.Fprintf(w, "control: %s: %s (%s) x%d\n", h.Path, h.Pattern, h.Enc, h.Count)
+	}
+	for _, c := range s.unfound() {
+		fmt.Fprintf(w, "CONTROL FAILED: %s was planted and not found in this pass\n", c)
 	}
 	for _, p := range r.Excluded {
 		fmt.Fprintf(w, "excluded (path and sha256 match): %s\n", p)
@@ -399,7 +448,17 @@ func (s *Scanner) Report(w io.Writer, r *Result) int {
 	for _, u := range r.Unread {
 		fmt.Fprintf(w, "not read: %s\n", u)
 	}
-	verdict := map[int]string{ExitClean: "CLEAN", ExitFound: "FOUND", ExitUnread: "CLEAN EXCEPT FILES NOT READ", ExitCouldNotScan: "COULD NOT CHECK (a planted control was not found)"}[code]
+	verdict := map[int]string{ExitClean: "CLEAN", ExitFound: "FOUND", ExitUnread: "CLEAN EXCEPT FILES NOT READ", ExitCouldNotScan: "COULD NOT CHECK"}[code]
+	var why []string
+	if len(r.Missing) > 0 {
+		why = append(why, "a named folder is missing")
+	}
+	if !s.ControlsFound() {
+		why = append(why, "a planted control was not found")
+	}
+	if len(why) > 0 {
+		verdict += " (" + strings.Join(why, "; ") + ")"
+	}
 	fmt.Fprintf(w, "keyscan: %s (exit %d)\n", verdict, code)
 	return code
 }
