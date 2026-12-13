@@ -92,7 +92,7 @@ type SignIn struct {
 
 	mu     sync.Mutex
 	key    *secret.Secret
-	pasted bool // the key came by paste: this run did not mint it, so it never revokes it
+	pasted bool // the key came by paste: the exchange did not mint it, so it is never revoked
 	user   string
 	bundle *downloads.Bundle
 	flow   Flow
@@ -137,19 +137,23 @@ func (s *SignIn) Enter(ctx context.Context, u Updater) error {
 	return s.loadProfile(ctx, u)
 }
 
-// holdLive keeps a key in memory, wiping one held before, unless a later
-// run or Close has ended this run meanwhile: then it keeps nothing and
-// reports false.
+// holdLive keeps a key in memory, unless a later run or Close has ended
+// this run meanwhile: then it keeps nothing and reports false. A key held
+// before is dropped: a pasted key replaces a minted one, which is revoked.
 func (s *SignIn) holdLive(ctx context.Context, key *secret.Secret, user string, pasted bool) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if ctx.Err() != nil {
+		s.mu.Unlock()
 		return false
 	}
+	var old *secret.Secret
+	var oldPasted bool
 	if s.key != key {
-		s.key.Wipe()
+		old, oldPasted = s.key, s.pasted
 	}
 	s.key, s.user, s.pasted = key, user, pasted
+	s.mu.Unlock()
+	s.drop(old, oldPasted, "a pasted key replaced it")
 	return true
 }
 
@@ -276,13 +280,17 @@ func (s *SignIn) loadProfile(ctx context.Context, u Updater) error {
 			u.Phase(gui.PhaseWaiting)
 		case errors.Is(err, downloads.ErrKeyRejected):
 			// The key is no good: forget it, so "Nochmals versuchen" signs in
-			// again; a pasted one leaves her on the paste field.
+			// again; a pasted one leaves her on the paste field. jules-api's
+			// 401 does not disable a minted key at jules-auth, so it is
+			// dropped like any other: revoked, after the page says so.
+			key, pasted := s.takeKey()
 			step := stepBrowser
-			if s.isPasted() {
+			if pasted {
 				step = stepPaste
 			}
-			s.forgetKey()
-			return waitingAt(u, step, "anmelden.schluessel_fehler", "")
+			err := waitingAt(u, step, "anmelden.schluessel_fehler", "")
+			s.drop(key, pasted, "jules-api rejected it")
+			return err
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return err
 		default:
@@ -360,12 +368,6 @@ func (s *SignIn) clearClipboard(key *secret.Secret) {
 	s.Log.printf("signin: clipboard cleared after the paste")
 }
 
-func (s *SignIn) isPasted() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.pasted
-}
-
 // Key lends the key in memory (nil when there is none). The caller must not
 // keep it past its use.
 func (s *SignIn) Key() *secret.Secret {
@@ -384,39 +386,61 @@ func (s *SignIn) Bundle() *downloads.Bundle {
 	return s.bundle
 }
 
-// ForgetKey wipes the key: page 5a calls it once the key is in her store.
-func (s *SignIn) ForgetKey() { s.forgetKey() }
-
-func (s *SignIn) forgetKey() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.key.Wipe()
-	s.key, s.pasted = nil, false
+// ForgetKey wipes the key: page 5a calls it once the key is in her store
+// and read back. From then on there is no key in memory to drop, so Close
+// revokes nothing.
+func (s *SignIn) ForgetKey() {
+	key, _ := s.takeKey()
+	key.Wipe()
 }
 
-// revokeTimeout bounds the revoke when the program ends.
+// takeKey takes the key out of memory and hands it to the caller, with
+// whether it came by paste.
+func (s *SignIn) takeKey() (*secret.Secret, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key, pasted := s.key, s.pasted
+	s.key, s.pasted = nil, false
+	return key, pasted
+}
+
+// drop ends a key the program no longer holds. A key the exchange minted
+// is revoked at jules-auth first: page 5a has not stored it (its ForgetKey
+// leaves nothing to drop), so nothing will ever use it, and it must not stay
+// valid (flow.md page 2). A pasted key is only wiped: the revoke route
+// refuses every key the exchange did not mint (contracts section 4).
+func (s *SignIn) drop(key *secret.Secret, pasted bool, why string) {
+	if key.Empty() {
+		return
+	}
+	if pasted {
+		s.Log.printf("signin: the pasted key is not revoked (the exchange did not mint it); wiped")
+	} else {
+		s.revoke(key, why)
+	}
+	key.Wipe()
+}
+
+// revokeTimeout bounds each revoke, so a drop never holds the page or the
+// program's end for long.
 const revokeTimeout = 10 * time.Second
 
-// Close ends page 2's part of the run. Before her consent a key this run
-// minted is revoked at jules-auth (flow.md page 2: she stopped, so nothing of
-// it may stay valid); in any case it is wiped. A pasted key is not this
-// run's: the revoke route refuses every key the exchange did not mint
-// (contracts section 4), so it is only wiped.
+// Close ends page 2's part of the run. A key still in memory was not stored
+// by page 5a, before her consent or after it, so it is dropped: a minted key
+// is revoked at jules-auth (flow.md page 2: she stopped, so nothing of it may
+// stay valid), a pasted one is wiped.
 func (s *SignIn) Close(consented bool) {
 	s.mu.Lock()
 	if s.stop != nil {
 		s.stop()
 	}
-	key, pasted := s.key, s.pasted
 	s.mu.Unlock()
-	switch {
-	case consented || key.Empty():
-	case pasted:
-		s.Log.printf("signin: the pasted key is not revoked (this run did not mint it); wiped")
-	default:
-		s.revoke(key, "she stopped before her consent")
+	key, pasted := s.takeKey()
+	why := "she stopped before her consent"
+	if consented {
+		why = "she stopped before page 5a stored it"
 	}
-	s.forgetKey()
+	s.drop(key, pasted, why)
 }
 
 // revoke disables a key this run minted (200 and 401 both mean gone).

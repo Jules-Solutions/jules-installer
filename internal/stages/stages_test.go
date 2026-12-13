@@ -237,6 +237,8 @@ func TestSignInRefusals(t *testing.T) {
 }
 
 // A key the platform rejects is forgotten, so the next try signs in again.
+// A minted one is revoked as it is dropped: jules-api's 401 does not disable
+// it at jules-auth.
 func TestSignInKeyRejected(t *testing.T) {
 	a := &fakeAuth{}
 	p := &fakeProfiles{answers: []error{downloads.ErrKeyRejected}}
@@ -248,34 +250,30 @@ func TestSignInKeyRejected(t *testing.T) {
 	if u.st.SignIn.Error != "anmelden.schluessel_fehler" || s.Key() != nil || u.last() != gui.PhaseWaiting {
 		t.Fatalf("error %q, key held %v, phase %v", u.st.SignIn.Error, s.Key() != nil, u.last())
 	}
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("revoked %q, want the rejected minted key once", got)
+	}
 }
 
-// Before her consent a stop revokes the key (flow.md page 2); after it, the
-// key is only wiped. Both wipe.
+// Before her consent a stop revokes the key (flow.md page 2) and wipes it.
 func TestCloseRevokesBeforeConsent(t *testing.T) {
-	for _, consented := range []bool{false, true} {
-		a := &fakeAuth{}
-		s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
-		if err := s.Enter(ctx(t), newUpdater()); err != nil {
-			t.Fatal(err)
-		}
-		k := s.Key()
-		s.Close(consented)
-		wantRevoked := 0
-		if !consented {
-			wantRevoked = 1
-		}
-		if len(a.revoked) != wantRevoked || (!consented && a.revoked[0] != "dck_stage_test_key") {
-			t.Errorf("consented %v: revoked %d keys, want %d", consented, len(a.revoked), wantRevoked)
-		}
-		if s.Key() != nil || !k.Empty() {
-			t.Errorf("consented %v: the key is not wiped", consented)
-		}
+	a := &fakeAuth{}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if err := s.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	k := s.Key()
+	s.Close(false)
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("revoked %d keys, want 1", len(got))
+	}
+	if s.Key() != nil || !k.Empty() {
+		t.Error("the key is not wiped")
 	}
 	// Nothing to revoke without a key.
-	a := &fakeAuth{}
-	(&SignIn{Auth: a}).Close(false)
-	if len(a.revoked) != 0 {
+	none := &fakeAuth{}
+	(&SignIn{Auth: none}).Close(false)
+	if len(none.revoked) != 0 {
 		t.Error("revoked without a key")
 	}
 }
@@ -324,6 +322,114 @@ func TestDriverCloses(t *testing.T) {
 	d.Close(false)
 	if len(a.revoked) != 1 {
 		t.Errorf("Driver.Close did not revoke before consent")
+	}
+}
+
+// After her consent, a minted key page 5a has not stored yet is still
+// dropped by Close, so it is revoked (#12 review, finding 4). Once 5a has
+// stored it and read it back (ForgetKey), Close has nothing to revoke.
+func TestCloseRevokesAKeyNotYetStored(t *testing.T) {
+	a := &fakeAuth{}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if err := s.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	k := s.Key()
+	s.Close(true)
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("Close(true) before page 5a stored the key: revoked %q, want it once", got)
+	}
+	if s.Key() != nil || !k.Empty() {
+		t.Error("the key is not wiped")
+	}
+
+	// The permit side: page 5a stores it, wired as the program wires it.
+	a2 := &fakeAuth{}
+	s2 := &SignIn{Auth: a2, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if err := s2.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	store := &keystore.Fake{}
+	ks := &KeyStage{Store: store, Poll: time.Millisecond, Key: s2.Key, Forget: s2.ForgetKey}
+	if err := ks.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close(true)
+	if got := a2.revokedKeys(); store.Puts() != 1 || len(got) != 0 {
+		t.Errorf("after page 5a stored the key (puts %d): revoked %q, want nothing", store.Puts(), got)
+	}
+}
+
+// A minted key that a paste replaces is dropped unstored, so it is revoked,
+// once; the pasted key that replaced it is not (#12 review, finding 4, its
+// probe P1). SignIn.Act takes the paste at any sub-step: a click on a view
+// drawn before the exchange's update arrived reaches it.
+func TestPasteRevokesTheMintedKeyItReplaces(t *testing.T) {
+	a := &fakeAuth{}
+	s := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	u := newUpdater()
+	c := ctx(t)
+	if err := s.Enter(c, u); err != nil {
+		t.Fatal(err)
+	}
+	minted := s.Key()
+	if _, err := s.Act(c, gui.ActEinfuegen, "", u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(c, gui.ActSchluessel, "dck_pasted_key_0123", u); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
+		t.Errorf("after the paste: revoked %q, want the minted key once", got)
+	}
+	if !minted.Empty() {
+		t.Error("the replaced minted key is not wiped")
+	}
+	if k := s.Key(); k == nil || !k.Equal([]byte("dck_pasted_key_0123")) {
+		t.Error("the pasted key is not the key held")
+	}
+	s.Close(false)
+	if got := a.revokedKeys(); len(got) != 1 {
+		t.Errorf("after Close: revoked %d keys, want only the minted one", len(got))
+	}
+}
+
+// A pasted key is never revoked, however it is dropped: replaced by another
+// paste, rejected by jules-api, or held at Close before or after her
+// consent. The revoke route refuses every key the exchange did not mint
+// (contracts section 4).
+func TestPastedKeyIsNeverRevoked(t *testing.T) {
+	a := &fakeAuth{}
+	p := &fakeProfiles{}
+	s := &SignIn{Auth: a, Profiles: p, Poll: time.Millisecond}
+	c := ctx(t)
+	paste := func(v string) *secret.Secret {
+		t.Helper()
+		if _, err := s.Act(c, gui.ActSchluessel, v, newUpdater()); err != nil {
+			t.Fatal(err)
+		}
+		return s.Key()
+	}
+	first := paste("dck_pasted_one")
+	p.mu.Lock()
+	p.answers = []error{downloads.ErrKeyRejected}
+	p.mu.Unlock()
+	paste("dck_pasted_two") // replaces the first, then jules-api rejects it
+	if !first.Empty() || s.Key() != nil {
+		t.Errorf("replaced key wiped %v, rejected key still held %v", first.Empty(), s.Key() != nil)
+	}
+	third := paste("dck_pasted_three")
+	s.Close(true)
+	s2 := &SignIn{Auth: a, Profiles: &fakeProfiles{}, Poll: time.Millisecond}
+	if _, err := s2.Act(c, gui.ActSchluessel, "dck_pasted_four", newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close(false)
+	if got := a.revokedKeys(); len(got) != 0 {
+		t.Errorf("pasted keys were revoked (%d calls); the route refuses keys the exchange did not mint", len(got))
+	}
+	if third == nil || !third.Empty() || s.Key() != nil || s2.Key() != nil {
+		t.Error("a pasted key is not wiped at Close")
 	}
 }
 
