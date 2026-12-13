@@ -17,14 +17,10 @@ import (
 // window's files need.
 const releaseWindowTags = "desktop,production,wv2runtime.error"
 
-// The Windows release binary is the guided installer's window in a
-// GUI-subsystem program (#12 review, finding 9): .goreleaser.yaml builds
-// cmd/jules-setup for Windows once, with the window's tags and -H windowsgui,
-// and ships it in the archive. No console-subsystem Windows binary of it is
-// built. Its manifest (asInvoker, per-monitor DPI, Common Controls 6) is
-// linked from the objects committed in cmd/jules-setup with the elevation
-// work (#13), whose manifest_test pins them to build/windows.
-func TestReleaseConfig(t *testing.T) {
+// releaseConfig is .goreleaser.yaml and its one build of cmd/jules-setup
+// for Windows.
+func releaseConfig(t *testing.T) (root, windows map[string]any) {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", ".goreleaser.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -33,27 +29,55 @@ func TestReleaseConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := doc.(map[string]any)
-	var windows []map[string]any
+	root = doc.(map[string]any)
+	var builds []map[string]any
 	for _, b := range list(root["builds"]) {
 		b := b.(map[string]any)
 		if b["main"] == "./cmd/jules-setup" && slices.Contains(strs(b["goos"]), "windows") {
-			windows = append(windows, b)
+			builds = append(builds, b)
 		}
 	}
-	if len(windows) != 1 {
-		t.Fatalf("%d builds of ./cmd/jules-setup for Windows; want exactly one", len(windows))
+	if len(builds) != 1 {
+		t.Fatalf("%d builds of ./cmd/jules-setup for Windows; want exactly one", len(builds))
 	}
-	w := windows[0]
+	return root, builds[0]
+}
+
+// releaseBuildArgs are the go build arguments of the Windows release: its
+// tags and its linker flags, the version stamps (templates) left out.
+func releaseBuildArgs(t *testing.T) []string {
+	_, w := releaseConfig(t)
+	var ld []string
+	for _, f := range strs(w["ldflags"]) {
+		if !strings.Contains(f, "{{") {
+			ld = append(ld, f)
+		}
+	}
+	return []string{"-tags", strings.Join(strs(w["tags"]), ","), "-ldflags=" + strings.Join(ld, " ")}
+}
+
+// The Windows release binary is the guided installer's window in a
+// console-subsystem program (#12 review, finding 9, and the #20 review's
+// measurement): .goreleaser.yaml builds cmd/jules-setup for Windows once,
+// with the window's tags and no -H windowsgui, so a terminal waits for it and
+// gets its exit code (TestReleaseBinaryIsWaitedFor builds it with these
+// flags), and ships it in the archive. Its manifest (asInvoker, per-monitor
+// DPI, Common Controls 6) is linked from the objects committed in
+// cmd/jules-setup with the elevation work (#13), whose manifest_test pins
+// them to build/windows.
+func TestReleaseConfig(t *testing.T) {
+	root, w := releaseConfig(t)
 	if goos := strs(w["goos"]); !slices.Equal(goos, []string{"windows"}) {
-		t.Errorf("the Windows build also builds %v: -H windowsgui is for Windows alone", goos)
+		t.Errorf("the Windows build also builds %v: the window's tags are for Windows alone", goos)
 	}
 	tags := strs(w["tags"])
 	if want := strings.Split(releaseWindowTags, ","); !sameSet(tags, want) {
 		t.Errorf("tags %v; want %v", tags, want)
 	}
-	if ld := strings.Join(strs(w["ldflags"]), " "); !strings.Contains(" "+ld+" ", " -H windowsgui ") {
-		t.Errorf("ldflags %q: no -H windowsgui", ld)
+	for _, f := range strings.Fields(strings.Join(strs(w["ldflags"]), " ")) {
+		if f == "-H" || strings.HasPrefix(f, "-H=") || strings.Contains(f, "windowsgui") {
+			t.Errorf("ldflags %q: %s sets the subsystem; the release is a console program", strs(w["ldflags"]), f)
+		}
 	}
 	if !slices.Contains(strs(w["env"]), "CGO_ENABLED=0") {
 		t.Errorf("env %v: CGO_ENABLED=0 missing (Wails' Windows backend is pure Go)", strs(w["env"]))
