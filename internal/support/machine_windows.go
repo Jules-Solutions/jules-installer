@@ -1071,6 +1071,114 @@ func (winMachine) GateRemove() (gate.Response, error)           { return gate.As
 func (winMachine) SupportProcesses() (int, error)               { return gate.SupportProcessCount() }
 func (winMachine) EndSupportProcesses() error                   { return gate.EndSupportProcessesByName() }
 
+// --- her files -----------------------------------------------------------------------------------------------------
+
+func isReparse(fi os.FileInfo) bool {
+	d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
+	return ok && d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+func (winMachine) HerGateDir(profile string) (string, bool, error) {
+	if !filepath.IsAbs(profile) {
+		return "", false, fmt.Errorf("%q is not a profile folder", profile)
+	}
+	p := filepath.Clean(profile)
+	for i, part := range HerGateDirParts {
+		p = filepath.Join(p, part)
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return filepath.Join(append([]string{filepath.Clean(profile)}, HerGateDirParts...)...), false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if i == len(HerGateDirParts)-1 {
+			break // the gate folder itself may be a link: RemoveTree removes the link, never what it points to
+		}
+		if isReparse(fi) || !fi.IsDir() {
+			return "", false, fmt.Errorf("%s is a link or not a folder: nothing under it is touched", p)
+		}
+	}
+	return p, true, nil
+}
+
+func (winMachine) RemoveTree(dir string) ([]string, error) {
+	suffix := strings.ToLower(`\` + filepath.Join(HerGateDirParts...))
+	if !filepath.IsAbs(dir) || !strings.HasSuffix(strings.ToLower(filepath.Clean(dir)), suffix) {
+		return nil, fmt.Errorf("%q is not a folder the gate's parts write to", dir)
+	}
+	var pending []string
+	return pending, removeEntry(dir, &pending)
+}
+
+// removeEntry removes p, and first what is in it unless p is a link; what is in use is marked for deletion at the
+// next boot and appended to pending.
+func removeEntry(p string, pending *[]string) error {
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() && !isReparse(fi) {
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := removeEntry(filepath.Join(p, e.Name()), pending); err != nil {
+				return err
+			}
+		}
+	}
+	err = os.Remove(p)
+	if err != nil && errors.Is(err, windows.ERROR_ACCESS_DENIED) && fi.Mode().Perm()&0o200 == 0 {
+		if os.Chmod(p, 0o600) == nil { // a read-only file
+			err = os.Remove(p)
+		}
+	}
+	switch {
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+		return nil
+	case errors.Is(err, windows.ERROR_SHARING_VIOLATION), errors.Is(err, windows.ERROR_LOCK_VIOLATION),
+		errors.Is(err, windows.ERROR_ACCESS_DENIED), errors.Is(err, windows.ERROR_DIR_NOT_EMPTY):
+		name, perr := windows.UTF16PtrFromString(p)
+		if perr != nil {
+			return perr
+		}
+		if merr := windows.MoveFileEx(name, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT); merr != nil {
+			return fmt.Errorf("%s is in use (%v) and could not be marked for deletion at the next boot: %w", p, err, merr)
+		}
+		*pending = append(*pending, p)
+		return nil
+	default:
+		return err
+	}
+}
+
+func (winMachine) DeletesAtBoot() ([]string, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager`, registry.QUERY_VALUE)
+	if err != nil {
+		return nil, err
+	}
+	defer k.Close()
+	v, _, err := k.GetStringsValue("PendingFileRenameOperations")
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for i := 0; i+1 < len(v); i += 2 { // pairs of source and target; an empty target is a deletion
+		if v[i+1] == "" {
+			out = append(out, strings.TrimPrefix(v[i], `\??\`))
+		}
+	}
+	return out, nil
+}
+
 func lastLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.LastIndexAny(s, "\r\n"); i >= 0 {

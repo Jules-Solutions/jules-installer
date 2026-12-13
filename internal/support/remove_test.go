@@ -19,6 +19,8 @@ func installed(t *testing.T) *fake {
 	if _, err := runSetup(t, f, setupArgs()); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
+	// what her helper and the Start-menu window wrote in her profile since
+	f.herFiles[herContext().ProfileDir] = []string{"helper.log", `webview\EBWebView\Local State`}
 	f.calls = nil
 	return f
 }
@@ -27,7 +29,7 @@ func runRemoval(t *testing.T, f *fake) ([]StepReport, lines) {
 	t.Helper()
 	var out lines
 	now, sleep := testClock()
-	reps := Removal{M: f, Now: now, Sleep: sleep}.Remove(out.emit)
+	reps := Removal{M: f, Now: now, Sleep: sleep}.Remove(herContext().Profiles, out.emit)
 	return reps, out
 }
 
@@ -50,7 +52,7 @@ func TestRemovalUndoesSetup(t *testing.T) {
 			t.Errorf("step %d: %s %v", r.N, r.Outcome, r.Err)
 		}
 	}
-	if len(reps) != 10 || len(out) != 10 {
+	if len(reps) != len(RemoveSteps) || len(out) != len(RemoveSteps) {
 		t.Fatalf("%d reports, %d lines", len(reps), len(out))
 	}
 	for i, l := range out {
@@ -89,6 +91,9 @@ func TestRemovalUndoesSetup(t *testing.T) {
 		if _, ok := f.gateFiles[name]; ok {
 			t.Errorf("the gate's %s is not put aside", name)
 		}
+	}
+	if len(f.herFiles) != 0 {
+		t.Errorf("her gate files are still there: %v", f.herFiles)
 	}
 	if f.procs != 0 {
 		t.Error("jules-support's processes are still there")
@@ -167,8 +172,9 @@ func TestRemovalReportsEachFailedStepAndGoesOn(t *testing.T) {
 		1: "StopService sshd", 2: "EndSupportProcesses", 3: "DeleteUser " + SupportUser, 4: "RemoveSSHFile " + SupportKeysFile,
 		5: "WriteSSHFile " + SshdConfigFile, 6: "SetHidden " + SupportUser + " false", 7: "RemoveRule " + gate.BlockRuleName,
 		8: "DeleteTask " + TaskFolder + `\` + GuardTaskName, 9: "DeleteService " + gate.ServiceName, 10: "RemoveCapability OpenSSH.Server~~~~0.0.1.0",
+		11: "RemoveTree " + herDir(herContext().ProfileDir),
 	}
-	for n := 1; n <= 10; n++ {
+	for n := 1; n <= len(RemoveSteps); n++ {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			f := installed(t)
 			f.procs = 1
@@ -182,7 +188,7 @@ func TestRemovalReportsEachFailedStepAndGoesOn(t *testing.T) {
 			if o[n] != Failed {
 				t.Fatalf("step %d: %v", n, o[n])
 			}
-			for m := 1; m <= 10; m++ {
+			for m := 1; m <= len(RemoveSteps); m++ {
 				if m != n && o[m] == Failed {
 					t.Errorf("step %d failed too: %v", m, reps[m-1].Err)
 				}
@@ -203,6 +209,7 @@ func TestRemovalReadBackCatchesAnEffectThatDidNothing(t *testing.T) {
 	lies := map[int]string{
 		2: "EndSupportProcesses", 3: "DeleteUser", 4: "RemoveSSHFile " + SupportKeysFile, 5: "WriteSSHFile " + SshdConfigFile,
 		6: "SetHidden", 7: "RemoveRule " + gate.BlockRuleName, 8: "DeleteTask", 9: "DeleteService", 10: "RemoveCapability",
+		11: "RemoveTree",
 	}
 	for n, lie := range lies {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
@@ -297,7 +304,7 @@ func TestRemovalKeysAreInTheCatalog(t *testing.T) {
 	for n := 1; n <= len(RemoveSteps); n++ {
 		reps = append(reps, StepReport{N: n, Outcome: Done}, StepReport{N: n, Outcome: Kept})
 	}
-	reps = append(reps, StepReport{N: 3, Outcome: Pending}, StepReport{N: 1, Outcome: Failed, Err: errors.New("x")})
+	reps = append(reps, StepReport{N: 3, Outcome: Pending}, StepReport{N: 11, Outcome: Pending}, StepReport{N: 1, Outcome: Failed, Err: errors.New("x")})
 	for _, r := range reps {
 		l := reportLine(r)
 		for _, a := range []i18n.Address{i18n.Du, i18n.Sie} {
@@ -326,5 +333,56 @@ func TestRemovalClosesByItselfWhenTheGateDoesNotAnswer(t *testing.T) {
 	iOn, iStop, iNext := f.index("SetRuleEnabled "+gate.BlockRuleName+" true"), f.index("StopService sshd"), f.index("DeleteUser")
 	if iOn < 0 || iStop < 0 || iOn > iNext || iStop > iNext {
 		t.Errorf("the direct close did not come first: %v", f.calls)
+	}
+}
+
+// Step 11: what the gate's parts wrote in each user's profile goes, for every profile that has it. She clicked
+// "entfernen" in the Start-menu window, so its WebView2 files are in use: they are deleted at the next boot, read back
+// from Windows' own list, and the step is pending.
+func TestRemovalRemovesHerGateFilesInEveryProfile(t *testing.T) {
+	f := installed(t)
+	other := `C:\Users\bert`
+	f.herFiles[other] = []string{"helper.log"}
+	inUse := herDir(herContext().ProfileDir) + `\webview\EBWebView\Local State`
+	f.herInUse[inUse] = true
+	now, sleep := testClock()
+	var out lines
+	reps := Removal{M: f, Now: now, Sleep: sleep}.Remove([]string{herContext().ProfileDir, other, `C:\Users\leer`}, out.emit)
+	if o := outcomes(reps)[11]; o != Pending {
+		t.Fatalf("step 11: %v %v", o, reps[10].Err)
+	}
+	if l := out[10]; l.Kind != "note" || l.TextKey != "engine.support_entfernen.11.beim_neustart" {
+		t.Errorf("step 11's line %+v", l)
+	}
+	if _, ok := f.herFiles[other]; ok {
+		t.Error("the other profile's gate folder is still there")
+	}
+	if !containsFold(f.bootDeletes, inUse) || !containsFold(f.bootDeletes, herDir(herContext().ProfileDir)) {
+		t.Errorf("deletions at boot %v", f.bootDeletes)
+	}
+
+	// nothing in use: done; no gate folder anywhere: kept
+	f = installed(t)
+	if reps, _ := runRemoval(t, f); outcomes(reps)[11] != Done || len(f.herFiles) != 0 {
+		t.Fatalf("step 11: %v, left %v", outcomes(reps)[11], f.herFiles)
+	}
+	if reps, _ := runRemoval(t, f); outcomes(reps)[11] != Kept {
+		t.Fatalf("a second removal: step 11 %v", outcomes(reps)[11])
+	}
+}
+
+// A file in use that Windows does not list for deletion at boot is a failure, not pending; a link on the way into a
+// profile's gate folder is refused and nothing under it is touched.
+func TestRemovalHerGateFilesReadBack(t *testing.T) {
+	f := installed(t)
+	f.herInUse[herDir(herContext().ProfileDir)+`\helper.log`] = true
+	f.lie["DeleteAtBoot"] = true
+	if reps, _ := runRemoval(t, f); outcomes(reps)[11] != Failed || !strings.Contains(reps[10].Err.Error(), "not listed for deletion") {
+		t.Fatalf("step 11: %v %v", outcomes(reps)[11], reps[10].Err)
+	}
+	f = installed(t)
+	f.herLink[herContext().ProfileDir] = true
+	if reps, _ := runRemoval(t, f); outcomes(reps)[11] != Failed || f.called("RemoveTree") {
+		t.Fatalf("a link on the way: step 11 %v, RemoveTree called %v", outcomes(reps)[11], f.called("RemoveTree"))
 	}
 }

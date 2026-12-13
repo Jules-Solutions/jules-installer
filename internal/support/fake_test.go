@@ -79,6 +79,11 @@ type fake struct {
 	exe          string
 	channelOff   bool   // OpenSSH/Operational disabled
 	key          string // the support key blob setup runs with, generated once per fake
+	// her gate folders: profile -> files under it (relative); files in use; links on the way; deletions at boot
+	herFiles    map[string][]string
+	herInUse    map[string]bool
+	herLink     map[string]bool
+	bootDeletes []string
 }
 
 func newFake(t *testing.T) *fake {
@@ -88,7 +93,7 @@ func newFake(t *testing.T) *fake {
 		nextRID: 1002, admins: map[string]bool{herSID: true}, hidden: map[string]bool{}, profiles: map[string]bool{herSID: true},
 		sshFiles: map[string][]byte{}, acls: map[string]FileACL{}, services: map[string]ServiceState{},
 		gateFiles: map[string][]byte{}, tasks: map[string]map[string]string{}, exe: `C:\Program Files\Jules Solutions\jules-installer.exe`,
-		key: testKeyBlob(t),
+		key: testKeyBlob(t), herFiles: map[string][]string{}, herInUse: map[string]bool{}, herLink: map[string]bool{},
 	}
 }
 
@@ -624,4 +629,54 @@ func decodedCommand(t *testing.T, xml string) string {
 		u[k] = uint16(raw[2*k]) | uint16(raw[2*k+1])<<8
 	}
 	return string(utf16.Decode(u))
+}
+
+func herDir(profile string) string { return profile + `\` + strings.Join(HerGateDirParts, `\`) }
+
+func (f *fake) HerGateDir(profile string) (string, bool, error) {
+	if err := f.hit("HerGateDir " + profile); err != nil {
+		return "", false, err
+	}
+	if f.herLink[profile] {
+		return "", false, fmt.Errorf("%s: a link on the way", profile)
+	}
+	_, ok := f.herFiles[profile]
+	return herDir(profile), ok, nil
+}
+
+func (f *fake) RemoveTree(dir string) ([]string, error) {
+	if err := f.hit("RemoveTree " + dir); err != nil || f.lies("RemoveTree") {
+		return nil, err
+	}
+	for profile, files := range f.herFiles {
+		if herDir(profile) != dir {
+			continue
+		}
+		var left, pending []string
+		for _, rel := range files {
+			p := dir + `\` + rel
+			if f.herInUse[p] {
+				left = append(left, rel)
+				pending = append(pending, p)
+				if !f.lies("DeleteAtBoot") {
+					f.bootDeletes = append(f.bootDeletes, p)
+				}
+			}
+		}
+		if len(left) == 0 {
+			delete(f.herFiles, profile)
+		} else {
+			f.herFiles[profile] = left
+			pending = append(pending, dir)
+			if !f.lies("DeleteAtBoot") {
+				f.bootDeletes = append(f.bootDeletes, dir)
+			}
+		}
+		return pending, nil
+	}
+	return nil, nil
+}
+
+func (f *fake) DeletesAtBoot() ([]string, error) {
+	return append([]string(nil), f.bootDeletes...), f.hit("DeletesAtBoot")
 }

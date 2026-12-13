@@ -34,7 +34,7 @@ type StepReport struct {
 // while a handle is open).
 const serviceGoneWait = 15 * time.Second
 
-// Removal is support-gate.md "Removal" 1 to 10, as a MachineTask of the elevated phase. Every step reads its result
+// Removal is support-gate.md "Removal" 1 to 10, and 11, the files the gate's parts wrote in each user's profile, as a MachineTask of the elevated phase. Every step reads its result
 // back. A step that fails does not stop the next one: each removes its own part, and the report lists each step as
 // done, kept, pending or failed.
 type Removal struct {
@@ -71,6 +71,7 @@ type removeRun struct {
 	sleep    func(time.Duration)
 	reports  []StepReport
 	recError error
+	profiles []string // every profile folder (elevate.Context.Profiles, from ProfileList)
 }
 
 // RemoveSteps is the order of support-gate.md "Removal". The boot task for a profile still in use is made after step 8,
@@ -86,11 +87,12 @@ var RemoveSteps = []func(*removeRun) (Outcome, error){
 	(*removeRun).tasks,
 	(*removeRun).service,
 	(*removeRun).capability,
+	(*removeRun).herFiles,
 }
 
 // Run removes support and reports every step. It returns an error naming the failed steps, if any.
-func (x Removal) Run(_ context.Context, _ map[string]string, _ elevate.Context, emit func(engine.Line)) error {
-	reports := x.Remove(emit)
+func (x Removal) Run(_ context.Context, _ map[string]string, c elevate.Context, emit func(engine.Line)) error {
+	reports := x.Remove(c.Profiles, emit)
 	var failed []string
 	for _, r := range reports {
 		if r.Outcome == Failed {
@@ -103,14 +105,14 @@ func (x Removal) Run(_ context.Context, _ map[string]string, _ elevate.Context, 
 	return nil
 }
 
-// Remove runs the ten steps and returns their reports; emit gets one line per step.
-func (x Removal) Remove(emit func(engine.Line)) []StepReport {
+// Remove runs the steps for the given profile folders and returns their reports; emit gets one line per step.
+func (x Removal) Remove(profiles []string, emit func(engine.Line)) []StepReport {
 	if x.machine() == nil {
 		reps := []StepReport{{N: 0, Outcome: Failed, Err: ErrNoMachine}}
 		emit(reportLine(reps[0]))
 		return reps
 	}
-	r := &removeRun{m: x.machine(), now: x.Now, sleep: x.Sleep}
+	r := &removeRun{m: x.machine(), now: x.Now, sleep: x.Sleep, profiles: profiles}
 	if r.now == nil {
 		r.now = time.Now
 	}
@@ -557,4 +559,59 @@ func (r *removeRun) capability() (Outcome, error) {
 		return Failed, fmt.Errorf("%s is still installed (%v)", name, err)
 	}
 	return Done, nil
+}
+
+// 11. The files the gate's parts wrote in each user's profile: her helper's log and the Start-menu window's WebView2
+// folder, under <profile>\AppData\Local\JulesSolutions\gate. Nothing is followed through a link. A file in use (the
+// window's WebView2 files: she clicked "entfernen" in that window) is deleted at the next boot, which is read back from
+// the list Windows keeps of them; the step is then pending. Read back: every folder gone, or every file left listed
+// for deletion at boot.
+func (r *removeRun) herFiles() (Outcome, error) {
+	out := Kept
+	var errs []error
+	var pending []string
+	for _, p := range r.profiles {
+		dir, exists, err := r.m.HerGateDir(p)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !exists {
+			continue
+		}
+		left, err := r.m.RemoveTree(dir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
+			continue
+		}
+		if out == Kept {
+			out = Done
+		}
+		_, still, err := r.m.HerGateDir(p)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case still && len(left) == 0:
+			errs = append(errs, fmt.Errorf("%s is still there", dir))
+		case !still && len(left) > 0:
+			errs = append(errs, fmt.Errorf("%s is gone, but %d of its files are reported in use", dir, len(left)))
+		}
+		pending = append(pending, left...)
+	}
+	if len(pending) > 0 && len(errs) == 0 {
+		atBoot, err := r.m.DeletesAtBoot()
+		if err != nil {
+			return Failed, fmt.Errorf("the deletions at the next boot: %w", err)
+		}
+		for _, p := range pending {
+			if !containsFold(atBoot, p) {
+				errs = append(errs, fmt.Errorf("%s is in use and not listed for deletion at the next boot", p))
+			}
+		}
+		out = Pending
+	}
+	if len(errs) > 0 {
+		return Failed, errors.Join(errs...)
+	}
+	return out, nil
 }

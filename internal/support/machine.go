@@ -151,7 +151,22 @@ type Machine interface {
 	GateRemove() (gate.Response, error)
 	SupportProcesses() (int, error)
 	EndSupportProcesses() error
+
+	// HerGateDir is the folder the gate's parts in a user's session write to, <profile>\AppData\Local\JulesSolutions\gate
+	// (her helper's log, the Start-menu window's WebView2 folder); exists is false when it is absent. A link on the
+	// way from the profile folder to it refuses: the removal never follows a link out of her profile.
+	HerGateDir(profile string) (dir string, exists bool, err error)
+	// RemoveTree removes a HerGateDir folder and everything in it without following a link (a link is removed, not
+	// what it points to). What is in use (the window's WebView2 files while the window runs) is marked for deletion at
+	// the next boot and listed in pending.
+	RemoveTree(dir string) (pending []string, err error)
+	// DeletesAtBoot lists the paths Windows deletes at the next boot (PendingFileRenameOperations).
+	DeletesAtBoot() ([]string, error)
 }
+
+// HerGateDirParts are the folders from a profile folder down to the gate's own folder in it (%LOCALAPPDATA% is
+// <profile>\AppData\Local; it is not one of the folders Windows redirects).
+var HerGateDirParts = []string{"AppData", "Local", "JulesSolutions", "gate"}
 
 // accountSID: a local, domain or Entra user account (the gate's ValidAccountSID).
 var accountSID = regexp.MustCompile(`^S-1-(5-21|12-1)(-\d+){2,}$`)
