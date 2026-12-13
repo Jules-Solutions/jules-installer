@@ -704,8 +704,8 @@ sie = "Später mit Administrator"
 du = "Alle Programme sind da."
 sie = "Alle Programme sind da."
 
-# Drafts of t26 part 1 (his read at t52): the machine part waits for the
-# elevated phase, which comes with part 2.
+# Drafts of t26 part 1 (his read at t52): parts no elevated phase of this
+# program does wait for one.
 
 [programme.admin_nicht_gebaut]
 du = "Was einen Administrator braucht, kommt mit der nächsten Version dieses Programms: {liste}. Alles für dein Konto ist eingerichtet. Ruf Jules an, er richtet den Rest mit dir ein."
@@ -718,6 +718,13 @@ sie = "die Einstellungen für den ganzen Computer"
 [programme.1p_kein_schluessel]
 du = "Dein Schlüssel für Jules Solutions ist nicht in deinem 1Password. Schliess das Programm und starte es nochmals: Dann meldest du dich zuerst wieder an."
 sie = "Ihr Schlüssel für Jules Solutions ist nicht in Ihrem 1Password. Schliessen Sie das Programm und starten Sie es nochmals: Dann melden Sie sich zuerst wieder an."
+
+# Drafts of t26 part 2 (his read at t52): the machine part through the
+# elevated phase.
+
+[programme.admin_fehler]
+du = "Der Teil mit Administrator ist nicht fertig geworden. Im Protokoll steht, woran es lag. Versuch es nochmals, oder ruf Jules an."
+sie = "Der Teil mit Administrator ist nicht fertig geworden. Im Protokoll steht, woran es lag. Versuchen Sie es bitte nochmals, oder rufen Sie Jules an."
 
 # Program names, one per id the engine reports (step 20, step 45 and the
 # elevated phase). Names are the same in both variants.
@@ -797,6 +804,10 @@ sie = "Windows-Paketmanager (winget)"
 [programme.vault-alias.name]
 du = "Verweis auf den Arbeitsbereich"
 sie = "Verweis auf den Arbeitsbereich"
+
+[programme.fernwartung.name]
+du = "Fernwartung"
+sie = "Fernwartung"
 
 [programme.npm.name]
 du = "npm"
@@ -976,11 +987,47 @@ sie = "Wollen Sie doch keine Fernwartung? Mit «Fernwartung entfernen» ist sie 
 du = "Fernwartung entfernen"
 sie = "Fernwartung entfernen"
 
-# A draft of t26 part 1 (his read at t52): page 9 until part 2 builds it.
+# A draft of t26 (his read at t52): page 9 when this build cannot set up
+# support (no support key, or not the mode she chose).
 
 [fernwartung.nicht_gebaut]
 du = "Die Fernwartung kommt mit der nächsten Version dieses Programms. Bis dahin ist auf diesem Laptop nichts dafür eingerichtet, und niemand kann sich verbinden."
 sie = "Die Fernwartung kommt mit der nächsten Version dieses Programms. Bis dahin ist auf diesem Computer nichts dafür eingerichtet, und niemand kann sich verbinden."
+
+# Drafts of t26 part 2 (his read at t52): page 9's machine part, set up by
+# the support setup in the elevated phase.
+
+[fernwartung.nicht_gewaehlt]
+du = "Du hast dich gegen die Fernwartung entschieden. Auf diesem Laptop ist nichts dafür eingerichtet, und niemand kann sich verbinden."
+sie = "Sie haben sich gegen die Fernwartung entschieden. Auf diesem Computer ist nichts dafür eingerichtet, und niemand kann sich verbinden."
+
+[fernwartung.admin]
+du = "Für die Fernwartung fragt Windows jetzt nochmals, ob das Programm Änderungen vornehmen darf. Klick auf «Ja». Bist du kein Administrator, gib Name und Passwort des Administrators ein."
+sie = "Für die Fernwartung fragt Windows jetzt nochmals, ob das Programm Änderungen vornehmen darf. Klicken Sie auf «Ja». Sind Sie kein Administrator, geben Sie Name und Passwort des Administrators ein."
+
+[fernwartung.eingerichtet]
+du = "Die Fernwartung ist eingerichtet und geschlossen. Im Startmenü findest du «Jules Fernwartung»: Nur dort lässt du Jules herein. Die Anmeldung bei Tailscale und eine Probe am Telefon machst du mit Jules zusammen."
+sie = "Die Fernwartung ist eingerichtet und geschlossen. Im Startmenü finden Sie «Jules Fernwartung»: Nur dort lassen Sie Jules herein. Die Anmeldung bei Tailscale und eine Probe am Telefon machen Sie mit Jules zusammen."
+
+[fernwartung.fehlgeschlagen]
+du = "Die Fernwartung konnte nicht eingerichtet werden. Im Protokoll steht, woran es lag. Versuch es nochmals, oder entferne mit «Fernwartung entfernen», was schon eingerichtet ist. Geht es wieder nicht, ruf Jules an."
+sie = "Die Fernwartung konnte nicht eingerichtet werden. Im Protokoll steht, woran es lag. Versuchen Sie es nochmals, oder entfernen Sie mit «Fernwartung entfernen», was schon eingerichtet ist. Geht es wieder nicht, rufen Sie Jules an."
+
+[fernwartung.spaeter]
+du = "Die Fernwartung ist noch nicht eingerichtet: Dafür braucht Windows einmal die Zustimmung eines Administrators. Ruf Jules an, er richtet sie mit dir ein."
+sie = "Die Fernwartung ist noch nicht eingerichtet: Dafür braucht Windows einmal die Zustimmung eines Administrators. Rufen Sie Jules an, er richtet sie mit Ihnen ein."
+
+[fernwartung.entfernt]
+du = "Die Fernwartung ist entfernt. Niemand kann sich mehr verbinden."
+sie = "Die Fernwartung ist entfernt. Niemand kann sich mehr verbinden."
+
+[fernwartung.entfernen_fehler]
+du = "Die Fernwartung liess sich nicht ganz entfernen. Im Protokoll steht, was geblieben ist. Ruf Jules an."
+sie = "Die Fernwartung liess sich nicht ganz entfernen. Im Protokoll steht, was geblieben ist. Rufen Sie Jules an."
+
+[fernwartung.entfernen_abgebrochen]
+du = "Die Fernwartung bleibt, wie sie ist: Ohne die Zustimmung eines Administrators kann das Programm sie nicht entfernen."
+sie = "Die Fernwartung bleibt, wie sie ist: Ohne die Zustimmung eines Administrators kann das Programm sie nicht entfernen."
 
 # The gate's error answers (package task t30, gi-gate-1's drafts; the key
 # names are the ErrKey* constants of internal/gate/protocol.go).
@@ -1082,6 +1129,12 @@ sie = "Das Programm konnte nicht zusammenstellen, was es rückgängig machen wü
 [rueckgaengig.nichts]
 du = "Es gibt nichts rückgängig zu machen: Dieses Programm hat hier nichts eingerichtet."
 sie = "Es gibt nichts rückgängig zu machen: Dieses Programm hat hier nichts eingerichtet."
+
+# A draft of t26 part 2 (his read at t52): the list names a machine part.
+
+[rueckgaengig.admin]
+du = "Für die Teile mit Administrator fragt Windows einmal, ob das Programm Änderungen vornehmen darf."
+sie = "Für die Teile mit Administrator fragt Windows einmal, ob das Programm Änderungen vornehmen darf."
 
 # ---------------------------------------------------------------------------
 # Engine lines, step 00 (the read-only check, page 3). A row's label is

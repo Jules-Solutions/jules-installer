@@ -28,6 +28,23 @@ func TestAfterConsentStatesBuild(t *testing.T) {
 			{PageProfil, func(s *State) { s.Profil.Step = "fertig"; s.MCPConnected = true }},
 			{PageJulesLocal, func(s *State) { s.Phases[PageJulesLocal] = PhaseDone; s.MCPConnected = true }},
 			{PageFernwartung, func(s *State) { s.Support.Step = "nicht_gebaut" }},
+			{PageProgramme, func(s *State) {
+				s.Programmes.Part = "admin"
+				s.Programmes.AdminCancelled = true
+				s.Programmes.Missing = []string{"langpfade", "node", "fernwartung", "unbekannt"}
+			}},
+			{PageFernwartung, func(s *State) { s.Support.Step = "nicht_gewaehlt" }},
+			{PageFernwartung, func(s *State) { s.Support.Step = "admin" }},
+			{PageFernwartung, func(s *State) { s.Support.Step = "spaeter" }},
+			{PageFernwartung, func(s *State) { s.Support.Step = "eingerichtet" }},
+			{PageFernwartung, func(s *State) {
+				s.Support.Step = "fehlgeschlagen"
+				s.Phases[PageFernwartung] = PhaseFailed
+				s.Notes[PageFernwartung] = T("fernwartung.fehlgeschlagen")
+			}},
+			{PageFernwartung, func(s *State) { s.Support.Step = "entfernen" }},
+			{PageFernwartung, func(s *State) { s.Support.Step = "entfernt" }},
+			{PageFertig, func(s *State) { s.Undo = "liste"; s.UndoAdmin = true; s.Progress[PageFertig] = plan }},
 			{PageFertig, func(s *State) { s.Undo = "liste"; s.Progress[PageFertig] = plan }},
 			{PageFertig, func(s *State) { s.Undo = "laeuft"; s.Progress[PageFertig] = plan }},
 			{PageFertig, func(s *State) { s.Fertig.CanDelete = true; s.NoReport = true }},
@@ -97,6 +114,41 @@ func TestFertigPage(t *testing.T) {
 	}
 	if vm.Dialog == nil || len(vm.Dialog.Actions) != 2 || vm.Dialog.Actions[1].ID != ActRueckgaengigJa || vm.Dialog.Actions[0].ID != ActRueckgaengigNein {
 		t.Errorf("undo list dialog %+v", vm.Dialog)
+	}
+}
+
+// Page 9 offers «Fernwartung entfernen» only while something of support may be set up; the undo list says when it
+// asks for an administrator.
+func TestFernwartungStatesAndRemoval(t *testing.T) {
+	cat := catalog(t)
+	for step, removable := range map[string]bool{
+		"nicht_gebaut": false, "nicht_gewaehlt": false, "admin": false, "spaeter": false, "entfernen": false,
+		"entfernt": false, "eingerichtet": true, "fehlgeschlagen": true,
+	} {
+		s := richState(t, i18n.Du)
+		s.Consent.Given = true
+		s.Support.Step = step
+		vm, err := SceneView(cat, s, PageFernwartung)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasAction(vm, ActEntfernen) != removable {
+			t.Errorf("%s: «Fernwartung entfernen» offered %v, want %v", step, !removable, removable)
+		}
+	}
+	admin, _ := cat.For(i18n.Du).T("rueckgaengig.admin", nil)
+	s := richState(t, i18n.Du)
+	s.Consent.Given = true
+	s.Undo = "liste"
+	for _, on := range []bool{false, true} {
+		s.UndoAdmin = on
+		vm, err := SceneView(cat, s, PageFertig)
+		if err != nil || vm.Dialog == nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(blockText(ViewModel{Blocks: vm.Dialog.Blocks}), admin); got != on {
+			t.Errorf("undo list with a machine part %v: says it asks for an administrator %v", on, got)
+		}
 	}
 }
 

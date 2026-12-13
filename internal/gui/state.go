@@ -112,6 +112,8 @@ type State struct {
 	// Undo is «Rückgängig machen» on page 10: "" (not asked), "liste" (the list to confirm), "laeuft", "fertig",
 	// "teilweise" (a step failed).
 	Undo string
+	// UndoAdmin: «Rückgängig machen» reverts a machine part too, with one admin prompt (the list says so).
+	UndoAdmin bool
 }
 
 // Consent is her answer on page 4.
@@ -132,7 +134,7 @@ type SignIn struct {
 
 // Programmes is page 5's sub-state: 5a 1Password, 5b her tools, 5c the admin prompt.
 type Programmes struct {
-	Part           string // "1p", "user", "admin", "ohne_admin" (the machine part is not built in this version), "done"
+	Part           string // "1p", "user", "admin", "ohne_admin" (parts no elevated phase of this program does), "done"
 	OnePassword    string // "installieren", "anleitung", "hello", "fertig"
 	AdminCancelled bool
 	Missing        []string // program ids that wait for an admin
@@ -155,7 +157,10 @@ type Server struct {
 
 // SupportStage is page 9's sub-state.
 type SupportStage struct {
-	Step    string // "tailscale", "falsches_netz", "teilen", "test", "ok"
+	// The machine part (stages.SupportStage): "nicht_gewaehlt", "nicht_gebaut", "admin" (its own prompt),
+	// "eingerichtet", "fehlgeschlagen", "spaeter" (the prompt was cancelled), "entfernen", "entfernt".
+	// Tailscale and the test with Jules: "tailscale", "falsches_netz", "teilen", "test", "ok".
+	Step    string
 	Tailnet string
 	Since   string // the time of the test connection
 }
