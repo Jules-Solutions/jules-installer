@@ -23,6 +23,13 @@
 du = "Jules Solutions Einrichtung"
 sie = "Jules Solutions Einrichtung"
 
+# Draft for his read (t52): the first line of the terminal fallback when the
+# window cannot open because WebView2 is missing or too old
+# (gui.ErrNoWebView2). The caller that wires the fallback shows it.
+[fenster.ohne_webview2]
+du = "Das Fenster dieses Programms braucht Microsoft WebView2. Auf deinem Laptop fehlt es oder ist zu alt, darum geht es hier weiter, ohne Fenster. Installiert oder verändert wurde nichts."
+sie = "Das Fenster dieses Programms braucht Microsoft WebView2. Auf Ihrem Computer fehlt es oder ist zu alt, darum geht es hier weiter, ohne Fenster. Installiert oder verändert wurde nichts."
+
 # Wails' own texts (its pkg/options/windows Messages; internal/gui/webview2.go
 # sets each one). Wails shows them outside the page, in a Windows message box:
 # before the first page when Microsoft WebView2 is missing or too old, and
