@@ -72,9 +72,23 @@ try {
 
     Write-Host "Downloaded to: $($exe.FullName)" -ForegroundColor DarkGray
 
-    # Run the installer.
+    # Run the installer and wait for it alone, then check its exit code.
+    # Start-Process -Wait would also wait for anything it leaves running (a
+    # server it starts); `&` does not wait for a GUI-subsystem program.
+    # Reading Handle first keeps ExitCode in Windows PowerShell 5.1.
+    # (scripts/install_test.go runs the lines between the run markers.)
+    # >>> run
     Write-Host ""
-    & $exe.FullName
+    $proc = Start-Process -FilePath $exe.FullName -NoNewWindow -PassThru
+    $null = $proc.Handle
+    $proc.WaitForExit()
+    $code = $proc.ExitCode
+    if ($code -ne 0) {
+        Write-Host ""
+        Write-Host "jules-setup ended with exit code $code." -ForegroundColor Red
+        exit $code
+    }
+    # <<< run
 }
 catch {
     Write-Host "Error: $_" -ForegroundColor Red
