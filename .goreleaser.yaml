@@ -5,6 +5,10 @@ project_name: jules-setup
 before:
   hooks:
     - go mod tidy
+    # The Windows manifest (asInvoker, per-monitor DPI, Common Controls 6) into
+    # jules-setup, as rsrc_windows_<arch>.syso, which go build links into the
+    # Windows binary only. Generated here, not kept in git (.gitignore).
+    - go run ./tools/winres -manifest build/windows/jules-installer.exe.manifest cmd/jules-setup
 
 builds:
   - id: jules-setup
@@ -15,12 +19,37 @@ builds:
     goos:
       - linux
       - darwin
-      - windows
     goarch:
       - amd64
       - arm64
     ldflags:
       - -s -w
+      - -X github.com/Jules-Solutions/jules-installer/pkg/version.Version={{.Version}}
+      - -X github.com/Jules-Solutions/jules-installer/pkg/version.Commit={{.Commit}}
+      - -X github.com/Jules-Solutions/jules-installer/pkg/version.BuildDate={{.Date}}
+
+  # Windows: the guided installer's window (the tags are gui.WindowBuildTags:
+  # desktop,production for Wails, wv2runtime.error so a missing WebView2 is
+  # an error box and never a download before her consent), in a GUI-subsystem
+  # program (-H windowsgui), so a double-click and the Start-menu entry open
+  # no console window. Verbs that print attach to their terminal's console
+  # (internal/console).
+  - id: jules-setup-windows
+    main: ./cmd/jules-setup
+    binary: jules-setup
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    tags:
+      - desktop
+      - production
+      - wv2runtime.error
+    ldflags:
+      - -s -w -H windowsgui
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.Version={{.Version}}
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.Commit={{.Commit}}
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.BuildDate={{.Date}}
@@ -34,6 +63,7 @@ archives:
           - zip
     builds:
       - jules-setup
+      - jules-setup-windows
 
 checksum:
   name_template: "checksums.txt"
