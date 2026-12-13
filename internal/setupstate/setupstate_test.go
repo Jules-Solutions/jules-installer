@@ -227,3 +227,27 @@ func TestPath(t *testing.T) {
 		t.Errorf("override %q, %v", p, err)
 	}
 }
+
+// The temp file of an atomic write sits in the record's own folder, so the rename is a rename on one volume and
+// never a copy that a crash could tear (contracts section 5; #18 review, note 7a).
+func TestUpdateWritesItsTempFileBesideTheRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "JulesSolutions", "setup-state.json")
+	old := writeData
+	var temp string
+	writeData = func(w io.Writer, data []byte) error {
+		if f, ok := w.(*os.File); ok {
+			temp = f.Name()
+		}
+		return old(w, data)
+	}
+	defer func() { writeData = old }()
+	if _, err := Update(path, func(r *Record) error { r.Installer = "1.0.0+abc"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if temp == "" || filepath.Dir(temp) != filepath.Dir(path) {
+		t.Errorf("the temp file was %q; want it in %s", temp, filepath.Dir(path))
+	}
+	if _, err := os.Stat(temp); !os.IsNotExist(err) {
+		t.Errorf("the temp file is still there: %v", err)
+	}
+}
