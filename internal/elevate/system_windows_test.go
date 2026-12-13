@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -285,5 +286,121 @@ func TestCheckElevatedRefusesWhatIsNotAnElevatedAdministrator(t *testing.T) {
 	t.Logf("this process is elevated: %v; CheckElevated: %v", elevatedNow, err)
 	if !elevatedNow && err == nil {
 		t.Fatal("CheckElevated accepts this unelevated process")
+	}
+}
+
+// Finding 10 of the review of #13: %ProgramFiles%\Jules Solutions gets the data folder's checks. A folder another owner
+// holds, or one with something planted below it, is refused; a fresh one gets a protected DACL.
+func TestInstallDirIsProtectedAndRefusesWhatWasPlanted(t *testing.T) {
+	parent := t.TempDir()
+	dir, err := installDirAt(parent, testSDDL(t), testOwners(t))
+	if err != nil {
+		t.Fatalf("permit: a fresh install folder: %v", err)
+	}
+	if dir != filepath.Join(parent, "Jules Solutions") {
+		t.Fatalf("install folder %s", dir)
+	}
+	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctl, _, err := sd.Control(); err != nil || ctl&windows.SE_DACL_PROTECTED == 0 {
+		t.Fatalf("the install folder's DACL is not protected (control %#x, %v)", ctl, err)
+	}
+	o, _, err := sd.Owner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := filepath.Join(dir, "engine", "1.2.3", "mcp", "server")
+	if err := os.MkdirAll(steps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(steps, "server.ps1"), []byte("# engine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installDirAt(parent, testSDDL(t), testOwners(t)); err != nil {
+		t.Fatalf("permit: an install folder holding an engine copy: %v", err)
+	}
+	elsewhere := filepath.Join(parent, "elsewhere")
+	if err := os.Mkdir(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// a link planted in the deepest folder of the engine copy
+	link := filepath.Join(steps, "lib")
+	if err := (winAliasFS{}).MakeJunction(link, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installDirAt(parent, testSDDL(t), testOwners(t)); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("a link in the engine copy is accepted: %v", err)
+	}
+	if err := (winAliasFS{}).RemoveDir(link); err != nil {
+		t.Fatal(err)
+	}
+	// a file with a second name
+	victim := filepath.Join(elsewhere, "victim.ps1")
+	if err := os.WriteFile(victim, []byte("v"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(victim, filepath.Join(steps, "planted.ps1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installDirAt(parent, testSDDL(t), testOwners(t)); err == nil || !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("a hard link in the engine copy is accepted: %v", err)
+	}
+	os.Remove(filepath.Join(steps, "planted.ps1"))
+	// an existing folder another owner holds
+	others := map[string]bool{}
+	for s := range testOwners(t) {
+		if s != o.String() {
+			others[s] = true
+		}
+	}
+	if _, err := installDirAt(parent, testSDDL(t), others); err == nil || !strings.Contains(err.Error(), "belongs to") {
+		t.Fatalf("an install folder of %s is accepted by an owner map without it: %v", o, err)
+	}
+	// the install folder itself a link
+	parent2 := t.TempDir()
+	if err := (winAliasFS{}).MakeJunction(filepath.Join(parent2, "Jules Solutions"), elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installDirAt(parent2, testSDDL(t), testOwners(t)); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("an install folder that is a link is accepted: %v", err)
+	}
+}
+
+// The real install folder's DACL: SYSTEM, the Administrators and TrustedInstaller full control; the Users read and
+// run, nothing more; protected.
+func TestInstallSDDLLetsNoUserWrite(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString(installSDDL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctl, _, err := sd.Control(); err != nil || ctl&windows.SE_DACL_PROTECTED == 0 {
+		t.Fatalf("not protected: %#x %v", ctl, err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]windows.ACCESS_MASK{}
+	for i := uint16(0); i < dacl.AceCount; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			t.Fatalf("ACE %d is of type %d", i, ace.Header.AceType)
+		}
+		got[(*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()] = ace.Mask
+	}
+	const full = windows.ACCESS_MASK(0x1f01ff) // FILE_ALL_ACCESS
+	want := map[string]windows.ACCESS_MASK{sidSystem: full, sidAdministrators: full, sidTrustedInstaller: full, "S-1-5-32-545": 0x1200a9}
+	if len(got) != len(want) {
+		t.Fatalf("ACEs %v, want %v", got, want)
+	}
+	for sid, m := range want {
+		if got[sid] != m {
+			t.Errorf("%s has %#x, want %#x", sid, got[sid], m)
+		}
 	}
 }

@@ -43,7 +43,14 @@ const (
 	seeMaskNoAsync         = 0x100
 	seeMaskNoZoneChecks    = 0x00800000
 	// FILE_GENERIC_READ | FILE_GENERIC_EXECUTE: what she gets on the data folder
-	readExecute = "0x1200a9"
+	readExecute         = "0x1200a9"
+	sidTrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+	// installSDDL is %ProgramFiles%\Jules Solutions' protected DACL (review of #13, finding 10): SYSTEM, the
+	// Administrators and TrustedInstaller change it, every user reads and runs what is in it (the program the gate
+	// service runs, the engine copy).
+	installSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + sidTrustedInstaller + ")(A;OICI;" + readExecute + ";;;BU)"
+	// installTreeDepth reaches the deepest file of the engine copy: engine\<version>\mcp\<folder>\<file>.
+	installTreeDepth = 6
 )
 
 // adminOwners are the owners a folder of the elevated phase may have: what Administrators and SYSTEM create.
@@ -175,13 +182,21 @@ func (systemEnv) InstallDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(pf, "Jules Solutions")
-	if exists, isDir, isReparse, err := statNoFollow(dir); err != nil {
+	return installDirAt(pf, installSDDL, adminOwners)
+}
+
+// installDirAt prepares <parent>\Jules Solutions as DataDir prepares its folder: created with sddl, or accepted only
+// as a plain folder of one of owners and then given sddl, so a folder an earlier installer or tool left with a broader
+// DACL does not keep it; then nothing planted anywhere below it (a link, a file with a second name, another owner).
+func installDirAt(parent, sddl string, owners map[string]bool) (string, error) {
+	dir := filepath.Join(parent, "Jules Solutions")
+	if err := secureDir(dir, sddl, owners); err != nil {
 		return "", err
-	} else if exists && (!isDir || isReparse) {
-		return "", fmt.Errorf("%s is not a plain folder", dir)
 	}
-	return dir, os.MkdirAll(dir, 0o755)
+	if err := checkTree(dir, owners, installTreeDepth); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // DefaultDataDir is %ProgramData%\Jules Solutions, where the user phase reads a run's result.
