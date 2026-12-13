@@ -124,7 +124,7 @@ func TestUpdateMergesStagesAndKeepsConsent(t *testing.T) {
 	if vals["consent"] != `{"at":"2026-12-13T09:30:00.0000000+07:00","catalog":"abc123","support":"staendig","leaves_pc_shown":true}` {
 		t.Errorf("consent rewritten: %s", vals["consent"])
 	}
-	if vals["stages"] != `{"pruefen":"done","programme":"partial"}` {
+	if vals["stages"] != `{"programme":"partial","pruefen":"done"}` { // the program writes its stages sorted by name
 		t.Errorf("stages %s", vals["stages"])
 	}
 }
