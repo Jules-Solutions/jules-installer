@@ -16,8 +16,13 @@ goreleaser build --snapshot --clean              # cross-compile all platforms
 ## Architecture
 
 ```
-cmd/jules-setup/main.go  →  parses flags (--tier, --local-tools-mcp, --yes, --resume),
-                            dispatches to runner.Run (headless) or TUI (interactive)
+cmd/jules-setup/main.go  →  parses flags (--tier, --local-tools-mcp, --yes, --resume, --headless);
+                            on Windows opens the guided installer's window (window.go, after.go)
+                            unless --headless, --yes or --tier; else runner.Run (headless) or TUI
+internal/stages/         →  the window's stages, pages 2 to 10: the engine's and the profile's
+                            steps in her scope, the stage marks in setup-state.json, --resume,
+                            «Rückgängig machen»; the machine part (5c) and page 9 wait for t26 part 2
+internal/runlog/         →  the window's log file under %LOCALAPPDATA%\JulesSolutions\installer, masked
 cmd/jules-setup/gate.go  →  routes `jules-setup gate status|fertig|run|guard` to internal/gate and
                             `gate helper` to internal/gate/helper and `gate window` to internal/gate/window,
                             before the installer's flags are parsed

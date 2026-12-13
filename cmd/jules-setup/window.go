@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
@@ -25,21 +26,26 @@ const apiURL = "https://api.jules.solutions"
 // calls it: 5a installs it while the program runs.
 const opBin = "op"
 
-// windowFlag opens the window instead of the terminal installer.
+// windowFlag asks for the window on any OS; on Windows it is the default (useWindow).
 var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags desktop,production)")
 
-// runWindow opens the guided installer's window and blocks until it closes.
-// It is opt-in (--window) until t27 makes it the default and retires the
-// terminal installer: pages 3 and 4 come with t21's engine, 5b onward with
-// t26, and until then those pages say so instead of passing.
-func runWindow(logw io.Writer) error {
+// runWindow opens the guided installer's window and blocks until it closes:
+// the program's default on Windows (useWindow). Its log goes to stderr and to
+// %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt; resume starts at the
+// first stage after her consent not marked done (resumeAt).
+func runWindow(stderr io.Writer, resume bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	logw := openRunLog(stderr, time.Now())
+	defer logw.close()
 	cfg, err := windowConfig(exe, logw)
 	if err != nil {
 		return err
+	}
+	if resume {
+		resumeAt(&cfg, func(format string, args ...any) { fmt.Fprintf(logw, format+"\n", args...) })
 	}
 	return gui.Run(cfg)
 }
@@ -86,10 +92,12 @@ func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 	check := &stages.CheckStage{Steps: before, Bundle: si.Bundle, Log: logf} // no report sender: jules-api has no route yet
 	consent := &stages.ConsentStage{Steps: before, Bundle: si.Bundle, Catalog: cat.Version(),
 		Installer: version.Version + "+" + version.Commit, Log: logf}
+	drv := &stages.Driver{SignIn: si, Check: check, Consent: consent, Key: key, Next: stages.Unbuilt{}}
+	afterConsent(drv, exe, logw, logf) // pages 5 to 10 (after.go)
 	return gui.RunConfig{
 		Catalog:   cat,
 		State:     gui.NewState(addr, hint.Name),
-		Driver:    &stages.Driver{SignIn: si, Check: check, Consent: consent, Key: key, Next: stages.Unbuilt{}},
+		Driver:    drv,
 		Log:       logw,
 		Clipboard: clip,
 	}, nil

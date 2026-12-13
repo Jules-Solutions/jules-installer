@@ -1,0 +1,130 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/keystore"
+	"github.com/Jules-Solutions/jules-installer/internal/runlog"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
+	"github.com/Jules-Solutions/jules-installer/internal/stages"
+	"github.com/Jules-Solutions/jules-installer/pkg/version"
+)
+
+// useWindow: the window is the program's default on Windows (t26, decided from the #12 review's F13); --headless
+// keeps the terminal installer, and so do the terminal's own flags (--yes, --tier), which the window has no use
+// for. --window asks for the window on any OS (a build without it says so).
+func useWindow(goos string, window, headless, yes bool, tier string) bool {
+	switch {
+	case window:
+		return true
+	case headless || yes || tier != "":
+		return false
+	}
+	return goos == "windows"
+}
+
+// pather is a log that knows its file.
+type pather interface{ Path() string }
+
+// runLog is the window's log: stderr and the log file under %LOCALAPPDATA%\JulesSolutions\installer, both masked
+// line by line (runlog.Mask). Without a log file it is stderr alone, and the reason goes there.
+type runLog struct {
+	io.Writer
+	path  string
+	close func() error
+}
+
+func (l *runLog) Path() string { return l.path }
+
+func openRunLog(stderr io.Writer, now time.Time) *runLog {
+	out := runlog.NewWriter(stderr)
+	dir, err := runlog.Dir()
+	if err == nil {
+		var f *runlog.File
+		if f, err = runlog.Open(dir, now); err == nil {
+			return &runLog{Writer: io.MultiWriter(out, f), path: f.Path(), close: func() error {
+				_ = out.Flush()
+				return f.Close()
+			}}
+		}
+	}
+	fmt.Fprintf(out, "log: no log file: %v\n", err)
+	return &runLog{Writer: out, close: out.Flush}
+}
+
+// afterConsent wires the stages after her consent into d: pages 5 to 10 at her scope, each marked in the state
+// record between stages, and page 4's -WhatIf pass of steps 45, 50 and the profile's steps. The machine part of
+// page 5 (5c) and page 9 wait for part 2 of t26 and say so on their pages: the elevated runner (internal/elevate,
+// t25) is not wired here, and the support stage (t30 to t32) is not built yet.
+func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf) {
+	setup := &stages.Setup{Log: logf}
+	if d.SignIn != nil {
+		setup.Memory = d.SignIn.Bundle
+	}
+	// After her consent the steps use her own TEMP; page 4's -WhatIf pass runs before it, from the same engine as
+	// page 3, with its temporary files inside %LOCALAPPDATA%\JulesSolutions (REQ-GI-003).
+	after := &stages.Engine{Version: version.Version, Log: logf}
+	if d.Key != nil {
+		if op, ok := d.Key.Store.(*keystore.OnePassword); ok {
+			setup.FindKey = op.Find
+			d.Key.Find = op.Find
+		}
+		d.Key.Stored = setup.SetKeyRef
+	}
+	if d.Consent != nil {
+		if before, ok := d.Consent.Steps.(*stages.Engine); ok {
+			d.Consent.After = before
+		}
+		d.Consent.Setup = setup
+		d.Consent.Channel = apiURL + stages.JulesLocalPath
+	}
+	logPath := ""
+	if p, ok := logw.(pather); ok {
+		logPath = p.Path()
+	}
+	d.Setup = setup
+	d.Programmes = &stages.ProgrammeStage{Steps: after, Setup: setup, Key: d.Key, Log: logf}
+	d.JulesLocal = &stages.JulesLocalStage{Steps: after, Setup: setup, APIURL: apiURL, Log: logf}
+	d.Profil = &stages.ProfilStage{Steps: after, Setup: setup, GitHub: &stages.GH{Log: logf}, Git: stages.GitCLI{}, Log: logf}
+	d.Claude = &stages.ClaudeStage{Setup: setup, Claude: stages.ClaudeCLI{Log: logf}, Log: logf}
+	d.Support = stages.SupportNotBuilt{Log: logf}
+	d.Fertig = &stages.FertigStage{Steps: after, Setup: setup, LogPath: logPath, Installer: exe, Log: logf}
+}
+
+// resumeAt is --resume (contracts.md section 5): the first page after her consent whose stage is not marked done,
+// with her consent and her profile from the earlier run (the state record, her bundle on disk). Nothing to resume:
+// the run starts at page 1, and the reason goes to the log.
+func resumeAt(cfg *gui.RunConfig, logf stages.Logf) {
+	path, err := setupstate.Path()
+	if err != nil {
+		logf("resume: %v; the run starts at page 1", err)
+		return
+	}
+	rec, err := setupstate.Read(path)
+	if err != nil {
+		logf("resume: %v; the run starts at page 1", err)
+		return
+	}
+	page, err := stages.ResumePage(rec)
+	if err != nil {
+		logf("resume: %v; the run starts at page 1", err)
+		return
+	}
+	dir, err := stages.ProfileDir()
+	if err != nil {
+		logf("resume: %v; the run starts at page 1", err)
+		return
+	}
+	disk, err := stages.LoadOnDisk(dir)
+	if err != nil {
+		logf("resume: her profile bundle: %v; the run starts at page 1", err)
+		return
+	}
+	cfg.State.ApplyProfile(disk.Profile)
+	cfg.State.Consent.Given, cfg.State.Consent.Support = true, rec.Consent.Support
+	cfg.Resume = page
+	logf("resume: her consent of %s; the run goes on at %s", rec.Consent.At, page)
+}
