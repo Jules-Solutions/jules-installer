@@ -87,23 +87,26 @@ func checkElevated(elevated bool, isAdmin func() (bool, error)) error {
 	return nil
 }
 
-// Console reads the active console session's user (WTSQuerySessionInformation works for an administrator; the
+// Console reads the user of the session this process runs in (WTSQuerySessionInformation works for an administrator; the
 // session's token would need SeTcbPrivilege), turns it into a SID, and reads the profile folders from ProfileList.
 func (systemEnv) Console() (Context, error) {
-	s := windows.WTSGetActiveConsoleSessionId()
-	if s == 0xFFFFFFFF {
-		return Context{}, errors.New("no session is attached to the console")
+	// Her session is the one this process runs in: UAC starts the elevated process in the session where the prompt
+	// was approved, also when an administrator typed the password for her, and also over Remote Desktop, where the
+	// console session is someone else's or nobody's (review of #13, r1 finding 5).
+	s, err := ownSession()
+	if err != nil {
+		return Context{}, err
 	}
 	user, err := wtsQuery(s, wtsUserName)
 	if err != nil {
-		return Context{}, fmt.Errorf("the console session's user: %w", err)
+		return Context{}, fmt.Errorf("the session's user: %w", err)
 	}
 	if user == "" {
-		return Context{}, errors.New("nobody is signed in at this PC's screen")
+		return Context{}, errors.New("nobody is signed in in this program's session")
 	}
 	domain, err := wtsQuery(s, wtsDomainName)
 	if err != nil {
-		return Context{}, fmt.Errorf("the console session's domain: %w", err)
+		return Context{}, fmt.Errorf("the session's domain: %w", err)
 	}
 	sid, _, _, err := windows.LookupSID("", domain+`\`+user)
 	if err != nil {
@@ -432,17 +435,39 @@ func longPath(p string) (string, error) {
 	return windows.UTF16ToString(buf[:n]), nil
 }
 
-// CopySelf puts the file this process runs from at dst (openImage: the image UAC started, never whatever sits at its
-// path now): kept when dst already has the same bytes (also when the program runs from dst), else the old one moved
-// aside (a running gate service holds it open) and the new one written next to it, read back and checked against the
-// sha256 of the image as held, then renamed into place and checked once more.
-func (systemEnv) CopySelf(dst string) error {
-	img, err := openImage(imageName)
+// HoldSelf holds the file this process runs from (openImage: proven by file identity to be the image UAC started,
+// never whatever sits at its path now).
+func (systemEnv) HoldSelf() (Self, error) {
+	f, err := openImage(imageName, imageBase)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer img.Close()
-	b, err := io.ReadAll(img)
+	return &heldImage{f: f}, nil
+}
+
+// heldImage is the program's own file, open without write or delete sharing until Close.
+type heldImage struct{ f *os.File }
+
+func (h *heldImage) Close() error {
+	if h.f == nil {
+		return nil
+	}
+	err := h.f.Close()
+	h.f = nil
+	return err
+}
+
+// CopyTo puts the held file at dst: kept when dst already has the same bytes (also when the program runs from dst),
+// else the old one moved aside (a running gate service holds it open) and the new one written next to it, read back
+// and checked against the sha256 of the held file, then renamed into place and checked once more.
+func (h *heldImage) CopyTo(dst string) error {
+	if h.f == nil {
+		return errors.New("the program's own file is no longer held")
+	}
+	if _, err := h.f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("the program's own file: %w", err)
+	}
+	b, err := io.ReadAll(h.f)
 	if err != nil {
 		return fmt.Errorf("the program's own file: %w", err)
 	}
@@ -719,4 +744,16 @@ func Relaunch(ctx context.Context, planPath string) (int, error) {
 		return -1, err
 	}
 	return int(code), nil
+}
+
+// ownSession is the Remote Desktop Services session this process runs in; session 0 (services) has nobody signed in.
+func ownSession() (uint32, error) {
+	var s uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &s); err != nil {
+		return 0, fmt.Errorf("this program's session: %w", err)
+	}
+	if s == 0 {
+		return 0, errors.New("this program runs in session 0, where nobody is signed in")
+	}
+	return s, nil
 }

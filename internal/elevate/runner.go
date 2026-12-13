@@ -51,16 +51,19 @@ type Env interface {
 	// it creates anything: started without elevation it would plant a %ProgramData% folder she owns, which every later
 	// elevated run then refuses (review of #13, finding 9).
 	CheckElevated() error
-	// Console determines her from the active console session: SID, profile folder, every profile folder.
+	// Console determines her from the session this process runs in (the one where the prompt was approved, over Remote
+	// Desktop too): SID, profile folder, every profile folder.
 	Console() (Context, error)
 	// InstallDir is %ProgramFiles%\Jules Solutions: write for Administrators and SYSTEM only.
 	InstallDir() (string, error)
 	// DataDir prepares %ProgramData%\Jules Solutions and its runs folder for this run: a real folder owned by
 	// Administrators or SYSTEM, nothing planted in it, a protected DACL that lets her read. It refuses otherwise.
 	DataDir(userSID string) (string, error)
-	// CopySelf puts the file this process was started from at dst, verified by its sha256: the image UAC approved,
-	// never whatever file sits at the program's path by then (a program running as her can rename a running download).
-	CopySelf(dst string) error
+	// HoldSelf holds the file this process was started from, proven by its identity to be the image UAC approved and
+	// held so nobody can change or move it: never whatever file sits at the program's path by then (a program running
+	// as her can rename a running download or its folder). The elevated phase takes it as its first act and closes
+	// it once the copy is done (review of #13, r2 finding 1).
+	HoldSelf() (Self, error)
 	// PowerShell is Windows PowerShell 5.1 by its absolute path in System32.
 	PowerShell() (string, error)
 	// StepEnv is the environment of a machine-scope step: built from the system (known folders, an administrator-only
@@ -68,6 +71,13 @@ type Env interface {
 	StepEnv(dataDir, installDir string) ([]string, error)
 	// Exec runs a step with exactly env and returns its stdout and exit code.
 	Exec(ctx context.Context, exe string, args, env []string) (stdout []byte, exit int, err error)
+}
+
+// Self is the program's own file as HoldSelf holds it.
+type Self interface {
+	// CopyTo puts the held file at dst, verified by its sha256; kept when dst already has the same bytes.
+	CopyTo(dst string) error
+	Close() error
 }
 
 // Runner runs a validated plan: the engine's scripts from the admin-only copy, checked against the binary's manifest
@@ -168,6 +178,13 @@ func (x Elevated) Run(ctx context.Context, planPath string) int {
 		fmt.Fprintf(stderr, format+"\n", a...)
 		return ExitNoStart
 	}
+	// First act: hold the program's own file, proven to be the running image, before anything else can take time; it
+	// stays held, unchangeable and unmovable, until the copy into %ProgramFiles% is done (review of #13, r2 finding 1).
+	self, err := x.Env.HoldSelf()
+	if err != nil {
+		return fail("not started: the program's own file: %v", err)
+	}
+	defer self.Close()
 	if err := x.Env.CheckElevated(); err != nil {
 		return fail("not started: %v", err)
 	}
@@ -223,9 +240,10 @@ func (x Elevated) Run(ctx context.Context, planPath string) int {
 	if err != nil {
 		return fail("%%ProgramFiles%%: %v", err)
 	}
-	if err := x.Env.CopySelf(filepath.Join(installDir, "jules-installer.exe")); err != nil {
+	if err := self.CopyTo(filepath.Join(installDir, "jules-installer.exe")); err != nil {
 		return fail("copy of the program: %v", err)
 	}
+	self.Close() // the copy is in place and checked; the deferred Close does nothing more
 	stepEnv, err := x.Env.StepEnv(dataDir, installDir)
 	if err != nil {
 		return fail("step environment: %v", err)
