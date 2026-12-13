@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -73,6 +74,10 @@ func TestEngineRunsFromItsCheckedCopy(t *testing.T) {
 	if envOf(envs[0], "TEMP") != temp || envOf(envs[0], "TMP") != temp || envOf(envs[0], "LOCALAPPDATA") == "" {
 		t.Errorf("TEMP %q, TMP %q; want %s, and her other variables kept", envOf(envs[0], "TEMP"), envOf(envs[0], "TMP"), temp)
 	}
+	// Windows PowerShell's module analysis cache goes into the same folder (#18 review, finding 3, REQ-GI-003).
+	if got, want := envOf(envs[0], "PSModuleAnalysisCachePath"), filepath.Join(temp, "ModuleAnalysisCache"); got != want {
+		t.Errorf("PSModuleAnalysisCachePath %q; want %s", got, want)
+	}
 	_, m, err := engine.Embedded()
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +117,10 @@ func TestStepHelper(t *testing.T) {
 	}
 	fmt.Println(`##JS {"v":1,"step":"00","kind":"check","id":"windows"}`)
 	fmt.Println(strings.Repeat("x", maxLine+10)) // over the line bound: the rest must still drain
+	// More than a pipe's buffer after it, so a step whose output is not drained blocks (#18 review, finding 8).
+	for i := 0; i < 64; i++ {
+		fmt.Println(strings.Repeat("y", 32<<10))
+	}
 	fmt.Println("after the long line")
 	fmt.Fprintln(os.Stderr, "FullyQualifiedErrorId : UnauthorizedAccess")
 	os.Exit(1)
@@ -146,7 +155,8 @@ func TestExecStep(t *testing.T) {
 	}
 }
 
-// snapshot is every file under root: its path relative to root, with slashes, and the sha256 of its bytes.
+// snapshot is every file and folder under root: its path relative to root, with slashes (a folder's ends in "/"),
+// and the sha256 of a file's bytes.
 func snapshot(t *testing.T, root string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -155,6 +165,9 @@ func snapshot(t *testing.T, root string) map[string]string {
 			return err
 		}
 		if d.IsDir() {
+			if rel, _ := filepath.Rel(root, p); rel != "." {
+				out[filepath.ToSlash(rel)+"/"] = "folder"
+			}
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -193,8 +206,13 @@ func changed(a, b map[string]string) []string {
 const ours = "AppData/Local/JulesSolutions/"
 
 // allowedBeforeConsent is what REQ-GI-003 lets the program write before her consent, all inside
-// %LOCALAPPDATA%\JulesSolutions: the engine copy, step 00's record, and her client file the steps read.
+// %LOCALAPPDATA%\JulesSolutions: the engine copy, step 00's record, her client file the steps read, and the
+// folders that hold them, with the steps' own temp folder.
 func allowedBeforeConsent(p string) bool {
+	switch p {
+	case ours, ours + "installer/", ours + "installer/profile/", ours + "installer/temp/":
+		return true
+	}
 	switch {
 	case strings.HasPrefix(p, ours+"installer/engine/"):
 		return true
@@ -207,10 +225,18 @@ func allowedBeforeConsent(p string) bool {
 }
 
 // DoD 1 of t24 (REQ-GI-003): pages 1 to 4 run in the real controller and driver, with the real engine copy and the
-// steps faked at the process boundary, in a temp root that stands for her PC. Before her consent the program writes
-// only inside %LOCALAPPDATA%\JulesSolutions: the engine copy, step 00's record, her client file. The only step that
-// ran without -WhatIf is step 00, which is read-only by contract; so no registry value changed either, because the
-// program itself writes none. Her consent adds the state record, and nothing else. Her key is in no file.
+// steps faked at the process boundary, in a temp root that stands for her PC, the program's own TEMP and TMP
+// included. Before her consent the program writes, files and folders alike, only inside
+// %LOCALAPPDATA%\JulesSolutions: the engine copy, step 00's record, her client file. Her consent adds the state
+// record, and nothing else. Her key is in no file.
+//
+// The registry is argued, not diffed: the only step that ran without -WhatIf is step 00, read-only by contract, and
+// the program's own code writes one registry key in all, the support gate's, elevated, after her consent:
+//
+//	git grep -n -E 'registry\.(CreateKey|Set[A-Za-z]*Value|DeleteKey|DeleteValue)|RegSetValue|RegCreateKey' -- '*.go'
+//	internal/gate/tamper_windows.go:363: registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\OpenSSH`, ...)
+//
+// The real diff, files and registry, on a real Windows is the VM run's (t50).
 func TestNothingWrittenBeforeHerConsent(t *testing.T) {
 	root := t.TempDir()
 	for _, d := range []string{"AppData/Local", "AppData/Roaming", "Users/anna/Documents", "ProgramData", "Program Files", "Windows"} {
@@ -226,11 +252,23 @@ func TestNothingWrittenBeforeHerConsent(t *testing.T) {
 	t.Setenv("ProgramFiles", filepath.Join(root, "Program Files"))
 	t.Setenv("SystemRoot", filepath.Join(root, "Windows"))
 	t.Setenv("JULES_SETUP_STATE", "")
+	// The program's own temporary files (os.TempDir) land in the root too, so a stray one is seen.
+	temp := filepath.Join(local, "Temp")
+	if err := os.MkdirAll(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEMP", temp)
+	t.Setenv("TMP", temp)
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Clean(os.TempDir()), filepath.Clean(temp)) {
+		t.Fatalf("os.TempDir() is %s, not the root's %s", os.TempDir(), temp)
+	}
 
-	// The diff's positive control (REQ-GI-003): a change outside our folder must show.
+	// The diff's positive controls (REQ-GI-003): a file, and an empty folder, outside our folder must show.
 	start := snapshot(t, root)
-	if len(start) != 0 {
-		t.Fatalf("the root is not empty at launch: %v", start)
+	for p := range start {
+		if !strings.HasSuffix(p, "/") {
+			t.Fatalf("the root holds a file at launch: %v", start)
+		}
 	}
 	planted := filepath.Join(root, "Users", "anna", "Documents", "planted.txt")
 	if err := os.WriteFile(planted, []byte("x"), 0o644); err != nil {
@@ -240,6 +278,16 @@ func TestNothingWrittenBeforeHerConsent(t *testing.T) {
 		t.Fatalf("control: the diff shows %v for a planted file outside our folder", got)
 	}
 	if err := os.Remove(planted); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(root, "AppData", "Roaming", "planted")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := changed(start, snapshot(t, root)); !slices.Equal(got, []string{"AppData/Roaming/planted/"}) || allowedBeforeConsent(got[0]) {
+		t.Fatalf("control: the diff shows %v for a planted empty folder outside our folder", got)
+	}
+	if err := os.Remove(folder); err != nil {
 		t.Fatal(err)
 	}
 
@@ -263,7 +311,7 @@ func TestNothingWrittenBeforeHerConsent(t *testing.T) {
 			if err := os.WriteFile(rec, []byte(`{"client":"beispiel"}`), 0o644); err != nil {
 				return 1, "", err
 			}
-			for _, l := range checkLines() {
+			for _, l := range checkLines("") {
 				line(l)
 			}
 			line(js("00", "check", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec}))

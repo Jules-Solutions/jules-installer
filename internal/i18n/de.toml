@@ -426,6 +426,14 @@ sie = "Das Programm kann auf diesem Computer nicht weitermachen. Der Grund steht
 du = "Windows lässt die Prüfung auf diesem Laptop nicht laufen. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Laptop verwaltet. Es wird nichts installiert. Ruf Jules an."
 sie = "Windows lässt die Prüfung auf diesem Computer nicht laufen. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Computer verwaltet. Es wird nichts installiert. Rufen Sie Jules an."
 
+[pruefen.stopp_abbruch]
+du = "Windows hat die Prüfung auf diesem Laptop mittendrin beendet. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Laptop verwaltet. Es wird nichts installiert. Ruf Jules an."
+sie = "Windows hat die Prüfung auf diesem Computer mittendrin beendet. Meist verbietet das eine Richtlinie, und ändern kann das nur, wer diesen Computer verwaltet. Es wird nichts installiert. Rufen Sie Jules an."
+
+[pruefen.kein_bericht]
+du = "Die Prüfung ist durchgelaufen, aber ihr Ergebnis wurde nicht gespeichert. Versuch es mit «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+sie = "Die Prüfung ist durchgelaufen, aber ihr Ergebnis wurde nicht gespeichert. Versuchen Sie es mit «Nochmals versuchen» noch einmal. Bis dahin wird nichts installiert."
+
 # ---------------------------------------------------------------------------
 # 4. Einverstanden?
 
@@ -516,6 +524,10 @@ sie = "Einverstanden, los"
 [einverstanden.nein]
 du = "Abbrechen"
 sie = "Abbrechen"
+
+[einverstanden.speichern_fehler]
+du = "Das Programm konnte dein Einverständnis nicht speichern, und ohne das geht es nicht weiter. Es wurde nichts geändert. Versuch es noch einmal. Geht es wieder nicht, ruf Jules an."
+sie = "Das Programm konnte Ihr Einverständnis nicht speichern, und ohne das geht es nicht weiter. Es wurde nichts geändert. Versuchen Sie es noch einmal. Geht es wieder nicht, rufen Sie Jules an."
 
 [einverstanden.plan_fehler]
 du = "Das Programm konnte nicht zusammenstellen, was es einrichten würde. Es wurde nichts geändert. Versuch es mit «Nochmals versuchen» noch einmal."

@@ -43,8 +43,9 @@ func InstallerDir() (string, error) {
 //	powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <copy>\steps\<script> -Report json -Scope User <args>
 type Engine struct {
 	Version string // the program's version (pkg/version): names the copy's folder
-	// Temp, when set, is the step's TEMP and TMP. Pages 3 and 4 run before her consent, so their steps keep their
-	// temporary files (step 00's probe script) inside %LOCALAPPDATA%\JulesSolutions too.
+	// Temp, when set, is the step's TEMP and TMP, and the folder of Windows PowerShell's module analysis cache.
+	// Pages 3 and 4 run before her consent, so their steps keep their temporary files (step 00's probe script) and
+	// that cache inside %LOCALAPPDATA%\JulesSolutions too.
 	Temp string
 	Log  Logf
 	// Exec runs the step with exactly env; nil starts powershell.exe (proc.Command, no console window).
@@ -75,6 +76,10 @@ func (e *Engine) Run(ctx context.Context, script string, args []string, line fun
 		}
 		env = withEnv(env, "TEMP", e.Temp)
 		env = withEnv(env, "TMP", e.Temp)
+		// Windows PowerShell keeps a module analysis cache in %LOCALAPPDATA%\Microsoft\Windows\PowerShell; before
+		// her consent it goes into our temp folder too (REQ-GI-003). winget's own logs, from step 00's
+		// `winget --version`, are not ours to move: the VM diff (t50) names them.
+		env = withEnv(env, "PSModuleAnalysisCachePath", filepath.Join(e.Temp, "ModuleAnalysisCache"))
 	}
 	argv := append([]string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 		"-File", filepath.Join(dir, "steps", script), "-Report", "json", "-Scope", "User"}, args...)
