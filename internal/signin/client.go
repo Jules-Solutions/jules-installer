@@ -16,14 +16,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Jules-Solutions/jules-installer/internal/nofollow"
 	"github.com/Jules-Solutions/jules-installer/internal/secret"
 )
 
 // Client talks to jules-auth's installer routes.
 type Client struct {
-	AuthURL   string       // https://auth.jules.solutions
-	HTTP      *http.Client // nil: a client with a 20 s timeout
-	UserAgent string       // jules-installer/<version>
+	AuthURL string // https://auth.jules.solutions
+	// HTTP nil: a client with a 20 s timeout. Either way the requests go
+	// through a copy that never follows a redirect (internal/nofollow): the
+	// revoke carries her key, the exchange the code and verifier that mint it.
+	HTTP      *http.Client
+	UserAgent string // jules-installer/<version>
 	// Page is the text her browser shows after the callback, from the
 	// catalog in her form of address; ok is false when the sign-in failed.
 	// Nil shows an empty page.
@@ -33,12 +37,7 @@ type Client struct {
 // maxBody bounds every answer read from jules-auth.
 const maxBody = 64 << 10
 
-func (c *Client) httpClient() *http.Client {
-	if c.HTTP != nil {
-		return c.HTTP
-	}
-	return &http.Client{Timeout: 20 * time.Second}
-}
+func (c *Client) httpClient() *http.Client { return nofollow.Client(c.HTTP, 20*time.Second) }
 
 func (c *Client) endpoint(path string) string { return strings.TrimRight(c.AuthURL, "/") + path }
 
