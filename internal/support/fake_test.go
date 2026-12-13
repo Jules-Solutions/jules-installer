@@ -264,7 +264,7 @@ func (f *fake) WriteSSHFile(name string, b []byte, adminOnly bool) error {
 		return err
 	}
 	f.sshFiles[name] = append([]byte(nil), b...)
-	if adminOnly {
+	if adminOnly && !f.lies("ACL") {
 		f.acls[name] = FileACL{Owner: gate.AdministratorsSID, Protected: true, Grantees: []string{gate.LocalSystemSID, gate.AdministratorsSID}}
 	} else {
 		f.acls[name] = FileACL{Owner: gate.AdministratorsSID, Grantees: []string{gate.LocalSystemSID, gate.AdministratorsSID, "S-1-5-11"}}
