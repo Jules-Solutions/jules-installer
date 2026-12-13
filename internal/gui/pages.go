@@ -499,10 +499,7 @@ func buildProgramme(t *tr, s *State, vm *ViewModel) {
 	}
 	appendProgress(t, s, PageProgramme, vm)
 	if s.Programmes.AdminCancelled {
-		var names []string
-		for _, id := range s.Programmes.Missing {
-			names = append(names, t.k(i18n.Key("programme."+id+".name")))
-		}
+		names := rowNames(t, s.Programmes.Missing)
 		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "programme.ohne_admin", map[string]string{"liste": strings.Join(names, ", ")}))
 		vm.Actions = append(vm.Actions, t.action(ActSpaeter, "programme.spaeter", false))
 	}
@@ -590,12 +587,32 @@ func buildClaude(t *tr, s *State, vm *ViewModel) {
 
 func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fernwartung.titel")
-	if s.Support.Step == "nicht_gebaut" {
-		// Not built in this version: the page says so, and there is nothing set up to remove.
-		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.nicht_gebaut", nil))
-		return
-	}
+	removable := true // «Fernwartung entfernen» is offered while something may be set up
 	switch s.Support.Step {
+	case "nicht_gebaut":
+		// This build cannot set it up: the page says so, and there is nothing set up to remove.
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.nicht_gebaut", nil))
+		removable = false
+	case "nicht_gewaehlt":
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.nicht_gewaehlt", nil))
+		removable = false
+	case "admin":
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fernwartung.admin", nil), t.picture("uac-ja"),
+			t.para(BlockText, "programme.uac_taskleiste", nil), t.picture("uac-taskleiste"))
+		removable = false
+	case "spaeter":
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.spaeter", nil))
+		removable = false
+	case "entfernen":
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fernwartung.admin", nil), t.picture("uac-ja"))
+		removable = false
+	case "entfernt":
+		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "fernwartung.entfernt", nil))
+		removable = false
+	case "eingerichtet":
+		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "fernwartung.eingerichtet", nil))
+	case "fehlgeschlagen":
+		// The page's note says what happened (Notes).
 	case "falsches_netz":
 		vm.Blocks = append(vm.Blocks, t.note(ToneStop, "fernwartung.falsches_netz", nil))
 	case "teilen":
@@ -622,8 +639,10 @@ func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	default:
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fernwartung.tailscale_anmelden", nil))
 	}
-	vm.Blocks = append(vm.Blocks, t.para(BlockText, "fernwartung.entfernen_hinweis", nil))
-	vm.Actions = append(vm.Actions, Action{ID: ActEntfernen, Label: t.k("fernwartung.entfernen"), Quiet: true})
+	if removable {
+		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fernwartung.entfernen_hinweis", nil))
+		vm.Actions = append(vm.Actions, Action{ID: ActEntfernen, Label: t.k("fernwartung.entfernen"), Quiet: true})
+	}
 }
 
 func buildFertig(t *tr, s *State, vm *ViewModel) {
@@ -676,9 +695,14 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 				logUnknown(PageFertig, unknown)
 			}
 		}
+		blocks := []Block{{Kind: BlockList, Rows: rows}}
+		if s.UndoAdmin {
+			blocks = append(blocks, t.para(BlockText, "rueckgaengig.admin", nil))
+		}
+		blocks = append(blocks, stays)
 		vm.Dialog = &Dialog{
 			Spans:  Rich(t.k("rueckgaengig.frage")),
-			Blocks: []Block{{Kind: BlockList, Rows: rows}, stays},
+			Blocks: blocks,
 			Actions: []Action{
 				t.action(ActRueckgaengigNein, "common.abbrechen", false),
 				t.action(ActRueckgaengigJa, "common.rueckgaengig", true),
