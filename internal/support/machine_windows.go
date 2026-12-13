@@ -1004,33 +1004,47 @@ func (winMachine) CreateShortcut(target, args string) error {
 	if err != nil {
 		return err
 	}
-	_, err = ps(psEffect, fmt.Sprintf(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut(%s)
-$l.TargetPath = %s; $l.Arguments = %s; $l.WorkingDirectory = %s; $l.IconLocation = %s
+	return writeShortcut(p, target, args)
+}
+
+// writeShortcut writes the entry at p: target with args, its folder as the working folder, its icon, and the window
+// state ShortcutShowCmd (WScript.Shell WindowStyle, stored as the link header's ShowCommand).
+func writeShortcut(p, target, args string) error {
+	_, err := ps(psEffect, fmt.Sprintf(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut(%s)
+$l.TargetPath = %s; $l.Arguments = %s; $l.WorkingDirectory = %s; $l.IconLocation = %s; $l.WindowStyle = %d
 $l.Description = 'Jules Fernwartung: hereinlassen, sperren, Verlauf, entfernen'
-$l.Save()`, quote(p), quote(target), quote(args), quote(filepath.Dir(target)), quote(target+",0")))
+$l.Save()`, quote(p), quote(target), quote(args), quote(filepath.Dir(target)), quote(target+",0"), ShortcutShowCmd))
 	return err
 }
 
-func (winMachine) Shortcut() (bool, string, string, error) {
+func (winMachine) Shortcut() (ShortcutState, error) {
 	p, err := shortcutPath()
 	if err != nil {
-		return false, "", "", err
+		return ShortcutState{}, err
 	}
+	return readShortcut(p)
+}
+
+// readShortcut reads the entry at p back; Exists is false when there is none.
+func readShortcut(p string) (ShortcutState, error) {
 	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
-		return false, "", "", nil
+		return ShortcutState{}, nil
 	} else if err != nil {
-		return false, "", "", err
+		return ShortcutState{}, err
 	}
 	out, err := ps(psRead, fmt.Sprintf(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut(%s)
-[pscustomobject]@{ target = $l.TargetPath; args = $l.Arguments } | ConvertTo-Json -Compress`, quote(p)))
+[pscustomobject]@{ target = $l.TargetPath; args = $l.Arguments; show = [int]$l.WindowStyle } | ConvertTo-Json -Compress`, quote(p)))
 	if err != nil {
-		return true, "", "", err
+		return ShortcutState{Exists: true}, err
 	}
-	var v struct{ Target, Args string }
+	var v struct {
+		Target, Args string
+		Show         int
+	}
 	if err := json.Unmarshal([]byte(lastLine(out)), &v); err != nil {
-		return true, "", "", fmt.Errorf("the Start-menu entry reads as %q: %w", out, err)
+		return ShortcutState{Exists: true}, fmt.Errorf("the Start-menu entry reads as %q: %w", out, err)
 	}
-	return true, v.Target, v.Args, nil
+	return ShortcutState{Exists: true, Target: v.Target, Args: v.Args, ShowCmd: v.Show}, nil
 }
 
 func (winMachine) RemoveShortcut() error {

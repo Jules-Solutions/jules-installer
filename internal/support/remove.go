@@ -523,13 +523,13 @@ func (r *removeRun) service() (Outcome, error) {
 			r.sleep(time.Second)
 		}
 	}
-	exists, _, _, err := r.m.Shortcut()
+	sc, err := r.m.Shortcut()
 	if err != nil {
 		errs = append(errs, err)
-	} else if exists {
+	} else if sc.Exists {
 		if err := r.m.RemoveShortcut(); err != nil {
 			errs = append(errs, err)
-		} else if still, _, _, err := r.m.Shortcut(); err != nil || still {
+		} else if still, err := r.m.Shortcut(); err != nil || still.Exists {
 			errs = append(errs, fmt.Errorf("the Start-menu entry is still there (%v)", err))
 		}
 		out = Done

@@ -3,6 +3,7 @@
 package support
 
 import (
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,5 +96,30 @@ func TestHerGateDirRefusesALinkOnTheWay(t *testing.T) {
 	}
 	if _, exists, err := (winMachine{}).HerGateDir(plain); err != nil || !exists {
 		t.Fatalf("control: %v %v", exists, err)
+	}
+}
+
+// The Start-menu entry as written: read back through WScript.Shell, and the link file's own header (MS-SHLLINK
+// ShellLinkHeader, ShowCommand at offset 0x3C) says SW_SHOWMINNOACTIVE.
+func TestShortcutStartsMinimized(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "jules-installer.exe")
+	if err := os.WriteFile(target, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, shortcutName)
+	if err := writeShortcut(p, target, shortcutArgs); err != nil {
+		t.Fatal(err)
+	}
+	st, err := readShortcut(p)
+	if err != nil || !st.Exists || !strings.EqualFold(st.Target, target) || st.Args != shortcutArgs || st.ShowCmd != ShortcutShowCmd {
+		t.Fatalf("read back %+v (%v)", st, err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil || len(b) < 0x4C {
+		t.Fatalf("the link file: %d bytes (%v)", len(b), err)
+	}
+	if show := binary.LittleEndian.Uint32(b[0x3C:0x40]); show != 7 {
+		t.Fatalf("the link header's ShowCommand is %d, want 7 (SW_SHOWMINNOACTIVE)", show)
 	}
 }

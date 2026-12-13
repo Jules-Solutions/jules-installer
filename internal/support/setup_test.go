@@ -100,7 +100,7 @@ func TestSetupOnAFreshMachine(t *testing.T) {
 	if g := f.services[gate.ServiceName]; !g.Running || g.StartType != "automatic" {
 		t.Errorf("the gate %+v", g)
 	}
-	if f.shortcut == nil || f.shortcut[0] != f.exe || f.shortcut[1] != "gate window" {
+	if f.shortcut == nil || f.shortcut.Target != f.exe || f.shortcut.Args != "gate window" || f.shortcut.ShowCmd != 7 {
 		t.Errorf("Start-menu entry %v", f.shortcut)
 	}
 	xml := f.tasks[TaskFolder][GuardTaskName]
@@ -357,5 +357,31 @@ func TestSetupTurnsOnTheOpenSSHChannel(t *testing.T) {
 	}
 	if _, ok := f.gateFiles[GateConfigFile]; ok {
 		t.Error("the config was written with the channel off")
+	}
+}
+
+// The Start-menu entry starts her window minimized without focus (SW_SHOWMINNOACTIVE): the release binary is a
+// console program that frees its console when it is alone on it, and started minimized that console stays out of
+// sight. An entry that opens a normal window is replaced; one that still reads back so fails the step.
+func TestSetupStartMenuEntryStartsMinimized(t *testing.T) {
+	f := newFake(t)
+	f.exe = `C:\Program Files\Jules Solutions\jules-installer.exe`
+	f.shortcut = &ShortcutState{Exists: true, Target: f.exe, Args: "gate window", ShowCmd: 1}
+	out, err := runSetup(t, f, setupArgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range out {
+		if l.ID == "support-startmenue" && l.Kind != "change" {
+			t.Errorf("an entry that opens a normal window was kept: %+v", l)
+		}
+	}
+	if f.shortcut.ShowCmd != 7 {
+		t.Fatalf("ShowCmd %d", f.shortcut.ShowCmd)
+	}
+	f = newFake(t)
+	f.lie["ShowCmd"] = true
+	if _, err := runSetup(t, f, setupArgs()); err == nil || !strings.Contains(err.Error(), "step startmenue:") {
+		t.Fatalf("an entry that opens a normal window passes the read-back: %v", err)
 	}
 }
