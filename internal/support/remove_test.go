@@ -307,3 +307,24 @@ func TestRemovalKeysAreInTheCatalog(t *testing.T) {
 		}
 	}
 }
+
+// Step 1 when the gate does not answer (it crashed, or was stopped): the removal closes by itself, block rule on and
+// sshd stopped, and reads that back.
+func TestRemovalClosesByItselfWhenTheGateDoesNotAnswer(t *testing.T) {
+	f := installed(t)
+	f.fail["GateRemove"] = errors.New("no answer")
+	r := f.rules[gate.BlockRuleName]
+	r.Enabled = false
+	f.rules[gate.BlockRuleName] = r
+	s := f.services[gate.SshdService]
+	s.Running = true
+	f.services[gate.SshdService] = s
+	reps, _ := runRemoval(t, f)
+	if outcomes(reps)[1] != Done {
+		t.Fatalf("step 1: %+v", reps[0])
+	}
+	iOn, iStop, iNext := f.index("SetRuleEnabled "+gate.BlockRuleName+" true"), f.index("StopService sshd"), f.index("DeleteUser")
+	if iOn < 0 || iStop < 0 || iOn > iNext || iStop > iNext {
+		t.Errorf("the direct close did not come first: %v", f.calls)
+	}
+}
