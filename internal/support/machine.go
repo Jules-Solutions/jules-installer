@@ -143,6 +143,9 @@ type Machine interface {
 
 	// Observe reads the gate's tamper fingerprint as the gate service will, its binary being exe.
 	Observe(exe string) (gate.Fingerprint, error)
+	// EnableEventChannel enables OpenSSH/Operational, the gate's witness of every login (the gate goes deaf and
+	// closes without it).
+	EnableEventChannel() error
 	// GateStatus asks the running gate over its pipe; GateRemove sends "remove" (it closes and locks).
 	GateStatus() (gate.Response, error)
 	GateRemove() (gate.Response, error)

@@ -700,17 +700,31 @@ func (r *setupRun) gate() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("the fingerprint: %w", err)
 	}
+	changed := false
+	if !fp.EventChannelEnabled {
+		// the gate counts a session only with its accept line in OpenSSH/Operational; without the channel it goes deaf
+		// and closes, so a baseline with the channel off would be a gate that never opens
+		if err := r.m.EnableEventChannel(); err != nil {
+			return false, fmt.Errorf("enable OpenSSH/Operational: %w", err)
+		}
+		changed = true
+		if fp, err = r.m.Observe(r.exe); err != nil {
+			return changed, fmt.Errorf("the fingerprint: %w", err)
+		}
+		if !fp.EventChannelEnabled {
+			return changed, errors.New("OpenSSH/Operational is still disabled after enabling it")
+		}
+	}
 	cfg := gate.Config{Identity: gate.Identity{OwnerSID: r.c.UserSID, SupportSID: r.rec.SupportSID}, Offered: Offered, Baseline: fp}
 	if err := cfg.Validate(); err != nil {
 		return false, err
 	}
 	cb, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return false, err
+		return changed, err
 	}
-	changed := false
 	if cur, _, err := r.m.GateFile(GateConfigFile); err != nil {
-		return false, err
+		return changed, err
 	} else if sha(cur) != sha(cb) {
 		if err := r.m.WriteGateFile(GateConfigFile, cb); err != nil {
 			return false, err

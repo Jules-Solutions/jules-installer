@@ -338,3 +338,24 @@ func TestSetupRefusesAKeyFileOthersCanChange(t *testing.T) {
 	}
 }
 
+// OpenSSH/Operational is the gate's witness of every login: with the channel off the gate goes deaf and closes, so
+// setup turns it on before it records the baseline, and fails if it stays off.
+func TestSetupTurnsOnTheOpenSSHChannel(t *testing.T) {
+	f := newFake(t)
+	f.channelOff = true
+	if _, err := runSetup(t, f, setupArgs()); err != nil {
+		t.Fatal(err)
+	}
+	var c gate.Config
+	if err := json.Unmarshal(f.gateFiles[GateConfigFile], &c); err != nil || !c.Baseline.EventChannelEnabled || !f.called("EnableEventChannel") {
+		t.Fatalf("baseline channel %v, enabled called %v (%v)", c.Baseline.EventChannelEnabled, f.called("EnableEventChannel"), err)
+	}
+	f = newFake(t)
+	f.channelOff, f.lie["EnableEventChannel"] = true, true
+	if _, err := runSetup(t, f, setupArgs()); err == nil || !strings.Contains(err.Error(), "step tor:") {
+		t.Fatalf("a channel that stays off passes: %v", err)
+	}
+	if _, ok := f.gateFiles[GateConfigFile]; ok {
+		t.Error("the config was written with the channel off")
+	}
+}
