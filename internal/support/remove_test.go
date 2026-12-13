@@ -286,7 +286,7 @@ func TestRemovalRunNamesTheFailedSteps(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "steps failed: 4 (planted failure); 7 (") {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(out) != 10 {
+	if len(out) != len(RemoveSteps) {
 		t.Errorf("%d lines", len(out))
 	}
 	if err := (Removal{M: installed(t)}).Run(context.Background(), nil, herContext(), func(engine.Line) {}); err != nil {
