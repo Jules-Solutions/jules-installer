@@ -473,7 +473,7 @@ func TestProgrammeAdminCancelled(t *testing.T) {
 	if handled, err := p.Act(ctx(t), gui.ActSpaeter, "", u); !handled || err != nil {
 		t.Fatalf("Später: %v %v", handled, err)
 	}
-	if mark := <-res; mark != StagePartial {
+	if mark := <-res; mark != StageWaiting {
 		t.Errorf("without the admin: %q, want partial", mark)
 	}
 	if want := []string{rowLongPaths, "node", rowSupport}; !slices.Equal(u.st.Programmes.Missing, want) {
@@ -514,7 +514,7 @@ func TestSupportStage(t *testing.T) {
 		m := &fakeElevated{}
 		s, u, _ := supportStage(t, m)
 		set(s, u)
-		if mark, err := s.Enter(ctx(t), u); err != nil || mark != StagePartial || u.st.Support.Step != supportNotHere || len(m.runs()) != 0 {
+		if mark, err := s.Enter(ctx(t), u); err != nil || mark != StageWaiting || u.st.Support.Step != supportNotHere || len(m.runs()) != 0 {
 			t.Errorf("%s: %q %v, step %q", name, mark, err, u.st.Support.Step)
 		}
 	}
@@ -545,7 +545,7 @@ func TestSupportStage(t *testing.T) {
 	// A resumed run, the prompt cancelled: partial, nothing set up.
 	m = &fakeElevated{answer: answerWith(elevate.ErrCancelled)}
 	s, u, _ = supportStage(t, m)
-	if mark, err := s.Enter(ctx(t), u); err != nil || mark != StagePartial || u.st.Support.Step != supportLater {
+	if mark, err := s.Enter(ctx(t), u); err != nil || mark != StageWaiting || u.st.Support.Step != supportLater {
 		t.Errorf("cancelled: %q %v, step %q", mark, err, u.st.Support.Step)
 	}
 	// A resumed run, the setup fails.

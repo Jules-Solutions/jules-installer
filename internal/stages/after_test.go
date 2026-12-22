@@ -335,14 +335,14 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 			}
 			d.setStage(page, st)
 		}
-		// Pages 5 and 9 as this program has them: the machine part and the support setup are not built yet, so neither
-		// ever says done. A stub that did would hide where a restart goes.
+		// Pages 5 and 9 as a program without an elevated phase has them, or one whose admin prompt she cancelled: neither
+		// says done. A stub that did would hide where a restart goes.
 		if kill > 0 {
 			setup.Memory = func() *downloads.Bundle { return afterBundle(t, afterProfile(false), nil) }
 			d.Programmes = &ProgrammeStage{Steps: &fakeRunner{}, Setup: setup, ProgramInstalled: func() bool { return false }}
 		}
 		if order[kill] != gui.PageFernwartung {
-			d.Support = SupportNotBuilt{}
+			d.Support = &SupportStage{}
 		}
 		for i, page := range order[:kill+1] {
 			c, cancel := context.WithCancel(context.Background())
