@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/nofollow"
@@ -39,6 +40,36 @@ func TestVerifyAPIKey(t *testing.T) {
 	}
 	if err := verifyAPIKey(srv.URL, "dck_test_wrong"); err == nil {
 		t.Error("a wrong key: want an error")
+	}
+}
+
+// A refused key, as the live service says it (22 December 2026): HTTP 200, and the error is an object. The user reads the
+// service's word, never the decoder's.
+func TestVerifyAPIKeyRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status       int
+		body, reason string
+	}{
+		"unknown":       {200, `{"valid":false,"error":{"message":"Invalid API key","code":"KEY_NOT_FOUND"},"key":null}`, "Invalid API key"},
+		"disabled":      {200, `{"valid":false,"error":{"message":"API key is disabled","code":"KEY_DISABLED"},"key":null}`, "API key is disabled"},
+		"no reason":     {200, `{"valid":false,"error":null,"key":null}`, ""},
+		"another shape": {200, `{"valid":false,"error":"revoked"}`, ""},
+		"an old answer": {401, ``, ""},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		err := verifyAPIKey(srv.URL, testKey)
+		srv.Close()
+		if !errors.Is(err, errKeyRefused) || !strings.HasSuffix(err.Error(), tc.reason) || strings.Contains(err.Error(), "json") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer srv.Close()
+	if err := verifyAPIKey(srv.URL, testKey); err == nil || errors.Is(err, errKeyRefused) || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Errorf("the service is down: %v", err)
 	}
 }
 

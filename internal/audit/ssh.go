@@ -39,7 +39,7 @@ func CheckSSH() Check {
 	// ssh -T git@github.com exits with 1 on success ("Hi username! You've successfully authenticated")
 	// and 255 on failure.
 	ghStatus := "not tested"
-	out, err := exec.Command("ssh", "-T", "-o", "StrictHostKeyChecking=accept-new",
+	out, err := exec.Command("ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=5", "git@github.com").CombinedOutput()
 	outStr := string(out)
 	if strings.Contains(outStr, "successfully authenticated") {

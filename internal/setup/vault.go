@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Jules-Solutions/jules-installer/internal/config"
 )
 
 // ScaffoldParams holds user-specific values substituted into vault templates.
@@ -15,7 +17,7 @@ type ScaffoldParams struct {
 	VaultName string // e.g. "Alice.Life"
 	UserEmail string
 	APIURL   string // e.g. "https://api.jules.solutions"
-	MCPURL   string // e.g. "https://mcp.jules.solutions"
+	MCPURL   string // empty: config.MCPURL
 	APIKey   string // e.g. "dck_..."
 }
 
@@ -44,18 +46,15 @@ func DownloadVaultWithParams(vaultPath string, params ScaffoldParams) (string, e
 
 	// Apply defaults for service URLs.
 	if params.APIURL == "" {
-		params.APIURL = "https://api.jules.solutions"
+		params.APIURL = config.APIURL
 	}
-	if params.MCPURL == "" {
-		// Include the /sse suffix — Claude Code's SSE transport needs the full path.
-		params.MCPURL = "https://mcp.jules.solutions/sse"
-	}
+	params.MCPURL = config.EffectiveMCPURL(params.MCPURL)
 
 	// Strategy 0: vault directory already exists (re-run case).
 	if info, err := os.Stat(vaultPath); err == nil && info.IsDir() {
 		// Check if it has content (not just an empty dir).
 		entries, _ := os.ReadDir(vaultPath)
-		if len(entries) > 0 {
+		if len(entries) > 0 && !onlyMCPFiles(vaultPath, entries) {
 			return "existing", nil
 		}
 	}
@@ -79,10 +78,37 @@ func DownloadVaultWithParams(vaultPath string, params ScaffoldParams) (string, e
 	}
 
 	// Strategy 2: scaffold a functional vault structure (offline fallback).
-	if err := scaffoldVault(vaultPath, params); err != nil {
+	if err := scaffold(vaultPath, params); err != nil {
+		// The folder was absent, or held nothing of the user's: half a vault would pass for his own on the next run.
+		if entries, rerr := os.ReadDir(vaultPath); rerr == nil {
+			for _, e := range entries {
+				_ = os.RemoveAll(filepath.Join(vaultPath, e.Name()))
+			}
+			_ = os.Remove(vaultPath)
+		}
 		return "", fmt.Errorf("scaffold failed: %w", err)
 	}
 	return "scaffold", nil
+}
+
+var scaffold = scaffoldVault // a variable for the tests
+
+// onlyMCPFiles: the folder holds nothing but what WriteMCPConfigForTier puts there. That is a vault whose setup failed:
+// v0.4.0 wrote the MCP config into it all the same, and took it for a finished vault the next time.
+func onlyMCPFiles(vaultPath string, entries []os.DirEntry) bool {
+	for _, e := range entries {
+		switch e.Name() {
+		case ".mcp.json", ".gitignore":
+		case ".claude":
+			inner, err := os.ReadDir(filepath.Join(vaultPath, ".claude"))
+			if err != nil || len(inner) > 1 || len(inner) == 1 && inner[0].Name() != "settings.json" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // hasGit checks if git is available.
@@ -91,12 +117,45 @@ func hasGit() bool {
 	return err == nil
 }
 
-// gitClone runs git clone with depth=1.
+// gitClone runs git clone with depth=1, and never asks anything: most users have no such repository, and the scaffold
+// takes over when the clone fails. Without this a PC that has git stops at ssh's host-key question or at Git Credential
+// Manager's GitHub sign-in window, for a repository the user has never heard of. git's own messages would land in the
+// middle of the terminal screen, so they are not shown.
 func gitClone(repoURL, targetDir string) error {
 	cmd := exec.Command("git", "clone", "--depth=1", repoURL, targetDir)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Env = quietGitEnv(os.Environ(), sshCommand())
 	return cmd.Run()
+}
+
+// sshCommand is the ssh the user's git uses: the environment's, his configuration's, or plain ssh.
+func sshCommand() string {
+	if c := os.Getenv("GIT_SSH_COMMAND"); c != "" {
+		return c
+	}
+	if out, err := exec.Command("git", "config", "--get", "core.sshCommand").Output(); err == nil {
+		if c := strings.TrimSpace(string(out)); c != "" {
+			return c
+		}
+	}
+	return "ssh"
+}
+
+// quietGitEnv is env for a git that fails where it would ask. A key or a token the user has set up works as before.
+func quietGitEnv(env []string, ssh string) []string {
+	var out []string
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH_COMMAND":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out,
+		"GIT_TERMINAL_PROMPT=0", // no user name or password in the terminal
+		"GCM_INTERACTIVE=never", // no sign-in window
+		"GIT_SSH_COMMAND="+ssh+" -o BatchMode=yes -o ConnectTimeout=10", // no host-key or passphrase question
+	)
 }
 
 // scaffoldVault creates a comprehensive vault directory structure aligned with
@@ -368,31 +427,6 @@ Setup complete. Vault scaffolded offline (no git clone available at install time
 		return err
 	}
 
-	// Write .mcp.json — MCP server config.
-	//
-	// Unified direct-SSE shape across tiers (2026-04-24 tier-split decision).
-	// Claude Code opens an SSE connection to the remote MCP endpoint using the
-	// embedded X-API-Key header. No jules-local process needed.
-	//
-	// The file is later overwritten by WriteMCPConfigForTier with the same
-	// format but authoritative values — this scaffold write exists so a vault
-	// cloned/scaffolded without running WriteMCPConfigForTier (e.g. re-run
-	// after manual vault move) still has a usable MCP config.
-	mcpJSON := substituteParams(`{
-  "mcpServers": {
-    "jules": {
-      "url": "{{mcp_url}}",
-      "headers": {
-        "X-API-Key": "{{api_key}}"
-      }
-    }
-  }
-}
-`, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, ".mcp.json"), []byte(mcpJSON), 0o600); err != nil {
-		return err
-	}
-
 	// Write .gitignore — comprehensive vault gitignore.
 	gitignore := `# Obsidian
 .obsidian/workspace
@@ -411,6 +445,8 @@ Thumbs.db
 desktop.ini
 
 # Secrets (never commit)
+/.mcp.json
+.jules-setup-*.tmp
 .env
 *.env
 *.secret
@@ -433,6 +469,17 @@ node_modules/
 .Life/backups/
 `
 	if err := os.WriteFile(filepath.Join(vaultPath, ".gitignore"), []byte(gitignore), 0o644); err != nil {
+		return err
+	}
+
+	// Write .mcp.json — MCP server config. It holds the key, so .gitignore names it first.
+	//
+	// The remote entry WriteMCPConfigForTier writes, from the same function:
+	// this scaffold write exists so a vault scaffolded without running
+	// WriteMCPConfigForTier (e.g. re-run after manual vault move) still has a
+	// usable MCP config.
+	servers := map[string]any{remoteServerName: remoteEntry(p.MCPURL, p.APIKey)}
+	if err := mergeServers(filepath.Join(vaultPath, ".mcp.json"), servers, nil); err != nil {
 		return err
 	}
 
