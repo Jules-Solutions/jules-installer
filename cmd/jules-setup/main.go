@@ -130,12 +130,9 @@ func main() {
 	m := tui.NewModelWithOptions(opts)
 
 	// --- Create and run the Bubbletea program ---
-	// AltScreen gives us a clean full-screen canvas; MouseCellMotion
-	// enables future mouse support without breaking keyboard input.
-	p := tea.NewProgram(m,
-		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
-	)
+	// AltScreen gives us a clean full-screen canvas. The mouse stays the
+	// terminal's: the user pastes the key and copies an error with it.
+	p := tea.NewProgram(m, tea.WithAltScreen())
 
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "installer error: %v\n", err)

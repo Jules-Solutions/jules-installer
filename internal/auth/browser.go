@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// browserTimeout is how long the installer waits for the sign-in in the browser. A new PC shows Edge's own welcome
+// pages first, and a new user makes an account.
+const browserTimeout = 10 * time.Minute
+
 // BrowserResult is returned when the browser callback flow completes.
 type BrowserResult struct {
 	APIKey string
@@ -86,13 +90,13 @@ func browserFlow(authURL string) (string, error) {
 	)
 
 	// Open the URL in the default browser.
-	if err := openBrowser(authorizationURL); err != nil {
+	if err := OpenURL(authorizationURL); err != nil {
 		_ = srv.Shutdown(context.Background())
 		return "", fmt.Errorf("opening browser: %w", err)
 	}
 
 	// Wait for callback or timeout.
-	timeout := time.After(120 * time.Second)
+	timeout := time.After(browserTimeout)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -105,9 +109,12 @@ func browserFlow(authURL string) (string, error) {
 	case err := <-errCh:
 		return "", err
 	case <-timeout:
-		return "", fmt.Errorf("browser auth timed out after 120 seconds")
+		return "", fmt.Errorf("the sign-in in the browser was not finished within %d minutes", int(browserTimeout.Minutes()))
 	}
 }
+
+// OpenURL opens the sign-in page. It is a variable for the tests, which stand in for the browser.
+var OpenURL = openBrowser
 
 // openBrowser opens url in the system default browser using the appropriate
 // platform-specific command.

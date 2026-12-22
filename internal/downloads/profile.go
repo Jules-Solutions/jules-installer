@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Jules-Solutions/jules-installer/internal/nofollow"
 	"github.com/Jules-Solutions/jules-installer/internal/profile"
 	"github.com/Jules-Solutions/jules-installer/internal/secret"
 )
@@ -41,8 +42,11 @@ const maxProfileJSON = 1 << 20
 
 // Client reads from jules-api.
 type Client struct {
-	APIURL    string       // https://api.jules.solutions
-	HTTP      *http.Client // nil: a client with a 60 s timeout
+	APIURL string // https://api.jules.solutions
+	// HTTP nil: a client with a 60 s timeout. Either way the request, which
+	// carries her key, goes through a copy that never follows a redirect
+	// (internal/nofollow).
+	HTTP      *http.Client
 	UserAgent string
 }
 
@@ -55,12 +59,7 @@ type Bundle struct {
 	Profile  *profile.Profile
 }
 
-func (c *Client) httpClient() *http.Client {
-	if c.HTTP != nil {
-		return c.HTTP
-	}
-	return &http.Client{Timeout: 60 * time.Second}
-}
+func (c *Client) httpClient() *http.Client { return nofollow.Client(c.HTTP, 60*time.Second) }
 
 // Profile fetches her own linked profile bundle with her key.
 func (c *Client) Profile(ctx context.Context, key *secret.Secret) (*Bundle, error) {

@@ -29,6 +29,9 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/setup"
 )
 
+// installJulesLocal is setup.InstallJulesLocal; a test replaces it.
+var installJulesLocal = setup.InstallJulesLocal
+
 // Options controls what the headless installer does.
 type Options struct {
 	// AuthURL is the auth service base URL (e.g. https://auth.jules.solutions).
@@ -67,7 +70,7 @@ func Run(w io.Writer, opts Options) error {
 		return fmt.Errorf("runner.Run requires a valid Tier (got %q)", opts.Tier)
 	}
 	if opts.AuthURL == "" {
-		opts.AuthURL = "https://auth.jules.solutions"
+		opts.AuthURL = config.AuthURL
 	}
 
 	// --- Config: load, merge, save early so the tier is persisted even if
@@ -122,8 +125,8 @@ func Run(w io.Writer, opts Options) error {
 	}
 	fmt.Fprintf(w, "✓ Audit: %d passed, %d warnings, %d failed\n", pass, warn, fail)
 	// We don't abort on fails — a Tier 2 user might legitimately run on a box
-	// that fails Python checks, and a Tier 1 user might want to install
-	// jules-local manually later. The caller sees the summary and can decide.
+	// that fails Python checks, and jules-local brings its own Python through
+	// uv. The caller sees the summary and can decide.
 
 	// --- Tier branch ---
 	switch cfg.Local.Tier {
@@ -137,13 +140,15 @@ func Run(w io.Writer, opts Options) error {
 }
 
 // runTier1 is the full-install headless tail: vault download/scaffold,
-// MCP config write, jules-local CLI install.
+// jules-local install, MCP config write. A failed jules-local install is a
+// failed run, but the remote MCP entry is written first: it does not need
+// jules-local, and a second run only has to repeat the install.
 func runTier1(w io.Writer, cfg *config.Config) error {
 	// Ensure vault dir exists (download handles the content).
 	params := setup.ScaffoldParams{
 		APIKey: cfg.Auth.APIKey,
 		APIURL: cfg.Auth.APIURL,
-		MCPURL: effectiveMCPURL(cfg),
+		MCPURL: cfg.Auth.MCPURL,
 	}
 	params.VaultName = filepath.Base(cfg.Local.VaultPath)
 	if strings.HasSuffix(params.VaultName, ".Life") {
@@ -158,9 +163,19 @@ func runTier1(w io.Writer, cfg *config.Config) error {
 	}
 	fmt.Fprintf(w, "✓ Vault: %s (%s)\n", cfg.Local.VaultPath, method)
 
+	local, localErr := installJulesLocal(cfg.Auth.APIKey)
+	if localErr != nil {
+		fmt.Fprintf(w, "✗ jules-local: %v\n", localErr)
+	} else {
+		fmt.Fprintf(w, "✓ jules-local: %s\n", local.Version)
+		if local.Note != "" {
+			fmt.Fprintf(w, "  %s\n", local.Note)
+		}
+	}
+
 	mcpPath, err := setup.WriteMCPConfigForTier(
-		config.TierFull, cfg.Local.VaultPath, cfg.Auth.APIKey, effectiveMCPURL(cfg),
-		setup.MCPWriteOptions{LocalToolsMCP: cfg.Local.LocalToolsMCP},
+		config.TierFull, cfg.Local.VaultPath, cfg.Auth.APIKey, cfg.Auth.MCPURL,
+		setup.MCPWriteOptions{LocalToolsMCP: cfg.Local.LocalToolsMCP, LocalMCPCommand: local.MCPCommand},
 	)
 	if err != nil {
 		return fmt.Errorf("write .mcp.json: %w", err)
@@ -168,21 +183,18 @@ func runTier1(w io.Writer, cfg *config.Config) error {
 	cfg.Local.MCPPath = mcpPath
 	_ = config.SaveConfig(*cfg)
 	fmt.Fprintf(w, "✓ MCP: %s (local_tools_mcp=%v)\n", mcpPath, cfg.Local.LocalToolsMCP)
+	noteForeignAddress(w, cfg)
 
-	// jules-local install is best-effort in the TUI too — keep that.
-	if err := setup.InstallJulesLocal(); err != nil {
-		fmt.Fprintf(w, "⚠ jules-local install skipped: %v\n", err)
-	} else if v := setup.JulesLocalVersion(); v != "" {
-		fmt.Fprintf(w, "✓ jules-local: %s\n", v)
+	if localErr != nil {
+		return fmt.Errorf("jules-local is not installed (run the installer again to retry): %w", localErr)
 	}
-
 	return nil
 }
 
-// runTier2 is the remote-only headless tail: just write ~/.claude/.mcp.json.
+// runTier2 is the remote-only headless tail: just write the user-global MCP entry.
 func runTier2(w io.Writer, cfg *config.Config) error {
 	mcpPath, err := setup.WriteMCPConfigForTier(
-		config.TierRemote, "", cfg.Auth.APIKey, effectiveMCPURL(cfg),
+		config.TierRemote, "", cfg.Auth.APIKey, cfg.Auth.MCPURL,
 	)
 	if err != nil {
 		return fmt.Errorf("write .mcp.json: %w", err)
@@ -190,28 +202,24 @@ func runTier2(w io.Writer, cfg *config.Config) error {
 	cfg.Local.MCPPath = mcpPath
 	_ = config.SaveConfig(*cfg)
 	fmt.Fprintf(w, "✓ MCP: %s\n", mcpPath)
+	noteForeignAddress(w, cfg)
 	return nil
+}
+
+func noteForeignAddress(w io.Writer, cfg *config.Config) {
+	if note := setup.ForeignMCPAddress(cfg.Auth.MCPURL); note != "" {
+		fmt.Fprintf(w, "! %s\n", note)
+	}
 }
 
 // fillConfigDefaults populates sensible defaults for any fields the caller
 // didn't set. Idempotent — safe to call on a config loaded from disk.
 func fillConfigDefaults(cfg *config.Config) {
 	if cfg.Auth.APIURL == "" {
-		cfg.Auth.APIURL = "https://api.jules.solutions"
+		cfg.Auth.APIURL = config.APIURL
 	}
-	if cfg.Auth.MCPURL == "" {
-		cfg.Auth.MCPURL = "https://mcp.jules.solutions/sse"
-	}
+	cfg.Auth.MCPURL = config.EffectiveMCPURL(cfg.Auth.MCPURL)
 	if cfg.Auth.AuthURL == "" {
-		cfg.Auth.AuthURL = "https://auth.jules.solutions"
+		cfg.Auth.AuthURL = config.AuthURL
 	}
-}
-
-// effectiveMCPURL returns the MCP SSE URL from config, falling back to
-// the production default.
-func effectiveMCPURL(cfg *config.Config) string {
-	if cfg.Auth.MCPURL != "" {
-		return cfg.Auth.MCPURL
-	}
-	return "https://mcp.jules.solutions/sse"
 }
