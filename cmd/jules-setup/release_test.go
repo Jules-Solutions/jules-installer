@@ -9,13 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-)
 
-// releaseWindowTags are the tags of the Windows release. They are
-// gui.WindowBuildTags of the window's WebView2 work (#15); until that merges
-// they are spelled here, and the test below checks them against what the
-// window's files need.
-const releaseWindowTags = "desktop,production,wv2runtime.error"
+	"github.com/Jules-Solutions/jules-installer/internal/gui"
+)
 
 // releaseConfig is .goreleaser.yaml and its one build of cmd/jules-setup
 // for Windows.
@@ -71,7 +67,7 @@ func TestReleaseConfig(t *testing.T) {
 		t.Errorf("the Windows build also builds %v: the window's tags are for Windows alone", goos)
 	}
 	tags := strs(w["tags"])
-	if want := strings.Split(releaseWindowTags, ","); !sameSet(tags, want) {
+	if want := strings.Split(gui.WindowBuildTags, ","); !sameSet(tags, want) {
 		t.Errorf("tags %v; want %v", tags, want)
 	}
 	for _, f := range strings.Fields(strings.Join(strs(w["ldflags"]), " ")) {
@@ -128,7 +124,7 @@ func TestReleaseConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if line := `TAGS="` + releaseWindowTags + `"`; !strings.Contains(string(ci), line) {
+	if line := `TAGS="` + gui.WindowBuildTags + `"`; !strings.Contains(string(ci), line) {
 		t.Errorf("ci.yml's cross-compile job does not build the Windows release's form (%s)", line)
 	}
 }
