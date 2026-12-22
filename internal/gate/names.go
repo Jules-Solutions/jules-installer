@@ -11,6 +11,9 @@ const (
 	BlockRuleName = "JulesFernwartungSSHSperren"
 	// BlockRuleDisplayName is what she sees in the firewall's list.
 	BlockRuleDisplayName = "Jules Fernwartung (SSH) sperren"
+	// BlockRuleStandInName is a second block rule that stands only while Repair puts a new block rule in the place of one
+	// it cannot mend. An interrupted repair can leave it; the next one, a setup and the removal take it away.
+	BlockRuleStandInName = "JulesFernwartungSSHSperrenErsatz"
 	// GuardTaskName is the guard task in the task scheduler, in the gate's own
 	// task folder GuardTaskFolder: the removal takes every task in that folder.
 	GuardTaskName   = "Jules Fernwartung Wächter"

@@ -134,13 +134,14 @@ type ruleReading struct {
 }
 
 // ruleScript reads the rule by its Name, and every other enabled inbound
-// allow rule for TCP 22, as JSON (locale-proof). Its output is parsed by
-// parseRuleReading.
+// allow rule for TCP 22, as JSON (locale-proof). A stand-in that an
+// interrupted Repair left is listed with them: it would keep the port shut
+// while the gate is open. Its output is parsed by parseRuleReading.
 const ruleScript = `$ErrorActionPreference = 'Stop'
 $r = Get-NetFirewallRule -Name '%s'
 ` + ruleFiltersPS + `
 $o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and ($_.Action -eq 'Allow' -or $_.Name -eq '` + BlockRuleStandInName + `') -and $_.Name -ne '%s' } |
   ForEach-Object { $_.Name })
 [pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ` + ruleShapePS + `; remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
 
@@ -156,9 +157,10 @@ $ift = $r | Get-NetFirewallInterfaceTypeFilter
 $if = $r | Get-NetFirewallInterfaceFilter
 $sec = $r | Get-NetFirewallSecurityFilter`
 
-const ruleShapePS = `('{0} {1} {2} {3} rport={4} profile={5} program={6} package={7} service={8} iftype={9} if={10} local={11} luser={12} ruser={13} rmachine={14} auth={15} enc={16} platform={17} owner={18} edge={19}' -f ` +
+const ruleShapePS = `('{0} {1} {2} {3} rport={4} profile={5} program={6} package={7} service={8} iftype={9} if={10} local={11} luser={12} ruser={13} rmachine={14} auth={15} enc={16} platform={17} owner={18} edge={19} dyn={20} appid={21} pfn={22} keywords={23}' -f ` +
 	`$r.Direction, $r.Action, $p.Protocol, (@($p.LocalPort) -join ','), (@($p.RemotePort) -join ','), $r.Profile, $app.Program, $app.Package, $svc.Service, $ift.InterfaceType, (@($if.InterfaceAlias) -join ','), (@($a.LocalAddress) -join ','), ` +
-	`$sec.LocalUser, $sec.RemoteUser, $sec.RemoteMachine, $sec.Authentication, $sec.Encryption, (@($r.Platform) -join ','), $r.Owner, $r.EdgeTraversalPolicy)`
+	`$sec.LocalUser, $sec.RemoteUser, $sec.RemoteMachine, $sec.Authentication, $sec.Encryption, (@($r.Platform) -join ','), $r.Owner, $r.EdgeTraversalPolicy, ` +
+	`$p.DynamicTarget, $r.PolicyAppId, $r.PackageFamilyName, (@($r.RemoteDynamicKeywordAddresses) -join ','))`
 
 func (w *winSystem) ruleState() (ruleReading, error) {
 	out, err := w.ps(psObserveTimeout, fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
@@ -261,7 +263,7 @@ func guardTaskSHA256() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), psEffectTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskPath, "/xml")
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("schtasks: %w after %s", ErrTimeout, psEffectTimeout)
@@ -332,8 +334,38 @@ type windowsSIDEntry struct {
 // binary; those stay findings until Jules or setup acts. It reports what it
 // could not restore.
 func (w *winSystem) Repair(want Fingerprint) error {
+	return runRepairs(w.repairSteps(), want)
+}
+
+// repairStep is one part of Repair, under the name its error carries.
+type repairStep struct {
+	name string
+	run  func(want Fingerprint) error
+}
+
+func (w *winSystem) repairSteps() []repairStep {
+	return []repairStep{
+		{"sshd config", func(Fingerprint) error { return repairSshdService() }},
+		{"firewall", w.repairRule},
+		{"DefaultShell", func(want Fingerprint) error { return repairDefaultShell(want.DefaultShell) }},
+		{"baseline", restoreFromBaseline},
+	}
+}
+
+// runRepairs runs every step, whatever the ones before it returned.
+func runRepairs(steps []repairStep, want Fingerprint) error {
 	var errs []error
-	if err := withService(SshdService, func(s *mgr.Service) error {
+	for _, s := range steps {
+		if err := s.run(want); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", s.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// repairSshdService restores sshd's start type and its dependency on the gate.
+func repairSshdService() error {
+	return withService(SshdService, func(s *mgr.Service) error {
 		c, err := s.Config()
 		if err != nil {
 			return err
@@ -347,19 +379,7 @@ func (w *winSystem) Repair(want Fingerprint) error {
 		}
 		c.Dependencies = deps
 		return s.UpdateConfig(c)
-	}); err != nil {
-		errs = append(errs, fmt.Errorf("sshd config: %w", err))
-	}
-	if err := w.repairRule(want); err != nil {
-		errs = append(errs, fmt.Errorf("firewall: %w", err))
-	}
-	if err := repairDefaultShell(want.DefaultShell); err != nil {
-		errs = append(errs, fmt.Errorf("DefaultShell: %w", err))
-	}
-	if err := restoreFromBaseline(want); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
+	})
 }
 
 func (w *winSystem) repairRule(want Fingerprint) error {
@@ -372,11 +392,25 @@ func (w *winSystem) repairRule(want Fingerprint) error {
 }
 
 // repairRuleScript restores the block rule in place (r2 review finding 10,
-// r3 finding 4). One Set-NetFirewallRule call writes the whole shape, so the
+// r3 finding 4). One Set-NetFirewallRule call writes the shape, so the
 // rule loses every filter that could neuter it and keeps only setup's
 // addresses, and there is no moment without a block rule: a call that fails
 // leaves the rule that stood. Only a missing rule is created. Then the shape
 // is read back; anything but BlockRuleShape is an error.
+//
+// What Windows 11, Server 2025 and Server 2022 were seen to do shapes the
+// text. A rule with a dynamic target or a mapping flag refuses TCP 22 unless
+// the same call takes these off. Not every Windows has PackageFamilyName and
+// RemoteDynamicKeywordAddresses, and a parameter it does not have fails the
+// whole call, so each gets a call of its own, and only when the rule carries
+// it.
+//
+// A policy app id does not come off: Windows keeps it as a condition in the
+// rule's LocalUser, "Exists POLICYAPPID://", through every Set, and some of
+// these stalled the whole machine. Such a rule blocks nothing for sshd, so it
+// is never written to: a stand-in goes up first, then the rule is removed and
+// made anew, and the stand-in goes last, once the new rule has read back. One
+// that an interrupted repair left goes the same way.
 //
 // It changes no other rule (contracts §6, 8b807f8): another enabled allow
 // rule for TCP 22, such as OpenSSH-Server-In-TCP, is the tamper check's to
@@ -396,16 +430,27 @@ func repairRuleScript(want Fingerprint) (string, error) {
 		enabled = "True"
 	}
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
-if (Get-NetFirewallRule -Name '%[1]s' -ErrorAction SilentlyContinue) {
-  Set-NetFirewallRule -Name '%[1]s' -NewDisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemotePort Any -RemoteAddress @(%[3]s) -LocalAddress Any -Profile Any -Program Any -Package '' -Service Any -InterfaceAlias Any -InterfaceType Any -LocalUser Any -RemoteUser Any -RemoteMachine Any -Authentication NotRequired -Encryption NotRequired -Platform @() -Owner '' -EdgeTraversalPolicy Block -Enabled %[4]s
+$old = Get-NetFirewallRule -Name '%[1]s' -ErrorAction SilentlyContinue
+$tagged = $old -and ($old.PolicyAppId -or ($old | Get-NetFirewallSecurityFilter).LocalUser -like '*POLICYAPPID:*')
+if ($old -and -not $tagged) {
+  Set-NetFirewallRule -Name '%[1]s' -NewDisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemotePort Any -RemoteAddress @(%[3]s) -LocalAddress Any -Profile Any -Program Any -Package '' -Service Any -InterfaceAlias Any -InterfaceType Any -LocalUser Any -RemoteUser Any -RemoteMachine Any -Authentication NotRequired -Encryption NotRequired -Platform @() -Owner '' -EdgeTraversalPolicy Block -DynamicTarget Any -LocalOnlyMapping $false -LooseSourceMapping $false -Enabled %[4]s
+  if ($old.PackageFamilyName) { Set-NetFirewallRule -Name '%[1]s' -PackageFamilyName '' }
+  if ($old.RemoteDynamicKeywordAddresses) { Set-NetFirewallRule -Name '%[1]s' -RemoteDynamicKeywordAddresses @() }
 } else {
+  if ($tagged) {
+    if (-not (Get-NetFirewallRule -Name '%[6]s' -ErrorAction SilentlyContinue)) {
+      New-NetFirewallRule -Name '%[6]s' -DisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%[3]s) -Profile Any -Enabled %[4]s | Out-Null
+    }
+    Remove-NetFirewallRule -Name '%[1]s'
+  }
   New-NetFirewallRule -Name '%[1]s' -DisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%[3]s) -Profile Any -Enabled %[4]s | Out-Null
 }
 $r = Get-NetFirewallRule -Name '%[1]s'
 `+ruleFiltersPS+`
 $shape = `+ruleShapePS+`
-if ($shape -ne '%[5]s') { throw "the block rule reads back as: $shape" }`,
-		BlockRuleName, BlockRuleDisplayName, remote, enabled, BlockRuleShape), nil
+if ($shape -ne '%[5]s') { throw "the block rule reads back as: $shape" }
+if (Get-NetFirewallRule -Name '%[6]s' -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -Name '%[6]s' }`,
+		BlockRuleName, BlockRuleDisplayName, remote, enabled, BlockRuleShape, BlockRuleStandInName), nil
 }
 
 func repairDefaultShell(want string) error {

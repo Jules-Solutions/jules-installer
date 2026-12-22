@@ -12,12 +12,12 @@ foreach ($t in $texts.PSObject.Properties) {
         $argv = @(for ($i = 1; $i -lt $els.Count; $i++) {
             $e = $els[$i]
             if ($e -is [Management.Automation.Language.CommandParameterAst]) {
-                [pscustomobject]@{ Param = $e.ParameterName; Const = ''; Text = $e.Extent.Text }
-                if ($e.Argument) { [pscustomobject]@{ Param = ''; Const = [string]$e.Argument.Value; Text = $e.Argument.Extent.Text } }
+                [pscustomobject]@{ Param = $e.ParameterName; Const = ''; Block = $false; Text = $e.Extent.Text }
+                if ($e.Argument) { [pscustomobject]@{ Param = ''; Const = [string]$e.Argument.Value; Block = $false; Text = $e.Argument.Extent.Text } }
             } else {
                 $const = ''
                 if ($e -is [Management.Automation.Language.ConstantExpressionAst]) { $const = [string]$e.Value }
-                [pscustomobject]@{ Param = ''; Const = $const; Text = $e.Extent.Text }
+                [pscustomobject]@{ Param = ''; Const = $const; Block = $e -is [Management.Automation.Language.ScriptBlockExpressionAst]; Text = $e.Extent.Text }
             }
         })
         [pscustomobject]@{
@@ -31,7 +31,10 @@ foreach ($t in $texts.PSObject.Properties) {
         $n = $args[0]
         $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -or
         ($n -is [Management.Automation.Language.MemberExpressionAst] -and $n.Static) -or
-        $n -is [Management.Automation.Language.RedirectionAst]
+        $n -is [Management.Automation.Language.RedirectionAst] -or
+        # ${function:x} = ..., ${alias:x} = ...: a new meaning for a command's name.
+        ($n -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left.Find({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] -and $args[0].VariablePath.IsDriveQualified }, $true))
     }, $true) | ForEach-Object { $_.Extent.Text })
     $out[$t.Name] = [pscustomobject]@{ Errors = @($errs | ForEach-Object { $_.Message }); Commands = $commands; Members = $members }
 }

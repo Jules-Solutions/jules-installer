@@ -158,6 +158,7 @@ func (w *winSystem) Block(on bool) error {
 const (
 	psEffectTimeout  = 15 * time.Second // the rule on or off
 	psObserveTimeout = 75 * time.Second // the firewall reads and the repair
+	psWaitDelay      = 4 * time.Second  // for the output to close once the program has ended
 )
 
 // ps runs one Windows PowerShell 5.1 command from System32 within timeout
@@ -169,7 +170,7 @@ func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if ctx.Err() != nil {

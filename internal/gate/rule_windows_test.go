@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -72,7 +73,7 @@ func ruleTexts(t *testing.T) map[string]string {
 func TestRepairLeavesForeignRulesAlone(t *testing.T) {
 	texts := ruleTexts(t)
 	parsed := parsePS(t, texts)
-	for name, wantWrites := range map[string]int{"Block(true)": 1, "Block(false)": 1, "ruleState": 0, "repairRule": 2} {
+	for name, wantWrites := range map[string]int{"Block(true)": 1, "Block(false)": 1, "ruleState": 0, "repairRule": 7} {
 		writes, bad := checkRuleText(parsed[name])
 		if len(bad) > 0 {
 			t.Errorf("%s:\n  %s\n%s", name, strings.Join(bad, "\n  "), texts[name])
@@ -109,7 +110,10 @@ func TestCheckRuleTextRefuses(t *testing.T) {
 		"splatting":                             "Set-NetFirewallRule @p",
 		"a selector cut short":                  "Set-NetFirewallRule -DisplayN 'x' -Enabled True",
 		"another store":                         mine + " -PolicyStore ActiveStore",
-		"a remove":                              "Remove-NetFirewallRule -Name 'JulesFernwartungSSHSperren'",
+		"a foreign remove":                      "Remove-NetFirewallRule -Name 'Tailscale-In'",
+		"a remove of what a read found":         "Get-NetFirewallRule -Name 'JulesFernwartungSSHSperren' | Remove-NetFirewallRule",
+		"a policy app id taken off in place":    mine + " -PolicyAppId ''",
+		"a stand-in that is set":                "Set-NetFirewallRule -Name 'JulesFernwartungSSHSperrenErsatz' -Enabled False",
 		"a CIM write":                           "Get-CimInstance -Namespace root/standardcimv2 MSFT_NetFirewallRule | Set-CimInstance -Property @{Enabled=2}",
 		"a filter write":                        "Get-NetFirewallPortFilter | Set-NetFirewallPortFilter -RemotePort 1",
 		"COM":                                   "(New-Object -ComObject HNetCfg.FwPolicy2).Rules.Remove('Tailscale-In')",
@@ -117,6 +121,10 @@ func TestCheckRuleTextRefuses(t *testing.T) {
 		"a command in a variable":               "& $c -Name 'JulesFernwartungSSHSperren'",
 		"a command in a string":                 "Invoke-Expression 'x'",
 		"a .NET type":                           "[Activator]::CreateInstance([type]::GetTypeFromProgID('HNetCfg.FwPolicy2'))",
+		"a method called by its name":           "$ExecutionContext.InvokeCommand | ForEach-Object InvokeScript 'Disable-NetFirewallRule -Name x'",
+		"a method called by -MemberName":        "$r | ForEach-Object -MemberName Disable",
+		"a new meaning for a read":              "${alias:Get-NetFirewallRule} = 'Disable-NetFirewallRule'; Get-NetFirewallRule -Name 'Tailscale-In'",
+		"a new body for a command":              "${function:Out-Null} = 'netsh advfirewall reset'; 1 | Out-Null",
 	}
 	parsed := parsePS(t, texts)
 	for name := range texts {
@@ -176,7 +184,7 @@ func TestEveryCommandOfTheGateIsKnown(t *testing.T) {
 type psText struct {
 	Errors   []string    // parse errors
 	Commands []psCommand // every command, at any depth
-	Members  []string    // method calls and static members: none is allowed
+	Members  []string    // method calls, static members, redirections, assignments to a drive: none is allowed
 }
 
 type psCommand struct {
@@ -189,6 +197,7 @@ type psCommand struct {
 type psArg struct {
 	Param string // "-Name" as "Name"; "" for a value
 	Const string // a value's text, when it is one constant
+	Block bool   // the value is a script block, whose commands are in the list too
 	Text  string
 }
 
@@ -196,8 +205,12 @@ type psArg struct {
 var ruleReads = []string{
 	"Get-NetFirewallRule", "Get-NetFirewallAddressFilter", "Get-NetFirewallPortFilter", "Get-NetFirewallApplicationFilter",
 	"Get-NetFirewallServiceFilter", "Get-NetFirewallInterfaceTypeFilter", "Get-NetFirewallInterfaceFilter", "Get-NetFirewallSecurityFilter",
-	"Where-Object", "ForEach-Object", "ConvertTo-Json", "Out-Null",
+	"ConvertTo-Json", "Out-Null",
 }
+
+// ruleLoops run the script blocks they are given, and nothing else: with a
+// name in the place of a block they call that method.
+var ruleLoops = []string{"Where-Object", "ForEach-Object"}
 
 // ruleWriteParams are the parameters a rule-changing statement may take: the
 // block rule's Name and the rule's own properties, spelled out. No other
@@ -206,12 +219,13 @@ var ruleWriteParams = []string{
 	"Name", "Enabled", "Direction", "Action", "Protocol", "LocalPort", "RemotePort", "LocalAddress", "RemoteAddress", "Profile",
 	"Program", "Package", "Service", "InterfaceAlias", "InterfaceType", "LocalUser", "RemoteUser", "RemoteMachine",
 	"Authentication", "Encryption", "Platform", "Owner", "EdgeTraversalPolicy", "ErrorAction",
+	"DynamicTarget", "LocalOnlyMapping", "LooseSourceMapping", "PackageFamilyName", "RemoteDynamicKeywordAddresses",
 }
 
 // checkRuleText counts the statements that change a rule, and lists what
-// contracts §6 does not allow: anything but the reads above and Set- or
-// New-NetFirewallRule that begins its statement and names exactly the block
-// rule, by -Name, as a constant.
+// contracts §6 does not allow: anything but the reads above and a Set-, New-
+// or Remove-NetFirewallRule that begins its statement and names exactly the
+// block rule, by -Name, as a constant. New and Remove may name its stand-in.
 func checkRuleText(p psText) (writes int, bad []string) {
 	for _, e := range p.Errors {
 		bad = append(bad, "does not parse: "+e)
@@ -223,8 +237,19 @@ func checkRuleText(p psText) (writes int, bad []string) {
 		if slices.Contains(ruleReads, c.Name) {
 			continue
 		}
+		if slices.Contains(ruleLoops, c.Name) {
+			if len(c.Args) != 1 || !c.Args[0].Block {
+				bad = append(bad, "runs something else than one script block: "+c.Text)
+			}
+			continue
+		}
 		writes++
-		if c.Name != "Set-NetFirewallRule" && c.Name != "New-NetFirewallRule" {
+		mine := []string{BlockRuleName, BlockRuleStandInName}
+		switch c.Name {
+		case "New-NetFirewallRule", "Remove-NetFirewallRule":
+		case "Set-NetFirewallRule":
+			mine = mine[:1]
+		default:
 			bad = append(bad, "not a command the gate may run: "+c.Text)
 			continue
 		}
@@ -246,7 +271,7 @@ func checkRuleText(p psText) (writes int, bad []string) {
 				bad = append(bad, "takes -"+a.Param+": "+c.Text)
 			}
 		}
-		if !slices.Equal(names, []string{BlockRuleName}) {
+		if len(names) != 1 || !slices.Contains(mine, names[0]) {
 			bad = append(bad, fmt.Sprintf("does not name the block rule alone (-Name %q): %s", names, c.Text))
 		}
 	}
@@ -313,9 +338,11 @@ var fakeFirewallPS1 string
 // module loading off, so a cmdlet it does not replace is an unknown command:
 // no text can reach this machine's firewall.
 type fakeFirewall struct {
-	t    *testing.T
-	file string
-	fail string // the cmdlet whose next call fails before it changes anything
+	t     *testing.T
+	file  string
+	fail  string   // the cmdlet whose calls fail before they change anything
+	lacks []string // the properties this Windows does not have
+	guard bool     // a change that leaves no block rule where one stood is an error
 }
 
 func newFakeFirewall(t *testing.T, rules ...fakeRule) (*winSystem, *fakeFirewall) {
@@ -330,7 +357,11 @@ func newFakeFirewall(t *testing.T, rules ...fakeRule) (*winSystem, *fakeFirewall
 	}
 	ps := testPowerShell(t)
 	return &winSystem{shell: func(_ time.Duration, command string) (string, error) {
-		prelude := strings.NewReplacer("@FILE@", f.file, "@FAIL@", f.fail).Replace(fakeFirewallPS1)
+		guard := ""
+		if f.guard {
+			guard = "on"
+		}
+		prelude := strings.NewReplacer("@FILE@", f.file, "@FAIL@", f.fail, "@LACKS@", strings.Join(f.lacks, ","), "@GUARD@", guard).Replace(fakeFirewallPS1)
 		// The real ps, on a view of the machine without a stand-in.
 		return (&winSystem{powershell: ps}).ps(time.Minute, prelude+"\n"+command)
 	}}, f
@@ -366,6 +397,8 @@ func plainRule(name, action string, port string) fakeRule {
 		"Protocol": "TCP", "LocalPort": port, "RemotePort": "Any", "LocalAddress": "Any", "RemoteAddress": []string{"Any"},
 		"Program": "Any", "Package": "", "Service": "Any", "InterfaceAlias": "Any", "InterfaceType": "Any",
 		"LocalUser": "Any", "RemoteUser": "Any", "RemoteMachine": "Any", "Authentication": "NotRequired", "Encryption": "NotRequired",
+		"DynamicTarget": "Any", "LocalOnlyMapping": false, "LooseSourceMapping": false, "PolicyAppId": "", "PackageFamilyName": "",
+		"RemoteDynamicKeywordAddresses": []string{},
 	}
 }
 
@@ -388,23 +421,34 @@ func observedRule(t *testing.T, w *winSystem) Fingerprint {
 
 // The rule's narrowings (r3 finding 3), each of which leaves a block rule
 // that blocks less than it says, and what shows each one. On the runner's
-// firewall each half is applied in its order: Windows takes no user list
-// beside a service, and takes authentication, encryption and remote users
-// only on a rule that allows.
+// firewall each group is applied in its order, because Windows takes some of
+// them only beside others: a protocol puts the ports back to Any, a user list
+// does not go with a service, authentication, encryption and remote users
+// need a rule that allows, a dynamic target needs any port and any address,
+// and a mapping flag needs UDP. The two flags show as nothing of their own:
+// what they need shows, and Repair fails on a flag it does not take off.
 type narrowing struct {
-	prop, value, field string
+	prop, value, field string // value: a text, or PowerShell's $true
+}
+
+// plain is the value as the fake firewall's file has it.
+func (n narrowing) plain() any {
+	if n.value == "$true" {
+		return true
+	}
+	return n.value
 }
 
 var narrowings = [][]narrowing{{
 	{"RemotePort", "1", "rule_shape"}, // the finding's own case: only connections from source port 1
 	{"LocalPort", "2222", "rule_shape"},
-	{"Protocol", "UDP", "rule_shape"},
-	{"Direction", "Outbound", "rule_shape"},
-	{"Action", "Allow", "rule_shape"},
 	{"Profile", "Domain", "rule_shape"},
 	{"Program", `C:\x.exe`, "rule_shape"},
 	{"Package", "S-1-15-2-1", "rule_shape"},
 	{"Service", "x", "rule_shape"},
+}, {
+	{"Protocol", "UDP", "rule_shape"},
+	{"LocalOnlyMapping", "$true", ""},
 	{"InterfaceType", "Wireless", "rule_shape"},
 	{"InterfaceAlias", anAlias, "rule_shape"},
 	{"LocalAddress", "192.0.2.1", "rule_shape"},
@@ -419,27 +463,50 @@ var narrowings = [][]narrowing{{
 	{"Encryption", "Required", "rule_shape"},
 	{"RemoteUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
 	{"RemoteMachine", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
+}, {
+	// Taking these two off in place stalled a whole Windows (measured):
+	// Repair replaces this rule.
+	{"LocalUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
+	{"PolicyAppId", "x", "rule_shape"},
+}, {
+	{"PackageFamilyName", "x_8wekyb3d8bbwe", "rule_shape"},
+	{"RemoteDynamicKeywordAddresses", "{11111111-2222-3333-4444-555555555555}", "rule_shape"},
+}, {
+	{"LocalPort", "Any", "rule_shape"},
+	{"RemoteAddress", "Any", "rule_remote"},
+	{"DynamicTarget", "WifiDirectDisplay", "rule_shape"},
+}, {
+	{"Protocol", "UDP", "rule_shape"},
+	{"RemoteAddress", "Any", "rule_remote"},
+	{"Action", "Allow", "rule_shape"},
+	{"Direction", "Outbound", "rule_shape"},
+	{"LooseSourceMapping", "$true", ""},
 }}
+
+// newerProps are the properties an older Windows does not have.
+var newerProps = []string{"PolicyAppId", "PackageFamilyName", "RemoteDynamicKeywordAddresses"}
 
 // anAlias stands for an interface's name; Windows takes only one it has.
 const anAlias = "an interface"
 
-// Each narrowing alone is a drift on its field, and Repair takes all of them
-// off in place, together with a foreign rule it leaves as it was.
+// Each narrowing alone is a drift on its field, and Repair takes all but the
+// policy app id off in place, beside a foreign rule it leaves as it was.
 func TestRuleNarrowingsShowAndRepair(t *testing.T) {
 	// One rule per narrowing, each read by the gate's own text under its Name.
 	all := blockRule()
-	for _, half := range narrowings {
+	for _, group := range narrowings {
 		names, rules, texts := []string{"plain"}, []fakeRule{}, []string{}
-		for _, n := range half {
-			all[n.prop] = n.value
+		for _, n := range group {
+			if n.prop != "PolicyAppId" {
+				all[n.prop] = n.plain()
+			}
 			names = append(names, "narrowed-"+n.prop)
 		}
 		for i, name := range names {
 			r := blockRule()
 			r["Name"] = name
 			if i > 0 {
-				r[half[i-1].prop] = half[i-1].value
+				r[group[i-1].prop] = group[i-1].plain()
 			}
 			rules = append(rules, r)
 			texts = append(texts, fmt.Sprintf(ruleScript, name, name))
@@ -463,8 +530,8 @@ func TestRuleNarrowingsShowAndRepair(t *testing.T) {
 				if len(d) != 0 {
 					t.Errorf("the rule as setup makes it drifts: %+v", d)
 				}
-			} else if n := half[i-1]; len(d) != 1 || d[0].Field != n.field {
-				t.Errorf("%s %s: drift %+v, want one on %s", n.prop, n.value, d, n.field)
+			} else if n := group[i-1]; !driftsOn(d, n.field) {
+				t.Errorf("%s %s: drift %+v, want one on %q", n.prop, n.value, d, n.field)
 			}
 		}
 	}
@@ -474,6 +541,7 @@ func TestRuleNarrowingsShowAndRepair(t *testing.T) {
 	want.OtherPort22Rules = []string{"OpenSSH-Server-In-TCP"}
 	foreign := plainRule("OpenSSH-Server-In-TCP", "Allow", "22")
 	w, f := newFakeFirewall(t, all, foreign)
+	f.fail = "New-NetFirewallRule" // in place: Repair makes no rule
 	if err := w.repairRule(want); err != nil {
 		t.Fatal(err)
 	}
@@ -487,11 +555,242 @@ func TestRuleNarrowingsShowAndRepair(t *testing.T) {
 	}
 }
 
+// driftsOn tells whether d is one finding on field, or none when field is "".
+func driftsOn(d []Drift, field string) bool {
+	if field == "" {
+		return len(d) == 0
+	}
+	return len(d) == 1 && d[0].Field == field
+}
+
+// A rule with a policy app id, or with the condition that one leaves behind
+// in LocalUser, cannot be mended. Repair puts a new one in its place, and a
+// block rule stands at every moment: the fake firewall refuses the change
+// that would end that. A repair that fails or is cut short leaves a block
+// rule too, and the next one finishes.
+func TestRepairReplacesATaggedRule(t *testing.T) {
+	tagged, cleared, standIn := blockRule(), blockRule(), blockRule()
+	tagged["PolicyAppId"], tagged["LocalUser"] = "x", "O:SYG:SYD:(XA;;CC;;;WD;(Exists POLICYAPPID://x))"
+	cleared["LocalUser"] = "O:SYG:SYD:(XA;;CC;;;WD;(Exists POLICYAPPID://))"
+	cleared["Profile"] = "Domain"
+	standIn["Name"] = BlockRuleStandInName
+	foreign := plainRule("OpenSSH-Server-In-TCP", "Allow", "22")
+	want := ruleWant
+	want.OtherPort22Rules = []string{"OpenSSH-Server-In-TCP"}
+	for name, rules := range map[string][]fakeRule{
+		"a policy app id":                {tagged},
+		"what one leaves behind":         {cleared},
+		"cut short before the removal":   {tagged, standIn},
+		"cut short after the removal":    {standIn},
+		"cut short before the last step": {blockRule(), standIn},
+	} {
+		w, f := newFakeFirewall(t, append([]fakeRule{foreign}, rules...)...)
+		f.guard = true
+		if len(rules) == 2 {
+			if got := observedRule(t, w).OtherPort22Rules; !slices.Contains(got, BlockRuleStandInName) {
+				t.Errorf("%s: the stand-in does not show: %q", name, got)
+			}
+		}
+		if err := w.repairRule(want); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if n := len(f.rules()); n != 2 {
+			t.Errorf("%s: %d rules after the repair, want 2: %v", name, n, f.rules())
+		}
+		sameRule(t, f.rules()[BlockRuleName], blockRule())
+		sameRule(t, f.rules()["OpenSSH-Server-In-TCP"], foreign)
+		if d := Compare(want, observedRule(t, w)); len(d) != 0 {
+			t.Errorf("%s: drift after the repair: %+v", name, d)
+		}
+	}
+	for _, fail := range []string{"New-NetFirewallRule", "Remove-NetFirewallRule"} {
+		w, f := newFakeFirewall(t, tagged)
+		f.guard, f.fail = true, fail
+		if err := w.repairRule(ruleWant); err == nil || !strings.Contains(err.Error(), "planted failure of "+fail) {
+			t.Errorf("%s fails: repair says %v", fail, err)
+		}
+		sameRule(t, f.rules()[BlockRuleName], tagged)
+	}
+}
+
+// Closing sets the block rule, opening takes it off.
+func TestBlockSwitchesTheRule(t *testing.T) {
+	foreign := plainRule("OpenSSH-Server-In-TCP", "Allow", "22")
+	w, f := newFakeFirewall(t, blockRule(), foreign)
+	for _, on := range []bool{false, true} {
+		if err := w.Block(on); err != nil {
+			t.Fatal(err)
+		}
+		want := blockRule()
+		if !on {
+			want["Enabled"] = "False"
+		}
+		sameRule(t, f.rules()[BlockRuleName], want)
+		sameRule(t, f.rules()["OpenSSH-Server-In-TCP"], foreign)
+	}
+}
+
+// A Windows without the newer properties: the rule reads in the same shape,
+// and Repair, in place or from nothing, uses no parameter it does not have.
+func TestRepairOnAnOlderWindows(t *testing.T) {
+	old := func(r fakeRule) fakeRule {
+		for _, p := range newerProps {
+			delete(r, p)
+		}
+		return r
+	}
+	drifted := old(blockRule())
+	drifted["Profile"] = "Domain"
+	for _, rules := range [][]fakeRule{{drifted}, nil} {
+		w, f := newFakeFirewall(t, rules...)
+		f.lacks = newerProps
+		if err := w.repairRule(ruleWant); err != nil {
+			t.Fatalf("%d rules before: %v", len(rules), err)
+		}
+		sameRule(t, f.rules()[BlockRuleName], old(blockRule()))
+		if d := Compare(ruleWant, observedRule(t, w)); len(d) != 0 {
+			t.Errorf("%d rules before: drift after the repair: %+v", len(rules), d)
+		}
+	}
+}
+
+// Repair takes off every condition that Set-NetFirewallRule can put on a
+// rule. The list is the cmdlet's own, so a parameter that a later Windows
+// adds turns this red until Repair names it or it is given a reason here.
+func TestRepairNamesEveryCondition(t *testing.T) {
+	no := map[string]string{
+		"Description":        "a text for people",
+		"IcmpType":           "for ICMP only: Protocol TCP takes it off (measured)",
+		"OverrideBlockRules": "for a rule that allows, with authentication: Action Block without it takes it off (measured)",
+		"PolicyAppId":        "never comes off (measured): Repair replaces a rule that carries it",
+	}
+	for _, p := range []string{"DisplayName", "DisplayGroup", "Group", "PolicyStore", "GPOSession", "InputObject", "CimSession", "ThrottleLimit", "AsJob", "PassThru"} {
+		no[p] = "which rules, where or how: no property of the rule"
+	}
+	named := map[string]bool{}
+	for _, c := range parsePS(t, map[string]string{"repairRule": ruleTexts(t)["repairRule"]})["repairRule"].Commands {
+		for _, a := range c.Args {
+			if c.Name == "Set-NetFirewallRule" && a.Param != "" {
+				named[a.Param] = true
+			}
+		}
+	}
+	// Reads the cmdlet, runs none.
+	out, err := (&winSystem{powershell: testPowerShell(t)}).ps(time.Minute, `$ErrorActionPreference = 'Stop'
+$common = [Management.Automation.Cmdlet]::CommonParameters + [Management.Automation.Cmdlet]::OptionalCommonParameters
+(Get-Command Set-NetFirewallRule).Parameters.Keys | Where-Object { $common -notcontains $_ }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := strings.Fields(out)
+	if !slices.Contains(has, "RemotePort") {
+		t.Fatalf("this is not the cmdlet's parameter list: %q", out)
+	}
+	for _, p := range has {
+		if !named[p] && no[p] == "" {
+			t.Errorf("Set-NetFirewallRule takes -%s, and Repair does not name it", p)
+		}
+	}
+}
+
+// An IPv4 network reads back in the prefix it was written with, whichever it
+// is, so a rule whose addresses were narrowed never reads as untouched.
+func TestRemoteAddressesReadBack(t *testing.T) {
+	for in, want := range map[string]string{
+		"100.64.0.0/255.192.0.0":       "100.64.0.0/10",
+		"100.64.0.0/255.255.0.0":       "100.64.0.0/16",
+		"100.64.7.0/255.255.255.0":     "100.64.7.0/24",
+		"100.64.7.8/255.255.255.255":   "100.64.7.8/32",
+		"0.0.0.0/0.0.0.0":              "0.0.0.0/0",
+		"100.64.0.0/255.0.255.0":       "100.64.0.0/255.0.255.0", // no prefix
+		"100.64.0.0/10":                "100.64.0.0/10",
+		"192.0.2.1":                    "192.0.2.1",
+		"192.0.2.1-192.0.2.9":          "192.0.2.1-192.0.2.9",
+		"fd7a:115c:a1e0::/48":          "fd7a:115c:a1e0::/48",
+		"fd7a:115c:a1e0::1-fd7a::ffff": "fd7a:115c:a1e0::1-fd7a::ffff",
+		"LocalSubnet":                  "LocalSubnet",
+	} {
+		r, err := parseRuleReading(`{"remote":"` + in + `"}`)
+		if err != nil || !slices.Equal(r.Remote, []string{want}) {
+			t.Errorf("%s reads as %v (%v), want %s", in, r.Remote, err, want)
+		}
+	}
+	w, _ := newFakeFirewall(t, func() fakeRule {
+		r := blockRule()
+		r["RemoteAddress"] = []string{"100.64.0.0/255.255.0.0", "fd7a:115c:a1e0::/48"}
+		return r
+	}())
+	if d := Compare(ruleWant, observedRule(t, w)); !driftsOn(d, "rule_remote") {
+		t.Errorf("a rule for 100.64.0.0/16 only: drift %+v, want one on rule_remote", d)
+	}
+}
+
+// Repair writes nothing but addresses into its text: anything else ends it
+// before PowerShell runs.
+func TestRepairRefusesWhatIsNoAddress(t *testing.T) {
+	ran := 0
+	w := &winSystem{shell: func(time.Duration, string) (string, error) { ran++; return "", nil }}
+	for _, remote := range [][]string{
+		nil, {""}, {"Any"}, {"LocalSubnet"}, {"100.64.0.0/10", "x"}, {"100.64.0.0/255.0.255.0"},
+		{"192.0.2.1'); Disable-NetFirewallRule -Name 'Tailscale-In"},
+	} {
+		if err := w.repairRule(Fingerprint{BlockEnabled: true, RuleRemote: remote}); err == nil {
+			t.Errorf("Repair takes the remote addresses %q", remote)
+		}
+	}
+	if ran != 0 {
+		t.Errorf("PowerShell ran %d times for refused addresses", ran)
+	}
+	if err := w.repairRule(ruleWant); err != nil || ran != 1 {
+		t.Errorf("setup's own addresses: %v, PowerShell ran %d times", err, ran)
+	}
+}
+
+// Repair repairs the rule among its other parts, and a part that fails stops
+// none of the others. Only the rule's part runs here: the others write to
+// this machine.
+func TestRepairRunsEveryPart(t *testing.T) {
+	drifted := blockRule()
+	drifted["Profile"] = "Domain"
+	w, f := newFakeFirewall(t, drifted)
+	var names []string
+	for _, s := range w.repairSteps() {
+		names = append(names, s.name)
+		if s.name == "firewall" {
+			if err := s.run(ruleWant); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if want := []string{"sshd config", "firewall", "DefaultShell", "baseline"}; !slices.Equal(names, want) {
+		t.Errorf("Repair's parts are %q, want %q", names, want)
+	}
+	sameRule(t, f.rules()[BlockRuleName], blockRule())
+
+	var ran []string
+	step := func(name string, err error) repairStep {
+		return repairStep{name, func(want Fingerprint) error {
+			if !want.BlockEnabled {
+				t.Errorf("%s did not get the fingerprint", name)
+			}
+			ran = append(ran, name)
+			return err
+		}}
+	}
+	err := runRepairs([]repairStep{step("a", errors.New("one")), step("b", nil), step("c", errors.New("two"))}, ruleWant)
+	if !slices.Equal(ran, []string{"a", "b", "c"}) || err == nil || err.Error() != "a: one\nc: two" {
+		t.Errorf("ran %q, error %q", ran, err)
+	}
+}
+
 // r3 finding 4 (Art 8): a repair that fails leaves the block rule that
 // stood; there is no moment without one.
 func TestRepairFailureKeepsTheRule(t *testing.T) {
 	drifted := blockRule()
-	drifted["Profile"] = "Domain"
+	// The read-back judges the shape alone, so it cannot see this one: the
+	// failure itself has to end the repair.
+	drifted["RemoteAddress"] = []string{"192.0.2.1"}
 	for _, fail := range []string{"New-NetFirewallRule", "Set-NetFirewallRule"} {
 		w, f := newFakeFirewall(t, drifted)
 		f.fail = fail
@@ -554,14 +853,68 @@ func sameRule(t *testing.T, got, want fakeRule) {
 	}
 }
 
+// claimRuleNames makes sure that no rule has one of the names and returns
+// what removes them again. While one exists, or when the firewall cannot be
+// read, it returns an error and nothing that could remove a rule: a test
+// never removes a rule it did not make.
+func claimRuleNames(w *winSystem, names ...string) (remove func() error, err error) {
+	for _, n := range names {
+		out, err := w.ps(2*time.Minute, fmt.Sprintf(`try { Get-NetFirewallRule -Name '%s' -ErrorAction Stop | Out-Null; 'taken' }
+catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }; 'free' }`, n))
+		if err != nil {
+			return nil, err
+		}
+		if out != "free" {
+			return nil, fmt.Errorf("a rule named %s: %s", n, out)
+		}
+	}
+	return func() error {
+		var errs []error
+		for _, n := range names {
+			_, err := w.ps(2*time.Minute, fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+if (Get-NetFirewallRule -Name '%[1]s' -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -Name '%[1]s' }`, n))
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
+	}, nil
+}
+
+func TestClaimRuleNames(t *testing.T) {
+	foreign := plainRule("OpenSSH-Server-In-TCP", "Allow", "22")
+	w, f := newFakeFirewall(t, blockRule(), foreign)
+	if remove, err := claimRuleNames(w, "free", BlockRuleName); err == nil || remove != nil {
+		t.Errorf("a machine with the block rule was claimed (%v)", err)
+	}
+	w, f = newFakeFirewall(t, foreign)
+	f.fail = "Get-NetFirewallRule"
+	if remove, err := claimRuleNames(w, BlockRuleName); err == nil || remove != nil {
+		t.Errorf("a firewall that cannot be read was claimed (%v)", err)
+	}
+	f.fail = ""
+	remove, err := claimRuleNames(w, BlockRuleName, "never made")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.repairRule(ruleWant); err != nil {
+		t.Fatal(err)
+	}
+	if err := remove(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.rules(); len(got) != 1 {
+		t.Errorf("rules left: %v, want the foreign one alone", got)
+	}
+	sameRule(t, f.rules()["OpenSSH-Server-In-TCP"], foreign)
+}
+
 // The real cmdlets, on GitHub's runner: elevated, thrown away after the job.
 // This is the only place where the texts meet a real firewall before the
 // VM's run, and it holds BlockRuleShape against what Windows really reads
-// back. Everywhere else it is skipped: a test never writes into a live
-// firewall.
+// back. Everywhere else it is skipped, a runner of our own included: a test
+// never writes into a live firewall.
 func TestBlockRuleOnTheRunnersFirewall(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") != "true" {
-		t.Skip("only on GitHub's ephemeral runner: it creates a firewall rule")
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		t.Skip("only on GitHub's own runner, which is thrown away: it creates a firewall rule")
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		t.Fatal("the runner is not elevated: this test did not run")
@@ -579,12 +932,15 @@ func TestBlockRuleOnTheRunnersFirewall(t *testing.T) {
 		}
 		return out
 	}
-	t.Cleanup(func() {
-		_, _ = w.ps(2*time.Minute, "Remove-NetFirewallRule -Name '"+BlockRuleName+"','"+foreign+"' -ErrorAction SilentlyContinue")
-	})
-	if _, err := w.ruleState(); err == nil {
-		t.Fatal("the runner already has the block rule")
+	remove, err := claimRuleNames(w, BlockRuleName, BlockRuleStandInName, foreign)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := remove(); err != nil {
+			t.Errorf("clean-up: %v", err)
+		}
+	})
 	run("New-NetFirewallRule -Name '" + foreign + "' -DisplayName 'x' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 -RemoteAddress 192.0.2.1 | Out-Null")
 
 	// Missing: created, in the shape BlockRuleShape says.
@@ -611,30 +967,50 @@ func TestBlockRuleOnTheRunnersFirewall(t *testing.T) {
 	// Narrowed in one way after the other: Windows takes each, each shows,
 	// and Repair takes them all off again in one call, back to the recorded
 	// baseline.
-	alias := run("(Get-NetAdapter | Select-Object -First 1).Name")
-	for _, half := range narrowings {
+	// Of the names Windows lists, it takes only those of an interface with an
+	// IP address on a rule; index 1 is the loopback, which every Windows has.
+	alias := run("(Get-NetIPInterface | Sort-Object InterfaceIndex | Select-Object -First 1).InterfaceAlias")
+	has := strings.Fields(run("(Get-Command Set-NetFirewallRule).Parameters.Keys"))
+	for i, group := range narrowings {
+		group = slices.DeleteFunc(slices.Clone(group), func(n narrowing) bool {
+			lacks := slices.Contains(newerProps, n.prop) && !slices.Contains(has, n.prop)
+			if lacks {
+				t.Logf("this Windows has no -%s", n.prop)
+			}
+			return lacks
+		})
 		var steps []string
-		for _, n := range half {
-			steps = append(steps, fmt.Sprintf("try { Set-NetFirewallRule -Name '%s' -%s '%s' -ErrorAction Stop; '%[2]s taken' } catch { '%[2]s refused: ' + ($_.Exception.Message -replace '\\s+', ' ') }\n",
-				BlockRuleName, n.prop, strings.Replace(n.value, anAlias, alias, 1))+fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
+		for _, n := range group {
+			value := n.value
+			if n.plain() == any(n.value) {
+				value = "'" + strings.Replace(n.value, anAlias, alias, 1) + "'"
+			}
+			steps = append(steps, fmt.Sprintf("try { Set-NetFirewallRule -Name '%s' -%s %s -ErrorAction Stop; '%[2]s taken' } catch { '%[2]s refused: ' + ($_.Exception.Message -replace '\\s+', ' ') }\n",
+				BlockRuleName, n.prop, value)+fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
 		}
 		lines := strings.Split(strings.ReplaceAll(run(strings.Join(steps, "\n")), "\r", ""), "\n")
-		if len(lines) != 2*len(half) {
+		if len(lines) != 2*len(group) {
 			t.Fatalf("%d lines, want two per narrowing:\n%s", len(lines), strings.Join(lines, "\n"))
 		}
 		last := baseline
-		for i, n := range half {
+		for i, n := range group {
 			r, err := parseRuleReading(lines[2*i+1])
 			if err != nil {
 				t.Fatal(err)
 			}
 			now := Fingerprint{BlockEnabled: r.Enabled, RuleShape: r.Shape, RuleRemote: r.Remote, OtherPort22Rules: r.Others}
-			if d := Compare(last, now); lines[2*i] != n.prop+" taken" || len(d) != 1 || d[0].Field != n.field {
-				t.Errorf("%s: drift %+v, want one on %s", lines[2*i], d, n.field)
+			if d := Compare(last, now); lines[2*i] != n.prop+" taken" || !driftsOn(d, n.field) {
+				t.Errorf("%s: drift %+v, want one on %q", lines[2*i], d, n.field)
 			}
 			last = now
 		}
-		if err := w.repairRule(baseline); err != nil {
+		if i == 0 {
+			// Once through Repair itself. Its other parts have no setup to
+			// restore here, so they may fail; the rule's part may not.
+			if err := w.Repair(baseline); err != nil && strings.Contains(err.Error(), "firewall: ") {
+				t.Fatalf("Repair: %v", err)
+			}
+		} else if err := w.repairRule(baseline); err != nil {
 			t.Fatalf("repair with the recorded baseline: %v", err)
 		}
 		if d := Compare(baseline, observedRule(t, w)); len(d) != 0 {
