@@ -3,8 +3,11 @@ package audit
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
+	"slices"
+	"strings"
 )
 
 // Status values for a Check result.
@@ -279,7 +282,22 @@ func installPython() error {
 // InstallUV installs uv for the current user with its own installer (docs.astral.sh/uv).
 func InstallUV() error {
 	name, args := uvInstallCommand(runtime.GOOS)
-	return runInstallCmd(name, args...)
+	cmd := exec.Command(name, args...)
+	cmd.Env = withoutPSModulePath(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w\n%s", name, err, out)
+	}
+	return nil
+}
+
+// withoutPSModulePath is env for a Windows PowerShell child. PowerShell 7 puts its own module folders in
+// PSModulePath, and a powershell.exe that inherits them through this program cannot load its own modules: uv's
+// installer then stops at Get-ExecutionPolicy. Without the variable powershell.exe uses its own folders.
+func withoutPSModulePath(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(name, "PSModulePath")
+	})
 }
 
 // uvInstallCommand: on Windows the installer refuses to run under the execution policy a new PC has (Restricted), so
