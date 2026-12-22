@@ -18,12 +18,15 @@ func runSetup(t *testing.T, f *fake, args map[string]string) (lines, error) {
 	t.Helper()
 	var out lines
 	now, sleep := testClock()
-	err := Setup{M: f, Key: f.key, Now: now, Sleep: sleep}.Run(context.Background(), args, herContext(), out.emit)
-	return out, err
+	x := Setup{M: f, Key: f.key, Now: now, Sleep: sleep}
+	if err := x.Prepare(context.Background(), args, herContext()); err != nil {
+		return out, err
+	}
+	return out, x.Run(context.Background(), args, herContext(), out.emit)
 }
 
-// A fresh machine: no OpenSSH server, no account, nothing of the gate. Setup does items 1 to 7, in an order that never
-// lets sshd run while port 22 is reachable, and reads every change back.
+// A fresh machine: no OpenSSH server, no account, nothing of the gate. Setup does items 1 to 7 without ever starting
+// sshd, and reads every change back.
 func TestSetupOnAFreshMachine(t *testing.T) {
 	f := newFake(t)
 	out, err := runSetup(t, f, setupArgs())
@@ -53,12 +56,16 @@ func TestSetupOnAFreshMachine(t *testing.T) {
 		}
 	}
 	before("Rule "+OpenSSHRule, "AddCapability")                         // the rule's state BEFORE the install
-	before("SetRuleEnabled "+OpenSSHRule+" false", "StartService sshd")  // the capability's allow-any rule off before sshd runs
-	before("CreateBlockRule", "StartService sshd")                       // the block rule on before sshd runs
+	before("AddCapability", "SetSshdStart disabled")                     // nothing can start sshd until the gate is there
+	before("SetSshdStart disabled", "SetSshdStart manual")               //
 	before("CreateGateService", "SetSshdStart manual "+gate.ServiceName) // sshd depends on a service that exists
+	before("PrepareTaskFolder "+TaskFolder, "RegisterTask "+TaskFolder)  // the guard never lies in a folder someone else made
 	before("RegisterTask "+TaskFolder, "Observe")                        // the baseline sees the guard task
 	before("SetSshdStart manual "+gate.ServiceName, "Observe")           // and sshd's dependency
 	before("WriteGateFile "+GateConfigFile, "StartService "+gate.ServiceName)
+	if f.called("StartService sshd") {
+		t.Errorf("setup started sshd: %v", f.calls)
+	}
 
 	rec, ok, err := loadRecord(f)
 	if err != nil || !ok {
@@ -155,8 +162,8 @@ func TestSetupAgainChangesNothing(t *testing.T) {
 // setup, the record says so, and the rule is still disabled.
 func TestSetupRecordsTheOpenSSHRuleAsFoundBefore(t *testing.T) {
 	f := newFake(t)
-	f.capInstalled = true
-	f.services[gate.SshdService] = ServiceState{Exists: true, StartType: "automatic"}
+	f.capState = CapInstalled
+	f.services[gate.SshdService] = ServiceState{Exists: true, StartType: "disabled"}
 	f.rules[OpenSSHRule] = RuleState{Exists: true, Enabled: true}
 	if _, err := runSetup(t, f, setupArgs()); err != nil {
 		t.Fatal(err)
@@ -165,7 +172,7 @@ func TestSetupRecordsTheOpenSSHRuleAsFoundBefore(t *testing.T) {
 	if rec.OpenSSHRuleBefore != ruleEnabled || rec.CapabilityAdded || f.rules[OpenSSHRule].Enabled {
 		t.Errorf("record %q, added %v; rule now enabled %v", rec.OpenSSHRuleBefore, rec.CapabilityAdded, f.rules[OpenSSHRule].Enabled)
 	}
-	if rec.SshdBefore == nil || rec.SshdBefore.StartType != "automatic" {
+	if rec.SshdBefore == nil || rec.SshdBefore.StartType != "disabled" {
 		t.Errorf("sshd before: %+v", rec.SshdBefore)
 	}
 }
@@ -223,9 +230,7 @@ func TestSetupRefusesAForeignSupportAccount(t *testing.T) {
 	f := newFake(t)
 	f.users[SupportUser] = "S-1-5-21-1111111111-2222222222-3333333333-1500"
 	_, err := runSetup(t, f, setupArgs())
-	if err == nil || !strings.Contains(err.Error(), "did not create") || f.called("CreateSupportUser") || f.called("AddAdministrator") {
-		t.Fatalf("err %v, calls %v", err, f.calls)
-	}
+	refusedWith(t, f, err, "konto")
 }
 
 func TestSetupOnAManagedPCLeavesTheAccountVisible(t *testing.T) {
@@ -256,8 +261,8 @@ func TestSetupPutsTheOriginalBackWhenSshdRefusesTheHead(t *testing.T) {
 func TestSetupStopsAtTheStepThatFails(t *testing.T) {
 	effects := map[string]string{
 		"ordner": "PrepareGateDir", "openssh": "AddCapability " + "OpenSSH.Server~~~~0.0.1.0", "sperrregel": "CreateBlockRule",
-		"konto": "CreateSupportUser", "hostkeys": "StartService sshd", "sshd_config": "WriteSSHFile " + SshdConfigFile,
-		"schluessel": "WriteSSHFile " + SupportKeysFile, "wirksam": "SshdEffective " + SupportUser, "shell": "SetDefaultShell " + `C:\Program Files\PowerShell\7\pwsh.exe`,
+		"konto": "CreateSupportUser", "hostkeys": "MakeHostKeys", "sshd_config": "WriteGateFile " + BaselineOrig,
+		"schluessel": "WriteSSHFile " + SupportKeysFile, "wirksam": "SshdEffective " + SupportUser + " 127.0.0.1", "shell": "SetDefaultShell " + `C:\Program Files\PowerShell\7\pwsh.exe`,
 		"dienst": "CreateGateService " + `C:\Program Files\Jules Solutions\jules-installer.exe`, "waechter": "RegisterTask " + TaskFolder + `\` + GuardTaskName,
 		"startmenue": "CreateShortcut", "sshd_dienst": "SetSshdStart manual " + gate.ServiceName, "tor": "StartService " + gate.ServiceName,
 	}
@@ -289,9 +294,9 @@ func TestSetupStopsAtTheStepThatFails(t *testing.T) {
 func TestSetupReadBackCatchesAnEffectThatDidNothing(t *testing.T) {
 	lies := map[string]string{
 		"openssh": "AddCapability", "sperrregel": "CreateBlockRule", "konto": "AddAdministrator",
-		"hostkeys": "StartService sshd", "sshd_config": "WriteSSHFile " + SshdConfigFile, "schluessel": "WriteSSHFile " + SupportKeysFile,
+		"hostkeys": "MakeHostKeys", "sshd_config": "WriteSSHFile " + SshdConfigFile, "schluessel": "WriteSSHFile " + SupportKeysFile,
 		"shell": "SetDefaultShell", "dienst": "CreateGateService", "waechter": "RegisterTask " + GuardTaskName,
-		"startmenue": "CreateShortcut", "sshd_dienst": "SetSshdStart", "tor": "StartService " + gate.ServiceName,
+		"startmenue": "CreateShortcut", "sshd_dienst": "SetSshdStart manual", "tor": "StartService " + gate.ServiceName,
 	}
 	for _, st := range SetupSteps {
 		lie, ok := lies[st.id]
@@ -337,10 +342,9 @@ func TestSetupValidate(t *testing.T) {
 
 // Prepare stops sshd before the gate: the program the gate runs from is replaced after it.
 func TestSetupPrepareStopsSshdThenTheGate(t *testing.T) {
-	f := newFake(t)
-	f.services[gate.SshdService] = ServiceState{Exists: true, Running: true}
-	f.services[gate.ServiceName] = ServiceState{Exists: true, Running: true}
-	if err := (Setup{M: f, Key: testKeyBlob(t)}).Prepare(context.Background(), nil, herContext()); err != nil {
+	f := installed(t)
+	f.open()
+	if err := (Setup{M: f, Key: f.key}).Prepare(context.Background(), nil, herContext()); err != nil {
 		t.Fatal(err)
 	}
 	if f.index("StopService sshd") < 0 || f.index("StopService sshd") > f.index("StopService "+gate.ServiceName) {
@@ -385,11 +389,11 @@ func TestSetupTurnsOnTheOpenSSHChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var c gate.Config
-	if err := json.Unmarshal(f.gateFiles[GateConfigFile], &c); err != nil || !c.Baseline.EventChannelEnabled || !f.called("EnableEventChannel") {
-		t.Fatalf("baseline channel %v, enabled called %v (%v)", c.Baseline.EventChannelEnabled, f.called("EnableEventChannel"), err)
+	if err := json.Unmarshal(f.gateFiles[GateConfigFile], &c); err != nil || !c.Baseline.EventChannelEnabled || !f.called("SetEventChannel true") {
+		t.Fatalf("baseline channel %v, enabled called %v (%v)", c.Baseline.EventChannelEnabled, f.called("SetEventChannel true"), err)
 	}
 	f = newFake(t)
-	f.channelOff, f.lie["EnableEventChannel"] = true, true
+	f.channelOff, f.lie["SetEventChannel"] = true, true
 	if _, err := runSetup(t, f, setupArgs()); err == nil || !strings.Contains(err.Error(), "step tor:") {
 		t.Fatalf("a channel that stays off passes: %v", err)
 	}

@@ -31,7 +31,7 @@ type remover struct {
 	now        func() time.Time
 }
 
-// RemoveElevated runs the removal: one administrator prompt, then the ten steps. It returns elevate.ErrCancelled when
+// RemoveElevated runs the removal: one administrator prompt, then the twelve steps. It returns elevate.ErrCancelled when
 // she cancels the prompt, ErrRemovalIncomplete (wrapped, with the failed steps) when a step failed, and nil when every
 // step is done or pending until the next boot (the window says so from the result's lines).
 func RemoveElevated(ctx context.Context) (elevate.StepResult, error) {
@@ -45,10 +45,10 @@ func RemoveElevated(ctx context.Context) (elevate.StepResult, error) {
 }
 
 // FinishesAtBoot reports whether a removal left something for the next boot (a Pending step: the profile of
-// jules-support, or files her open window still uses).
+// jules-support, or OpenSSH itself).
 func FinishesAtBoot(s elevate.StepResult) bool {
 	for _, l := range s.Lines {
-		if l.Kind == pendingKind {
+		if strings.HasSuffix(l.TextKey, atBoot) {
 			return true
 		}
 	}

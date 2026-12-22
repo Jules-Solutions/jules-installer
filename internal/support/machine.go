@@ -58,8 +58,9 @@ var ErrNoMachine = errors.New("the support gate exists on Windows only")
 // Machine is every effect and reading the setup and the removal need. Names of rules, services and tasks are passed in
 // by the caller; nothing selects a firewall rule by its display name.
 type Machine interface {
-	// Capability reads the OpenSSH server capability (OpenSSH.Server~~~~...): its full name and whether it is installed.
-	Capability() (name string, installed bool, err error)
+	// Capability reads the OpenSSH server capability (OpenSSH.Server~~~~...): its full name and its state in Windows' own
+	// words (CapInstalled, CapUninstallPending, or another).
+	Capability() (name, state string, err error)
 	AddCapability(name string) error
 	RemoveCapability(name string) error
 
@@ -69,6 +70,10 @@ type Machine interface {
 	// enabled.
 	CreateBlockRule() error
 	RemoveRule(name string) error
+	// FirewallOff lists the network profiles (Domain, Private, Public) whose firewall is off.
+	FirewallOff() ([]string, error)
+	// OtherPort22Rules lists the enabled inbound rules that allow TCP 22, other than OpenSSHRule and the block rule.
+	OtherPort22Rules() ([]string, error)
 
 	// User reads a local user account by name.
 	User(name string) (sid string, exists bool, err error)
@@ -94,11 +99,25 @@ type Machine interface {
 	WriteSSHFile(name string, b []byte, adminOnly bool) error
 	RemoveSSHFile(name string) error
 	SSHFileACL(name string) (FileACL, error)
+	// SSHDir lists the names in %ProgramData%\ssh and whether the folder is there. CheckSSHDir refuses it, changing nothing, when it is a
+	// link, belongs to someone other than the Administrators or SYSTEM, or holds something that does. PrepareSSHDir
+	// makes it, or takes it over after the same check, with a DACL that lets only SYSTEM and the Administrators write.
+	// Any user may create folders in %ProgramData%.
+	SSHDir() (names []string, exists bool, err error)
+	CheckSSHDir() error
+	PrepareSSHDir() error
+	// RemoveFromSSHDir removes one file or folder in it, RemoveSSHDir all of it.
+	RemoveFromSSHDir(name string) error
+	RemoveSSHDir() error
+	// StockSshdConfig is the sshd_config Windows ships beside sshd.exe.
+	StockSshdConfig() ([]byte, error)
 	HostKeysExist() (bool, error)
+	// MakeHostKeys makes the host keys without starting sshd.
+	MakeHostKeys() error
 	AdminGroupName() (string, error)
-	// SshdTest runs sshd -t; SshdEffective runs sshd -T -C user=<user>,host=localhost,addr=127.0.0.1.
+	// SshdTest runs sshd -t; SshdEffective runs sshd -T for a connection of user from addr.
 	SshdTest() error
-	SshdEffective(user string) (Effective, error)
+	SshdEffective(user, addr string) (Effective, error)
 
 	Service(name string) (ServiceState, error)
 	StartService(name string) error
@@ -125,13 +144,20 @@ type Machine interface {
 	// SYSTEM plus Administrators, refusing a planted folder.
 	PrepareGateDir() error
 	GateFile(name string) (b []byte, exists bool, err error)
+	// WriteGateFile is on the disk when it returns.
 	WriteGateFile(name string, b []byte) error
-	RenameGateFile(from, to string) error
+	GateDirExists() (bool, error)
+	RemoveGateDir() error
+	// ClearRuns removes the results of earlier elevated runs. The running one writes its own after it.
+	ClearRuns() error
 
+	// PrepareTaskFolder makes the folder anew, whatever was in it, with a DACL that lets only SYSTEM and the
+	// Administrators in: any signed-in user may create a folder and tasks below the scheduler's root.
+	PrepareTaskFolder(folder string) error
 	RegisterTask(folder, name, xml string) error
-	// Tasks lists the tasks in a folder; a missing folder has none.
-	Tasks(folder string) ([]string, error)
-	DeleteTask(folder, name string) error
+	// Tasks lists the tasks in a folder and whether the folder is there.
+	Tasks(folder string) (names []string, exists bool, err error)
+	// DeleteTaskFolder removes the folder with everything in it.
 	DeleteTaskFolder(folder string) error
 	TaskExists(folder, name string) (bool, error)
 
@@ -144,25 +170,32 @@ type Machine interface {
 
 	// Observe reads the gate's tamper fingerprint as the gate service will, its binary being exe.
 	Observe(exe string) (gate.Fingerprint, error)
-	// EnableEventChannel enables OpenSSH/Operational, the gate's witness of every login (the gate goes deaf and
+	// EventChannel reads and SetEventChannel turns OpenSSH/Operational on or off: the gate's witness of every login (the gate goes deaf and
 	// closes without it).
-	EnableEventChannel() error
+	EventChannel() (on bool, err error)
+	SetEventChannel(on bool) error
 	// GateStatus asks the running gate over its pipe; GateRemove sends "remove" (it closes and locks).
 	GateStatus() (gate.Response, error)
 	GateRemove() (gate.Response, error)
 	SupportProcesses() (int, error)
 	EndSupportProcesses() error
 
-	// HerGateDir is the folder the gate's parts in a user's session write to, <profile>\AppData\Local\JulesSolutions\gate
-	// (her helper's log, the Start-menu window's WebView2 folder); exists is false when it is absent. A link on the
-	// way from the profile folder to it refuses: the removal never follows a link out of her profile.
-	HerGateDir(profile string) (dir string, exists bool, err error)
-	// RemoveTree removes a HerGateDir folder and everything in it without following a link (a link is removed, not
-	// what it points to). What is in use (the window's WebView2 files while the window runs) is marked for deletion at
-	// the next boot and listed in pending.
-	RemoveTree(dir string) (pending []string, err error)
-	// DeletesAtBoot lists the paths Windows deletes at the next boot (PendingFileRenameOperations).
-	DeletesAtBoot() ([]string, error)
+	// RemoveHerFiles removes the folder the gate's parts in a user's session write to,
+	// <profile>\AppData\Local\JulesSolutions\gate (her helper's log, the Start-menu window's WebView2 folder), and
+	// everything in it. It never leaves the profile folder, whatever links are in it or are put there while it runs.
+	RemoveHerFiles(profile string) (HerFiles, error)
+}
+
+// The capability's states that setup and removal tell apart (Get-WindowsCapability's State, never translated).
+const (
+	CapInstalled        = "Installed"
+	CapUninstallPending = "UninstallPending" // Windows finishes it at the next restart
+)
+
+// HerFiles is what RemoveHerFiles met in one profile.
+type HerFiles struct {
+	Found bool // the folder was there
+	InUse bool // a program holds files in it, so not everything went
 }
 
 // ShortcutState is the Start-menu entry as read back.

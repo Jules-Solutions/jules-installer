@@ -614,8 +614,8 @@ du = "**Ehrlich gesagt:** Mit diesen Rechten könnte er auch die Fernwartung sel
 sie = "**Ehrlich gesagt:** Mit diesen Rechten könnte er auch die Fernwartung selbst verändern. Das Programm prüft nach jeder Verbindung, ob sich daran etwas geändert hat, und zeigt es Ihnen."
 
 [einverstanden.fernwartung.verlauf]
-du = "**Verlauf und Abschalten:** Jede Verbindung wird mit Datum und Dauer aufgeschrieben. Mit **Fernwartung entfernen** ist alles weg."
-sie = "**Verlauf und Abschalten:** Jede Verbindung wird mit Datum und Dauer aufgeschrieben. Mit **Fernwartung entfernen** ist alles weg."
+du = "**Verlauf und Abschalten:** Jede Verbindung wird mit Datum und Dauer aufgeschrieben. Mit **Fernwartung entfernen** verschwindet alles, was zur Fernwartung gehört, auch der Verlauf. Auf dem PC bleiben nur das Installationsprogramm, PowerShell 7 und ein SSH-Dienst, der schon vorher da war."
+sie = "**Verlauf und Abschalten:** Jede Verbindung wird mit Datum und Dauer aufgeschrieben. Mit **Fernwartung entfernen** verschwindet alles, was zur Fernwartung gehört, auch der Verlauf. Auf dem PC bleiben nur das Installationsprogramm, PowerShell 7 und ein SSH-Dienst, der schon vorher da war."
 
 [einverstanden.fernwartung.staendig_offen]
 du = "**Der Zugang ist immer offen** für Jules, auch wenn du nichts klickst. Du kannst ihn jederzeit auf «nur auf Anfrage» stellen."
@@ -1380,8 +1380,8 @@ du = "Das Konto jules-support ist schon da."
 sie = "Das Konto jules-support ist schon da."
 
 [engine.support.hostkeys.eingerichtet]
-du = "Der SSH-Dienst hat seine Schlüssel erzeugt, bei geschlossenem Zugang."
-sie = "Der SSH-Dienst hat seine Schlüssel erzeugt, bei geschlossenem Zugang."
+du = "Die Schlüssel für den SSH-Dienst sind erzeugt, ohne ihn zu starten."
+sie = "Die Schlüssel für den SSH-Dienst sind erzeugt, ohne ihn zu starten."
 
 [engine.support.hostkeys.vorhanden]
 du = "Die Schlüssel des SSH-Diensts sind schon da."
@@ -1428,8 +1428,8 @@ du = "Der Dienst «Jules Fernwartung» ist schon eingerichtet."
 sie = "Der Dienst «Jules Fernwartung» ist schon eingerichtet."
 
 [engine.support.waechter.eingerichtet]
-du = "Der Wächter ist eingerichtet: Er prüft jede Minute, ob der Zugang noch so ist, wie du ihn eingestellt hast."
-sie = "Der Wächter ist eingerichtet: Er prüft jede Minute, ob der Zugang noch so ist, wie Sie ihn eingestellt haben."
+du = "Der Wächter ist eingerichtet: Er prüft jede Minute, ob die Fernwartung noch antwortet, und schliesst sonst den Zugang."
+sie = "Der Wächter ist eingerichtet: Er prüft jede Minute, ob die Fernwartung noch antwortet, und schliesst sonst den Zugang."
 
 [engine.support.waechter.vorhanden]
 du = "Der Wächter ist schon eingerichtet."
@@ -1459,6 +1459,30 @@ sie = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis Sie Jules herein
 du = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis du Jules hereinlässt."
 sie = "Die Fernwartung ist eingerichtet. Der Zugang ist zu, bis Sie Jules hereinlassen."
 
+[engine.support.abgelehnt.konto]
+du = "Auf diesem PC gibt es schon ein Konto jules-support, das nicht von dieser Einrichtung stammt. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
+sie = "Auf diesem PC gibt es schon ein Konto jules-support, das nicht von dieser Einrichtung stammt. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
+
+[engine.support.abgelehnt.kontoname]
+du = "Der Name des Windows-Kontos enthält ein Zeichen, mit dem der SSH-Dienst nicht umgehen kann, zum Beispiel ein Komma. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
+sie = "Der Name des Windows-Kontos enthält ein Zeichen, mit dem der SSH-Dienst nicht umgehen kann, zum Beispiel ein Komma. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
+
+[engine.support.abgelehnt.ssh_laeuft]
+du = "Auf diesem PC ist schon ein eigener SSH-Dienst in Betrieb. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
+sie = "Auf diesem PC ist schon ein eigener SSH-Dienst in Betrieb. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
+
+[engine.support.abgelehnt.ssh_ordner]
+du = "Der Ordner für die Einstellungen des SSH-Diensts lässt sich von anderen Programmen verändern. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
+sie = "Der Ordner für die Einstellungen des SSH-Diensts lässt sich von anderen Programmen verändern. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
+
+[engine.support.abgelehnt.firewall_aus]
+du = "Die Firewall von Windows ist ausgeschaltet. Ohne sie bliebe der Zugang nicht sicher zu. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
+sie = "Die Firewall von Windows ist ausgeschaltet. Ohne sie bliebe der Zugang nicht sicher zu. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
+
+[engine.support.abgelehnt.firewall_regel]
+du = "Eine andere Firewall-Regel lässt den SSH-Zugang offen: {regel}. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
+sie = "Eine andere Firewall-Regel lässt den SSH-Zugang offen: {regel}. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
+
 [engine.support_entfernen.1.erledigt]
 du = "Der Zugang ist zu."
 sie = "Der Zugang ist zu."
@@ -1482,6 +1506,10 @@ sie = "Das Konto jules-support und sein Profil sind entfernt."
 [engine.support_entfernen.3.nichts]
 du = "Es gab kein Konto jules-support zu entfernen."
 sie = "Es gab kein Konto jules-support zu entfernen."
+
+[engine.support_entfernen.3.bleibt]
+du = "Das Konto jules-support bleibt: Diese Einrichtung hat es nicht angelegt."
+sie = "Das Konto jules-support bleibt: Diese Einrichtung hat es nicht angelegt."
 
 [engine.support_entfernen.4.erledigt]
 du = "Der Schlüssel von Jules ist entfernt."
@@ -1536,8 +1564,16 @@ du = "Der SSH-Dienst von Windows ist deinstalliert."
 sie = "Der SSH-Dienst von Windows ist deinstalliert."
 
 [engine.support_entfernen.10.nichts]
-du = "Der SSH-Dienst von Windows bleibt: Er war schon vor der Fernwartung installiert."
-sie = "Der SSH-Dienst von Windows bleibt: Er war schon vor der Fernwartung installiert."
+du = "Es gab keinen SSH-Dienst von Windows zu deinstallieren."
+sie = "Es gab keinen SSH-Dienst von Windows zu deinstallieren."
+
+[engine.support_entfernen.10.bleibt]
+du = "Der SSH-Dienst von Windows bleibt installiert."
+sie = "Der SSH-Dienst von Windows bleibt installiert."
+
+[engine.support_entfernen.10.beim_neustart]
+du = "Windows deinstalliert den SSH-Dienst beim nächsten Neustart. Bis dahin ist er ausgeschaltet."
+sie = "Windows deinstalliert den SSH-Dienst beim nächsten Neustart. Bis dahin ist er ausgeschaltet."
 
 [engine.support_entfernen.11.erledigt]
 du = "Das Protokoll und die Fensterdaten der Fernwartung in den Benutzerprofilen sind entfernt."
@@ -1547,9 +1583,17 @@ sie = "Das Protokoll und die Fensterdaten der Fernwartung in den Benutzerprofile
 du = "In den Benutzerprofilen lagen keine Dateien der Fernwartung."
 sie = "In den Benutzerprofilen lagen keine Dateien der Fernwartung."
 
-[engine.support_entfernen.11.beim_neustart]
-du = "Die Dateien der Fernwartung in den Benutzerprofilen sind entfernt; was das offene Fenster noch braucht, wird beim nächsten Neustart gelöscht."
-sie = "Die Dateien der Fernwartung in den Benutzerprofilen sind entfernt; was das offene Fenster noch braucht, wird beim nächsten Neustart gelöscht."
+[engine.support_entfernen.11.beim_schliessen]
+du = "Die Dateien der Fernwartung in den Benutzerprofilen sind entfernt. Was das offene Fenster noch braucht, löscht es, wenn es geschlossen wird."
+sie = "Die Dateien der Fernwartung in den Benutzerprofilen sind entfernt. Was das offene Fenster noch braucht, löscht es, wenn es geschlossen wird."
+
+[engine.support_entfernen.12.erledigt]
+du = "Der Ordner der Fernwartung mit Verlauf, Protokoll und Sicherungen ist entfernt."
+sie = "Der Ordner der Fernwartung mit Verlauf, Protokoll und Sicherungen ist entfernt."
+
+[engine.support_entfernen.12.nichts]
+du = "Es gab keinen Ordner der Fernwartung zu entfernen."
+sie = "Es gab keinen Ordner der Fernwartung zu entfernen."
 
 [engine.support_entfernen.3.beim_neustart]
 du = "Das Konto jules-support ist entfernt. Sein Profil wird beim nächsten Neustart gelöscht."
@@ -1680,6 +1724,10 @@ sie = "Entfernen"
 [gate.fenster.entfernt]
 du = "Die Fernwartung ist **entfernt**. Jules kann sich nicht mehr verbinden. Du kannst dieses Fenster schliessen."
 sie = "Die Fernwartung ist **entfernt**. Jules kann sich nicht mehr verbinden. Sie können dieses Fenster schliessen."
+
+[gate.fenster.entfernt_bleibt]
+du = "Auf dem PC bleiben nur das Installationsprogramm mit dem Ergebnis dieser Entfernung, PowerShell 7 und ein SSH-Dienst, der schon vorher da war."
+sie = "Auf dem PC bleiben nur das Installationsprogramm mit dem Ergebnis dieser Entfernung, PowerShell 7 und ein SSH-Dienst, der schon vorher da war."
 
 [gate.fenster.entfernt_neustart]
 du = "Ein kleiner Rest wird beim nächsten Neustart gelöscht. Du musst dafür nichts tun."

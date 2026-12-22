@@ -50,7 +50,7 @@ func TestDispatchSubcommandWindow(t *testing.T) {
 		t.Fatalf("gate window: handled %t code %d removal wired %t", handled, code, remove != nil)
 	}
 
-	// The line kinds of the removal are pinned in internal/support (TestFinishesAtBoot).
+	// The lines of the removal are pinned in internal/support (TestFinishesAtBoot).
 	var failed elevate.StepResult
 	broken := errors.New("steps 7: x")
 	for _, c := range []struct {
@@ -62,7 +62,7 @@ func TestDispatchSubcommandWindow(t *testing.T) {
 		ok       bool
 	}{
 		{"done", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "check"}}}, nil, false, false, true},
-		{"a rest at the next boot", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "note"}}}, nil, true, false, true},
+		{"a rest at the next boot", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "note", TextKey: "engine.support_entfernen.3.beim_neustart"}}}, nil, true, false, true},
 		{"cancelled", failed, elevate.ErrCancelled, false, true, false},
 		{"failed", failed, broken, false, false, false},
 	} {

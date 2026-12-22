@@ -64,7 +64,7 @@ func TestApplyHeadOnTheStockConfig(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(s, "\r\n"), "\r\n")
 	// the head as the design names it (support-gate.md, Machine setup 3; KbdInteractiveAuthentication from P2)
 	want := []string{HeadBegin, "AllowUsers jules-support", "PubkeyAuthentication yes", "PasswordAuthentication no",
-		"KbdInteractiveAuthentication no", "DisableForwarding yes", HeadEnd}
+		"KbdInteractiveAuthentication no", "ChallengeResponseAuthentication no", "DisableForwarding yes", HeadEnd}
 	for i, w := range want {
 		if lines[i] != w {
 			t.Fatalf("line %d %q, want %q", i, lines[i], w)
@@ -199,6 +199,17 @@ func TestEmittedKeysAreInTheCatalog(t *testing.T) {
 	for _, k := range keys {
 		if !c.EngineKeyKnown(i18n.Key(k)) {
 			t.Errorf("%s is not in the catalog", k)
+		}
+	}
+	for _, k := range RefusedKeys {
+		l := (&Refused{Key: k, Args: map[string]string{"regel": "My SSH"}}).Line()
+		if k != "firewall_regel" {
+			l.Args = nil // no other refusal names anything
+		}
+		for _, a := range []i18n.Address{i18n.Du, i18n.Sie} {
+			if text, err := c.For(a).EngineText(l.ID, i18n.Key(l.TextKey), l.Args); err != nil || strings.Contains(text, "My SSH") != (k == "firewall_regel") {
+				t.Errorf("%s (%s): %q %v", k, a, text, err)
+			}
 		}
 	}
 	if c.EngineKeyKnown(i18n.Key("engine.support.nicht_da.eingerichtet")) {

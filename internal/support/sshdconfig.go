@@ -32,20 +32,28 @@ const (
 )
 
 // HeadDirectives are the global lines of the head, in order. KbdInteractiveAuthentication no: P2 found keyboard-
-// interactive still offered (ruling 5 on t30b).
+// interactive still offered (ruling 5 on t30b). ChallengeResponseAuthentication no: Windows' OpenSSH 8.x turns
+// keyboard-interactive on again while that one is on, its default; from 8.7 it is another name for the same setting.
 var HeadDirectives = []string{
 	"AllowUsers " + SupportUser,
 	"PubkeyAuthentication yes",
 	"PasswordAuthentication no",
 	"KbdInteractiveAuthentication no",
+	"ChallengeResponseAuthentication no",
 	"DisableForwarding yes",
 }
 
 var (
-	matchLine     = regexp.MustCompile(`(?i)^\s*Match\s`)
-	allowUserLine = regexp.MustCompile(`(?i)^\s*AllowUsers\s`)
+	// sshd takes "Keyword value" and "Keyword=value" alike.
+	matchLine     = regexp.MustCompile(`(?i)^\s*Match[\s=]`)
+	allowUserLine = regexp.MustCompile(`(?i)^\s*AllowUsers[\s=]`)
 	groupName     = regexp.MustCompile(`^[^\x00-\x1f"#]+$`)
 )
+
+// hasHead reports whether a file holds the head, or the part of it before the first Match line.
+func hasHead(cfg []byte) bool {
+	return bytes.Contains(cfg, []byte(HeadBegin)) || bytes.Contains(cfg, []byte(MatchBegin))
+}
 
 // ApplyHead returns the original sshd_config with the head: the global part first, the Match block for jules-support
 // before the first Match line (or, in a file without one, at the end together with the administrators' block), and
@@ -57,7 +65,7 @@ func ApplyHead(orig []byte, adminGroup string) ([]byte, error) {
 		return nil, fmt.Errorf("the Administrators group's name %q cannot go into sshd_config", adminGroup)
 	}
 	text := string(bytes.TrimPrefix(orig, []byte("\xef\xbb\xbf")))
-	if strings.Contains(text, HeadBegin) || strings.Contains(text, MatchBegin) {
+	if hasHead(orig) {
 		return nil, fmt.Errorf("sshd_config already holds the Jules Fernwartung head: the original is the backup, not this file")
 	}
 	nl := "\n"
@@ -129,12 +137,28 @@ func (e Effective) one(k string) string {
 	return ""
 }
 
+// ConnectionAddrs are the addresses sshd's effective settings are read for: this PC itself, and one of the tailnet's in
+// each family (BlockRemote). A Match Address block may hold for the tailnet alone, and 127.0.0.1 would not show it.
+var ConnectionAddrs = []string{"127.0.0.1", "100.64.0.1", "fd7a:115c:a1e0::1"}
+
+// CheckSSHUserName refuses a Windows account name that sshd -T cannot be asked about: sshd splits its question at
+// commas. Spaces, umlauts and apostrophes are fine, and common in local accounts.
+func CheckSSHUserName(name string) error {
+	bad := func(r rune) bool { return r < ' ' || r == 0x7f || r == ',' || r == '"' }
+	if name == "" || strings.ContainsFunc(name, bad) {
+		return fmt.Errorf("the account name %q has a character sshd cannot be asked about (a comma, a quotation mark or a control character)", name)
+	}
+	return nil
+}
+
 // CheckSupportEffective is the read-back of the head for jules-support (the definition of done of t32: sshd -T -C
-// user=jules-support shows the ProgramData key file and disableforwarding yes): only jules-support is allowed, keys
-// only, no forwarding, and the key file is jules_support_authorized_keys in %ProgramData%\ssh.
+// user=jules-support shows the ProgramData key file and disableforwarding yes): port 22 alone, only jules-support is
+// allowed, keys only, no forwarding, the key file is jules_support_authorized_keys in %ProgramData%\ssh, and nothing
+// beside that file opens the account. The block rule, the gate's watch and her banner know port 22 only.
 func CheckSupportEffective(e Effective) error {
 	var bad []string
 	want := map[string]string{
+		"port":                         "22",
 		"allowusers":                   SupportUser,
 		"pubkeyauthentication":         "yes",
 		"passwordauthentication":       "no",
@@ -144,6 +168,23 @@ func CheckSupportEffective(e Effective) error {
 	for _, k := range sortedKeys(want) {
 		if got := strings.ToLower(e.one(k)); got != want[k] {
 			bad = append(bad, fmt.Sprintf("%s %q, want %q", k, strings.Join(e[k], " | "), want[k]))
+		}
+	}
+	// a certificate authority or a key command would be a second key; the rest would change who gets in or what runs
+	for _, k := range []string{"trustedusercakeys", "authorizedkeyscommand", "authorizedprincipalsfile",
+		"authorizedprincipalscommand", "forcecommand", "chrootdirectory", "denyusers", "denygroups", "allowgroups"} {
+		if v := strings.Join(e[k], " | "); v != "" && !strings.EqualFold(v, "none") {
+			bad = append(bad, fmt.Sprintf("%s %q, want none", k, v))
+		}
+	}
+	for _, k := range []string{"hostbasedauthentication", "gssapiauthentication", "kerberosauthentication", "permitemptypasswords"} {
+		if v := strings.Join(e[k], " | "); v != "" && !strings.EqualFold(v, "no") {
+			bad = append(bad, fmt.Sprintf("%s %q, want no", k, v))
+		}
+	}
+	for _, a := range e["listenaddress"] { // "ListenAddress 0.0.0.0:2222" is another port, whatever Port says
+		if !strings.HasSuffix(a, ":22") {
+			bad = append(bad, fmt.Sprintf("listenaddress %q, want port 22", a))
 		}
 	}
 	akf := e.one("authorizedkeysfile")

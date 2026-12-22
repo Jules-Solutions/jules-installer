@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,8 +67,24 @@ const (
 	openSSHKey       = `SOFTWARE\OpenSSH`
 	adminOnlySDDL    = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
 	gateDirSDDL      = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-	shortcutName     = "Jules Fernwartung.lnk"
+	// sshDirSDDL is the DACL Windows' own OpenSSH gives %ProgramData%\ssh: every user may read, only SYSTEM and the
+	// Administrators may write.
+	sshDirSDDL  = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;AU)"
+	sshDirDepth = 2 // the files, and what is in logs
+
+	// taskFolderSDDL: the gate's task folder. Below the root, Windows lets every signed-in user create tasks.
+	taskFolderSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+	shortcutName = "Jules Fernwartung.lnk"
 )
+
+// drainWait bounds the wait for the rest of a program's output once it has ended or was stopped. On a PC under full
+// load the output can lag behind the program's end by more than a second.
+const drainWait = 15 * time.Second
+
+// psHead comes before every script. Progress records off (ps). The answer in UTF-8: without it PowerShell writes in the
+// console's OEM code page (850 on a German Windows), and a name such as «Jules Fernwartung Wächter» comes back garbled.
+const psHead = "$ProgressPreference = 'SilentlyContinue'\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\n"
 
 // ps runs one inline command and returns its output.
 func ps(timeout time.Duration, script string) (string, error) {
@@ -80,9 +97,9 @@ func ps(timeout time.Duration, script string) (string, error) {
 	// Progress records off: without a console, PowerShell writes them to stderr as CLIXML ("Preparing modules for
 	// first use" on a fresh machine).
 	cmd := exec.CommandContext(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
-		EncodeCommand("$ProgressPreference = 'SilentlyContinue'\n"+script))
+		EncodeCommand(psHead+script))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = drainWait
 	// The answer is stdout alone; stderr (errors, warnings, any CLIXML) only explains a failure.
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -101,27 +118,31 @@ func ps(timeout time.Duration, script string) (string, error) {
 	return s, nil
 }
 
+// psQuotes are the characters PowerShell takes for a single quote: the ASCII one and the four typographic ones. Each
+// ends a single-quoted text, and each stands for itself when it is doubled.
+var psQuotes = strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201a", "\u201a\u201a", "\u201b", "\u201b\u201b")
+
 // quote is a PowerShell single-quoted literal.
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+func quote(s string) string { return "'" + psQuotes.Replace(s) + "'" }
 
 // --- the capability -------------------------------------------------------------------------------------------------
 
 var capabilityName = regexp.MustCompile(`^OpenSSH\.Server~~~~[0-9.]+$`)
 
-func (winMachine) Capability() (string, bool, error) {
+func (winMachine) Capability() (string, string, error) {
 	out, err := ps(psRead, `$c = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' -ErrorAction Stop | Select-Object -First 1
 if (-not $c) { 'none' } else { "$($c.Name)|$($c.State)" }`)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	if out == "none" {
-		return "", false, errors.New("this Windows offers no OpenSSH server capability (a managed update source?)")
+		return "", "", errors.New("this Windows offers no OpenSSH server capability (a managed update source?)")
 	}
 	name, state, _ := strings.Cut(lastLine(out), "|")
-	if !capabilityName.MatchString(name) {
-		return "", false, fmt.Errorf("the capability reads as %q", out)
+	if !capabilityName.MatchString(name) || state == "" {
+		return "", "", fmt.Errorf("the capability reads as %q", out)
 	}
-	return name, state == "Installed", nil
+	return name, state, nil
 }
 
 func capabilityScript(verb, name string) (string, error) {
@@ -182,20 +203,62 @@ func parseRule(s string) (RuleState, error) {
 	return RuleState{Exists: raw.Exists, Enabled: raw.Enabled, Shape: raw.Shape, Remote: remote}, nil
 }
 
-func (winMachine) SetRuleEnabled(name string, enabled bool) error {
-	if _, err := gate.RuleReadScript(name); err != nil {
-		return err
+func (winMachine) FirewallOff() ([]string, error) {
+	out, err := ps(psRead, gate.FirewallOffScript)
+	if err != nil {
+		return nil, err
 	}
+	return parseFirewallOff(lastLine(out))
+}
+
+func parseFirewallOff(s string) ([]string, error) {
+	var raw struct {
+		Read int             `json:"read"`
+		Off  json.RawMessage `json:"off"`
+	}
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return nil, fmt.Errorf("the firewall's profiles read as %q: %w", s, err)
+	}
+	if raw.Read != 3 {
+		return nil, fmt.Errorf("%d firewall profiles read, want 3 (domain, private, public)", raw.Read)
+	}
+	return gate.ParseNames(raw.Off)
+}
+
+func (winMachine) OtherPort22Rules() ([]string, error) {
+	s, err := gate.OtherPort22Script(OpenSSHRule, gate.BlockRuleName)
+	if err != nil {
+		return nil, err
+	}
+	out, err := ps(psRead, s)
+	if err != nil {
+		return nil, err
+	}
+	return gate.ParseNames([]byte(lastLine(out)))
+}
+
+// ruleEnabledScript turns the rule name on or off.
+func ruleEnabledScript(name string, enabled bool) string {
 	state := "False"
 	if enabled {
 		state = "True"
 	}
-	_, err := ps(psEffect, fmt.Sprintf("Set-NetFirewallRule -Name %s -Enabled %s -ErrorAction Stop", quote(name), state))
+	return fmt.Sprintf("Set-NetFirewallRule -Name %s -Enabled %s -ErrorAction Stop", quote(name), state)
+}
+
+func (winMachine) SetRuleEnabled(name string, enabled bool) error {
+	if _, err := gate.RuleReadScript(name); err != nil {
+		return err
+	}
+	_, err := ps(psEffect, ruleEnabledScript(name, enabled))
 	return err
 }
 
+// createBlockRuleScript makes the block rule, enabled.
+func createBlockRuleScript() (string, error) { return gate.BlockRuleScript(BlockRemote, true) }
+
 func (winMachine) CreateBlockRule() error {
-	s, err := gate.BlockRuleScript(BlockRemote, true)
+	s, err := createBlockRuleScript()
 	if err != nil {
 		return err
 	}
@@ -243,8 +306,8 @@ type userInfo1 struct {
 	ScriptPath  *uint16
 }
 
-// randomPassword is 48 characters from 32 random bytes, plus one of each class Windows' complexity rule asks for. It
-// lives in memory only and is overwritten after use.
+// randomPassword is the 43 characters of 32 random bytes in base64, plus one of each class Windows' complexity rule asks
+// for. It lives in memory only and is overwritten after use.
 func randomPassword() ([]uint16, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -433,17 +496,104 @@ func (winMachine) ProfileExists(sid string) (bool, error) {
 
 // --- %ProgramData%\ssh and sshd ------------------------------------------------------------------------------------
 
+func sshDir() (string, error) {
+	pd, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(pd, "ssh"), nil
+}
+
 func sshPath(name string) (string, error) {
 	switch name {
 	case SshdConfigFile, SupportKeysFile, AdminKeysFile:
 	default:
 		return "", fmt.Errorf("%q is not a file setup writes in %%ProgramData%%\\ssh", name)
 	}
-	pd, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	dir, err := sshDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(pd, "ssh", name), nil
+	return filepath.Join(dir, name), nil
+}
+
+func (winMachine) SSHDir() ([]string, bool, error) {
+	dir, err := sshDir()
+	if err != nil {
+		return nil, false, err
+	}
+	return dirNames(dir)
+}
+
+// dirNames lists what is in dir and whether dir is there.
+func dirNames(dir string) ([]string, bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names, true, nil
+}
+
+// exists reports whether something is at p, a link itself included.
+func exists(p string) (bool, error) {
+	_, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (winMachine) CheckSSHDir() error {
+	dir, err := sshDir()
+	if err != nil {
+		return err
+	}
+	return elevate.CheckDir(dir, sshDirDepth)
+}
+
+func (winMachine) PrepareSSHDir() error {
+	dir, err := sshDir()
+	if err != nil {
+		return err
+	}
+	if err := elevate.SecureDir(dir, sshDirSDDL); err != nil {
+		return err
+	}
+	return elevate.CheckTree(dir, sshDirDepth)
+}
+
+func (winMachine) RemoveFromSSHDir(name string) error {
+	dir, err := sshDir()
+	if err != nil {
+		return err
+	}
+	return removeAdminDir(dir, name)
+}
+
+func (winMachine) RemoveSSHDir() error {
+	dir, err := sshDir()
+	if err != nil {
+		return err
+	}
+	return removeAdminDir(filepath.Dir(dir), filepath.Base(dir))
+}
+
+// removeAdminDir removes the entry name and everything in it from parent, through a handle on parent that no link inside can
+// lead out of.
+func removeAdminDir(parent, name string) error {
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.RemoveAll(name)
 }
 
 func (winMachine) SSHFile(name string) ([]byte, bool, error) {
@@ -459,35 +609,68 @@ func (winMachine) SSHFile(name string) ([]byte, bool, error) {
 }
 
 // writeAtomic writes b next to p and renames it into place; sddl, when set, is given to the new file first, so it
-// never exists at p with another DACL.
+// never exists at p with another DACL. Both the bytes and the rename are on the disk when it returns: setup's record
+// must survive a power cut in the step it announces.
 func writeAtomic(p string, b []byte, sddl string) error {
 	tmp := p + ".jules-new"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if sddl != "" {
-		sd, err := windows.SecurityDescriptorFromString(sddl)
-		if err == nil {
-			var owner *windows.SID
-			var dacl *windows.ACL
-			if owner, _, err = sd.Owner(); err == nil {
-				if dacl, _, err = sd.DACL(); err == nil {
-					err = windows.SetNamedSecurityInfo(tmp, windows.SE_FILE_OBJECT,
-						windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-						owner, nil, dacl, nil)
-				}
-			}
-		}
-		if err != nil {
-			os.Remove(tmp)
-			return fmt.Errorf("the DACL of %s: %w", p, err)
-		}
-	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := writeSynced(tmp, b); err != nil {
 		os.Remove(tmp)
 		return err
 	}
+	if sddl != "" {
+		if err := setSDDL(tmp, sddl); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+	}
+	from, err := windows.UTF16PtrFromString(tmp)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("rename to %s: %w", p, err)
+	}
 	return nil
+}
+
+// setSDDL gives the file at p the owner and the protected DACL of sddl.
+func setSDDL(p, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	if err := windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		owner, nil, dacl, nil); err != nil {
+		return fmt.Errorf("the owner and DACL of %s: %w", p, err)
+	}
+	return nil
+}
+
+// writeSynced writes b to a new or emptied file at p and flushes it to the disk.
+func writeSynced(p string, b []byte) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 func (winMachine) WriteSSHFile(name string, b []byte, adminOnly bool) error {
@@ -518,10 +701,19 @@ func (winMachine) SSHFileACL(name string) (FileACL, error) {
 	if err != nil {
 		return FileACL{}, err
 	}
+	return fileACL(p)
+}
+
+// fileACL reads who owns the file at p and who is granted access to it.
+func fileACL(p string) (FileACL, error) {
 	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return FileACL{}, err
 	}
+	return aclOf(sd)
+}
+
+func aclOf(sd *windows.SECURITY_DESCRIPTOR) (FileACL, error) {
 	var a FileACL
 	owner, _, err := sd.Owner()
 	if err != nil {
@@ -570,6 +762,47 @@ func (winMachine) HostKeysExist() (bool, error) {
 	return err == nil, err
 }
 
+// StockSshdConfig is the sshd_config Windows ships beside sshd.exe, the one sshd copies into place at its first start.
+func (winMachine) StockSshdConfig() ([]byte, error) {
+	exe, err := sshdExe()
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(filepath.Dir(exe), "sshd_config_default"))
+}
+
+// hostKeyFile: a private host key as ssh-keygen -A names it.
+var hostKeyFile = regexp.MustCompile(`^ssh_host_[a-z0-9]+_key$`)
+
+// MakeHostKeys runs ssh-keygen -A, which is what sshd's own first start runs, without the service and so without a
+// port. The keys then get the owner and the DACL sshd asks of a private key: made by an elevated administrator, they
+// would belong to that person.
+func (winMachine) MakeHostKeys() error {
+	exe, err := sshdExe()
+	if err != nil {
+		return err
+	}
+	if _, err := runTool(filepath.Join(filepath.Dir(exe), "ssh-keygen.exe"), "-A"); err != nil {
+		return err
+	}
+	dir, err := sshDir()
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if hostKeyFile.MatchString(e.Name()) {
+			if err := setSDDL(filepath.Join(dir, e.Name()), adminOnlySDDL); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (winMachine) AdminGroupName() (string, error) {
 	name, err := administratorsName()
 	return strings.ToLower(name), err
@@ -611,17 +844,23 @@ func runSshd(args ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return runTool(exe, args...)
+}
+
+// runTool runs one of OpenSSH's programs with a deadline and returns what it printed.
+func runTool(exe string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), sshdRun)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = drainWait
 	out, err := cmd.CombinedOutput()
+	what := filepath.Base(exe) + " " + strings.Join(args, " ")
 	if ctx.Err() != nil {
-		return string(out), fmt.Errorf("sshd %s: no answer within %s", strings.Join(args, " "), sshdRun)
+		return string(out), fmt.Errorf("%s: no answer within %s", what, sshdRun)
 	}
 	if err != nil {
-		return string(out), fmt.Errorf("sshd %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return string(out), fmt.Errorf("%s: %w: %s", what, err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
 }
@@ -631,13 +870,14 @@ func (winMachine) SshdTest() error {
 	return err
 }
 
-var sshUserName = regexp.MustCompile(`^[A-Za-z0-9._\\\-]+$`)
-
-func (winMachine) SshdEffective(user string) (Effective, error) {
-	if !sshUserName.MatchString(user) {
-		return nil, fmt.Errorf("%q is not a user name sshd -T can take", user)
+func (winMachine) SshdEffective(user, addr string) (Effective, error) {
+	if err := CheckSSHUserName(user); err != nil {
+		return nil, err
 	}
-	out, err := runSshd("-T", "-C", "user="+user+",host=localhost,addr=127.0.0.1")
+	if net.ParseIP(addr) == nil {
+		return nil, fmt.Errorf("%q is not an address", addr)
+	}
+	out, err := runSshd("-T", "-C", "user="+user+",host="+addr+",addr="+addr)
 	if err != nil {
 		return nil, err
 	}
@@ -720,23 +960,30 @@ func (winMachine) SetSshdStart(startType string, deps []string) error {
 	if !ok {
 		return fmt.Errorf("start type %q", startType)
 	}
-	// mgr's UpdateConfig passes an empty list as NULL, which keeps the old one; ChangeServiceConfig needs an empty
-	// string block to clear the dependencies, so the call is made here with an explicit block.
-	block := []uint16{0, 0}
-	if len(deps) > 0 {
-		var u []uint16
-		for _, d := range deps {
-			if d == "" || strings.ContainsRune(d, 0) {
-				return fmt.Errorf("dependency %q", d)
-			}
-			u = append(u, windows.StringToUTF16(d)...)
-		}
-		block = append(u, 0)
+	block, err := dependencyBlock(deps)
+	if err != nil {
+		return err
 	}
 	return withService(gate.SshdService, func(s *mgr.Service) error {
 		return windows.ChangeServiceConfig(s.Handle, windows.SERVICE_NO_CHANGE, t, windows.SERVICE_NO_CHANGE,
 			nil, nil, nil, &block[0], nil, nil, nil)
 	})
+}
+
+// dependencyBlock is a service's dependency list as ChangeServiceConfig takes it: each name ended by a zero, the list by
+// one more. An empty list is an empty text, not NULL: NULL keeps the old list, which is what mgr's UpdateConfig passes.
+func dependencyBlock(deps []string) ([]uint16, error) {
+	if len(deps) == 0 {
+		return []uint16{0, 0}, nil
+	}
+	var u []uint16
+	for _, d := range deps {
+		if d == "" || strings.ContainsRune(d, 0) {
+			return nil, fmt.Errorf("dependency %q", d)
+		}
+		u = append(u, windows.StringToUTF16(d)...)
+	}
+	return append(u, 0), nil
 }
 
 func (winMachine) CreateGateService(exe string) error {
@@ -904,16 +1151,49 @@ func (winMachine) WriteGateFile(name string, b []byte) error {
 	return writeAtomic(p, b, "")
 }
 
-func (winMachine) RenameGateFile(from, to string) error {
-	a, err := gatePath(from)
+func (winMachine) GateDirExists() (bool, error) {
+	dir, err := gate.Dir()
+	if err != nil {
+		return false, err
+	}
+	return exists(dir)
+}
+
+func (winMachine) RemoveGateDir() error {
+	dir, err := gate.Dir()
 	if err != nil {
 		return err
 	}
-	b, err := gatePath(to)
+	return removeAdminDir(filepath.Dir(dir), filepath.Base(dir))
+}
+
+func (winMachine) ClearRuns() error {
+	data, err := elevate.DefaultDataDir()
 	if err != nil {
 		return err
 	}
-	return os.Rename(a, b)
+	return clearDir(filepath.Join(data, "runs"))
+}
+
+// clearDir removes what is in dir and leaves dir; a missing dir is empty.
+func clearDir(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		errs = append(errs, root.RemoveAll(e.Name()))
+	}
+	return errors.Join(errs...)
 }
 
 // --- scheduled tasks -----------------------------------------------------------------------------------------------
@@ -930,7 +1210,7 @@ func taskPath(folder string) (string, error) {
 }
 
 func taskName(name string) error {
-	if name == "" || strings.ContainsAny(name, `\/'"`) {
+	if name == "" || strings.ContainsAny(name, `\/`) || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' }) {
 		return fmt.Errorf("%q is not a task name setup uses", name)
 	}
 	return nil
@@ -948,38 +1228,85 @@ func (winMachine) RegisterTask(folder, name, xml string) error {
 	return err
 }
 
-func (winMachine) Tasks(folder string) ([]string, error) {
-	tp, err := taskPath(folder)
-	if err != nil {
-		return nil, err
+// ownTaskFolder: a folder directly below the root, never the root itself.
+func ownTaskFolder(folder string) (string, error) {
+	if _, err := taskPath(folder); err != nil {
+		return "", err
 	}
-	out, err := ps(psRead, fmt.Sprintf("ConvertTo-Json -Compress -InputObject @(Get-ScheduledTask -TaskPath %s -ErrorAction SilentlyContinue | ForEach-Object { $_.TaskName })", quote(tp)))
-	if err != nil {
-		return nil, err
+	name := strings.TrimPrefix(folder, `\`)
+	if name == "" || strings.Contains(name, `\`) {
+		return "", fmt.Errorf("%q is not a task folder setup owns", folder)
 	}
-	return gate.ParseRuleRemote([]byte(lastLine(out)))
+	return name, nil
 }
 
-func (winMachine) DeleteTask(folder, name string) error {
-	tp, err := taskPath(folder)
+// openTaskFolder opens the folder as $f, or leaves $f empty when Windows says that it is not there (0x80070002,
+// 0x80070003). Any other error ends the script: a scheduler that cannot be read is not an empty one.
+const openTaskFolder = `$ErrorActionPreference = 'Stop'
+$s = New-Object -ComObject Schedule.Service; $s.Connect()
+$f = $null
+try { $f = $s.GetFolder(%s) } catch { if (@(-2147024894, -2147024893) -notcontains $_.Exception.HResult) { throw } }
+`
+
+// clearTaskFolder removes the folder with every task and folder in it. The names stay inside PowerShell, as values: a
+// signed-in user can plant a task there under any name.
+const clearTaskFolder = `function Clear-TaskFolder($d) {
+  foreach ($t in @($d.GetTasks(1))) { $d.DeleteTask($t.Name, 0) }
+  foreach ($c in @($d.GetFolders(0))) { Clear-TaskFolder $c; $d.DeleteFolder($c.Name, 0) }
+}
+if ($f) { Clear-TaskFolder $f; $s.GetFolder('\').DeleteFolder(%s, 0) }
+`
+
+func deleteTaskFolderScript(folder string) (string, error) {
+	name, err := ownTaskFolder(folder)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err := taskName(name); err != nil {
-		return err
-	}
-	_, err = ps(psEffect, fmt.Sprintf("Unregister-ScheduledTask -TaskPath %s -TaskName %s -Confirm:$false -ErrorAction Stop", quote(tp), quote(name)))
-	return err
+	return fmt.Sprintf(openTaskFolder, quote(folder)) + fmt.Sprintf(clearTaskFolder, quote(name)), nil
 }
 
 func (winMachine) DeleteTaskFolder(folder string) error {
-	if _, err := taskPath(folder); err != nil || folder == `\` {
-		return fmt.Errorf("%q is not a task folder setup may delete", folder)
+	script, err := deleteTaskFolderScript(folder)
+	if err != nil {
+		return err
 	}
-	_, err := ps(psEffect, fmt.Sprintf(`$s = New-Object -ComObject Schedule.Service; $s.Connect()
-$f = $null; try { $f = $s.GetFolder(%s) } catch { }
-if ($f) { $s.GetFolder('\').DeleteFolder(%s, 0) }`, quote(folder), quote(strings.TrimPrefix(folder, `\`))))
+	_, err = ps(psEffect, script)
 	return err
+}
+
+// PrepareTaskFolder makes the folder anew with a DACL that lets only SYSTEM and the Administrators in. CreateFolder
+// fails on a folder that exists, so one that someone else made in between is never taken for setup's.
+func (winMachine) PrepareTaskFolder(folder string) error {
+	script, err := deleteTaskFolderScript(folder)
+	if err != nil {
+		return err
+	}
+	name, err := ownTaskFolder(folder)
+	if err != nil {
+		return err
+	}
+	_, err = ps(psEffect, script+fmt.Sprintf("$null = $s.GetFolder('\\').CreateFolder(%s, %s)", quote(name), quote(taskFolderSDDL)))
+	return err
+}
+
+func (winMachine) Tasks(folder string) ([]string, bool, error) {
+	if _, err := ownTaskFolder(folder); err != nil {
+		return nil, false, err
+	}
+	out, err := ps(psRead, fmt.Sprintf(openTaskFolder, quote(folder))+`$n = @(); if ($f) { $n = @($f.GetTasks(1) | ForEach-Object { $_.Name }) }
+[pscustomobject]@{ exists = [bool]$f; names = $n } | ConvertTo-Json -Compress`)
+	if err != nil {
+		return nil, false, err
+	}
+	var v struct {
+		Exists bool            `json:"exists"`
+		Names  json.RawMessage `json:"names"`
+	}
+	if err := json.Unmarshal([]byte(lastLine(out)), &v); err != nil {
+		return nil, false, fmt.Errorf("the tasks in %s read as %q: %w", folder, out, err)
+	}
+	names, err := gate.ParseNames(v.Names)
+	return names, v.Exists, err
 }
 
 func (winMachine) TaskExists(folder, name string) (bool, error) {
@@ -990,11 +1317,19 @@ func (winMachine) TaskExists(folder, name string) (bool, error) {
 	if err := taskName(name); err != nil {
 		return false, err
 	}
-	out, err := ps(psRead, fmt.Sprintf("[bool](Get-ScheduledTask -TaskPath %s -TaskName %s -ErrorAction SilentlyContinue)", quote(tp), quote(name)))
+	out, err := ps(psRead, fmt.Sprintf(`try { $null = Get-ScheduledTask -TaskPath %s -TaskName %s -ErrorAction Stop; 'True' } catch {
+  if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+  'False'
+}`, quote(tp), quote(name)))
 	if err != nil {
 		return false, err
 	}
-	return lastLine(out) == "True", nil
+	switch l := lastLine(out); l {
+	case "True", "False":
+		return l == "True", nil
+	default:
+		return false, fmt.Errorf("the task %s reads as %q", name, out)
+	}
 }
 
 // --- the Start-menu entry ------------------------------------------------------------------------------------------
@@ -1070,23 +1405,24 @@ func (winMachine) RemoveShortcut() error {
 
 const pipeWait = 10 * time.Second
 
-// EnableEventChannel: wevtutil from System32, with a deadline.
-func (winMachine) EnableEventChannel() error {
+// SetEventChannel: wevtutil from System32, with a deadline.
+func (winMachine) SetEventChannel(on bool) error {
 	sys, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), psRead)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(sys, "wevtutil.exe"), "sl", gate.OpenSSHChannel, "/e:true")
+	cmd := exec.CommandContext(ctx, filepath.Join(sys, "wevtutil.exe"), "sl", gate.OpenSSHChannel, fmt.Sprintf("/e:%t", on))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = drainWait
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("wevtutil sl %s: %w: %s", gate.OpenSSHChannel, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
+func (winMachine) EventChannel() (bool, error)                  { return gate.EventChannelEnabled() }
 func (winMachine) Observe(exe string) (gate.Fingerprint, error) { return gate.ObserveAs(exe) }
 func (winMachine) GateStatus() (gate.Response, error)           { return gate.Ask(gate.CmdStatus, pipeWait) }
 func (winMachine) GateRemove() (gate.Response, error)           { return gate.Ask(gate.CmdRemove, pipeWait) }
@@ -1100,105 +1436,46 @@ func isReparse(fi os.FileInfo) bool {
 	return ok && d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-func (winMachine) HerGateDir(profile string) (string, bool, error) {
+// RemoveHerFiles works through a handle on the profile folder (os.Root): no link on the way, or put there while it
+// runs, leads out of the profile, and nothing is asked of Windows by a path it would look up later.
+func (winMachine) RemoveHerFiles(profile string) (HerFiles, error) {
 	if !filepath.IsAbs(profile) {
-		return "", false, fmt.Errorf("%q is not a profile folder", profile)
+		return HerFiles{}, fmt.Errorf("%q is not a profile folder", profile)
 	}
-	p := filepath.Clean(profile)
-	for i, part := range HerGateDirParts {
-		p = filepath.Join(p, part)
-		fi, err := os.Lstat(p)
-		if errors.Is(err, fs.ErrNotExist) {
-			return filepath.Join(append([]string{filepath.Clean(profile)}, HerGateDirParts...)...), false, nil
-		}
-		if err != nil {
-			return "", false, err
-		}
-		if i == len(HerGateDirParts)-1 {
-			break // the gate folder itself may be a link: RemoveTree removes the link, never what it points to
-		}
-		if isReparse(fi) || !fi.IsDir() {
-			return "", false, fmt.Errorf("%s is a link or not a folder: nothing under it is touched", p)
-		}
-	}
-	return p, true, nil
-}
-
-func (winMachine) RemoveTree(dir string) ([]string, error) {
-	suffix := strings.ToLower(`\` + filepath.Join(HerGateDirParts...))
-	if !filepath.IsAbs(dir) || !strings.HasSuffix(strings.ToLower(filepath.Clean(dir)), suffix) {
-		return nil, fmt.Errorf("%q is not a folder the gate's parts write to", dir)
-	}
-	var pending []string
-	return pending, removeEntry(dir, &pending)
-}
-
-// removeEntry removes p, and first what is in it unless p is a link; what is in use is marked for deletion at the
-// next boot and appended to pending.
-func removeEntry(p string, pending *[]string) error {
-	fi, err := os.Lstat(p)
+	fi, err := os.Lstat(profile)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return HerFiles{}, nil
 	}
 	if err != nil {
-		return err
+		return HerFiles{}, err
 	}
-	if fi.IsDir() && !isReparse(fi) {
-		entries, err := os.ReadDir(p)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if err := removeEntry(filepath.Join(p, e.Name()), pending); err != nil {
-				return err
-			}
-		}
+	if isReparse(fi) || !fi.IsDir() {
+		return HerFiles{}, fmt.Errorf("the profile folder %s is a link or not a folder: nothing under it is touched", profile)
 	}
-	err = os.Remove(p)
-	if err != nil && errors.Is(err, windows.ERROR_ACCESS_DENIED) && fi.Mode().Perm()&0o200 == 0 {
-		if os.Chmod(p, 0o600) == nil { // a read-only file
-			err = os.Remove(p)
-		}
+	root, err := os.OpenRoot(profile)
+	if err != nil {
+		return HerFiles{}, err
 	}
+	defer root.Close()
+	rel := filepath.Join(HerGateDirParts...)
+	if _, err := root.Lstat(rel); errors.Is(err, fs.ErrNotExist) {
+		return HerFiles{}, nil
+	} else if err != nil {
+		return HerFiles{}, fmt.Errorf("%s in %s: %w", rel, profile, err)
+	}
+	err = root.RemoveAll(rel)
 	switch {
-	case err == nil || errors.Is(err, fs.ErrNotExist):
-		return nil
+	case err == nil:
 	case errors.Is(err, windows.ERROR_SHARING_VIOLATION), errors.Is(err, windows.ERROR_LOCK_VIOLATION),
 		errors.Is(err, windows.ERROR_ACCESS_DENIED), errors.Is(err, windows.ERROR_DIR_NOT_EMPTY):
-		name, perr := windows.UTF16PtrFromString(p)
-		if perr != nil {
-			return perr
-		}
-		if merr := windows.MoveFileEx(name, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT); merr != nil {
-			return fmt.Errorf("%s is in use (%v) and could not be marked for deletion at the next boot: %w", p, err, merr)
-		}
-		*pending = append(*pending, p)
-		return nil
+		return HerFiles{Found: true, InUse: true}, nil
 	default:
-		return err
+		return HerFiles{Found: true}, fmt.Errorf("%s in %s: %w", rel, profile, err)
 	}
-}
-
-func (winMachine) DeletesAtBoot() ([]string, error) {
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager`, registry.QUERY_VALUE)
-	if err != nil {
-		return nil, err
+	if _, err := root.Lstat(rel); !errors.Is(err, fs.ErrNotExist) {
+		return HerFiles{Found: true}, fmt.Errorf("%s in %s is still there (%v)", rel, profile, err)
 	}
-	defer k.Close()
-	v, _, err := k.GetStringsValue("PendingFileRenameOperations")
-	if errors.Is(err, registry.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for i := 0; i+1 < len(v); i += 2 { // pairs of source and target; an empty target is a deletion
-		if v[i+1] == "" {
-			out = append(out, strings.TrimPrefix(v[i], `\??\`))
-		}
-	}
-	return out, nil
+	return HerFiles{Found: true}, nil
 }
 
 func lastLine(s string) string {

@@ -3,14 +3,22 @@
 package support
 
 import (
+	"encoding/base64"
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Jules-Solutions/jules-installer/internal/elevate"
+	"github.com/Jules-Solutions/jules-installer/internal/gate"
 )
 
 // junction makes link a directory junction to target (mklink /J), as a program running as her can in her profile.
@@ -48,11 +56,11 @@ func longName(t *testing.T, p string) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
-// The real removal of her gate folder: everything in it goes, and a link inside it is removed without touching what
-// it points to (a program running as her could point it at a folder only an administrator may change).
-func TestRemoveTreeNeverFollowsALink(t *testing.T) {
-	profile := t.TempDir()
-	gateDir := filepath.Join(append([]string{profile}, HerGateDirParts...)...)
+// herFolder makes a profile with a gate folder: her helper's log, and a file of the window.
+func herFolder(t *testing.T) (profile, gateDir string) {
+	t.Helper()
+	profile = t.TempDir()
+	gateDir = filepath.Join(append([]string{profile}, HerGateDirParts...)...)
 	if err := os.MkdirAll(filepath.Join(gateDir, "webview", "EBWebView"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -61,57 +69,134 @@ func TestRemoveTreeNeverFollowsALink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outside := filepath.Join(t.TempDir(), "elsewhere")
-	if err := os.Mkdir(outside, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	return profile, gateDir
+}
+
+// The real removal of her gate folder: everything in it goes, and a link inside it is removed without touching what
+// it points to (a program running as her could point it at a folder only an administrator may change).
+func TestRemoveHerFilesNeverFollowsALink(t *testing.T) {
+	profile, gateDir := herFolder(t)
+	outside := t.TempDir()
 	keep := filepath.Join(outside, "keep.txt")
 	if err := os.WriteFile(keep, []byte("not hers to lose"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	junction(t, filepath.Join(gateDir, "link"), outside)
-
-	m := winMachine{}
-	dir, exists, err := m.HerGateDir(profile)
-	if err != nil || !exists || !strings.EqualFold(dir, gateDir) {
-		t.Fatalf("HerGateDir: %s %v %v", dir, exists, err)
+	if h, err := (winMachine{}).RemoveHerFiles(profile); err != nil || h != (HerFiles{Found: true}) {
+		t.Fatalf("%+v %v", h, err)
 	}
-	pending, err := m.RemoveTree(dir)
-	if err != nil || len(pending) != 0 {
-		t.Fatalf("RemoveTree: pending %v, %v", pending, err)
-	}
-	if _, exists, err := m.HerGateDir(profile); err != nil || exists {
+	if _, err := os.Lstat(gateDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the gate folder is still there (%v)", err)
 	}
 	if b, err := os.ReadFile(keep); err != nil || string(b) != "not hers to lose" {
 		t.Fatalf("the folder the link pointed to was touched: %q %v", b, err)
 	}
-	if _, err := m.RemoveTree(outside); err == nil {
-		t.Error("RemoveTree takes a folder that is not a gate folder")
+	if h, err := (winMachine{}).RemoveHerFiles(profile); err != nil || h != (HerFiles{}) {
+		t.Errorf("a second time: %+v %v", h, err)
 	}
 }
 
-// A link on the way from the profile folder to the gate folder: the removal touches nothing under it.
-func TestHerGateDirRefusesALinkOnTheWay(t *testing.T) {
-	profile := t.TempDir()
-	elsewhere := filepath.Join(t.TempDir(), "Local")
-	if err := os.MkdirAll(filepath.Join(elsewhere, "JulesSolutions", "gate"), 0o755); err != nil {
+// Review finding 6a's probe: an ordinary program waits until the removal walks through the webview folder, moves the
+// folder away and puts a junction to another folder in its place. Whatever comes of the removal, the file there stays.
+func TestRemoveHerFilesWhileALinkIsPutInItsWay(t *testing.T) {
+	swapped := 0
+	for round := 0; round < 5; round++ {
+		profile, gateDir := herFolder(t)
+		web := filepath.Join(gateDir, "webview")
+		for i := 0; i < 1500; i++ {
+			if err := os.WriteFile(filepath.Join(web, fmt.Sprintf("a%05d", i)), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		outside := t.TempDir()
+		target := filepath.Join(outside, "zz-target.txt")
+		if err := os.WriteFile(target, []byte("admin only"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(web, "zz-target.txt"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for { // the walk has begun when the first files are gone
+				if _, err := os.Lstat(filepath.Join(web, "a00003")); err != nil {
+					break
+				}
+			}
+			for i := 0; i < 200; i++ {
+				if err := os.Rename(web, filepath.Join(profile, "moved")); err == nil {
+					if out, err := runCmd("mklink", "/J", web, outside); err == nil {
+						swapped++
+					} else {
+						t.Logf("round %d: %s", round, out)
+					}
+					return
+				}
+			}
+		}()
+		_, err := (winMachine{}).RemoveHerFiles(profile)
+		<-done
+		if b, rerr := os.ReadFile(target); rerr != nil || string(b) != "admin only" {
+			t.Fatalf("round %d: the removal (%v) reached the file outside the profile: %q %v", round, err, b, rerr)
+		}
+	}
+	t.Logf("the folder was swapped in %d of 5 rounds", swapped)
+}
+
+// A link on the way from the profile folder to the gate folder, or a profile that is a link: what is behind it stays.
+func TestRemoveHerFilesWithALinkOnTheWay(t *testing.T) {
+	behind := t.TempDir()
+	kept := filepath.Join(behind, "JulesSolutions", "gate", "helper.log")
+	if err := os.MkdirAll(filepath.Dir(kept), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(kept, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	profile := t.TempDir()
 	if err := os.Mkdir(filepath.Join(profile, "AppData"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	junction(t, filepath.Join(profile, "AppData", "Local"), elsewhere)
-	if _, _, err := (winMachine{}).HerGateDir(profile); err == nil || !strings.Contains(err.Error(), "link") {
-		t.Fatalf("a link on the way is accepted: %v", err)
+	junction(t, filepath.Join(profile, "AppData", "Local"), behind)
+	if h, err := (winMachine{}).RemoveHerFiles(profile); err == nil {
+		t.Errorf("a link on the way is accepted: %+v", h)
 	}
-	// control: the same folders without the link
-	plain := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(append([]string{plain}, HerGateDirParts...)...), 0o755); err != nil {
+	real, _ := herFolder(t)
+	link := filepath.Join(t.TempDir(), "profile")
+	junction(t, link, real)
+	if h, err := (winMachine{}).RemoveHerFiles(link); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Errorf("a profile that is a link is accepted: %+v %v", h, err)
+	}
+	for _, p := range []string{kept, filepath.Join(append(append([]string{real}, HerGateDirParts...), "helper.log")...)} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+}
+
+// A file her open window holds is no failure: the window removes it itself when it closes. Everything else goes.
+func TestRemoveHerFilesInUse(t *testing.T) {
+	profile, gateDir := herFolder(t)
+	p := filepath.Join(gateDir, "webview", "EBWebView", "Local State")
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, exists, err := (winMachine{}).HerGateDir(plain); err != nil || !exists {
-		t.Fatalf("control: %v %v", exists, err)
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0) // not shared for deletion
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := (winMachine{}).RemoveHerFiles(profile)
+	windows.CloseHandle(h)
+	if err != nil || got != (HerFiles{Found: true, InUse: true}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(gateDir, "helper.log")); err == nil {
+		t.Error("a file nobody holds is still there")
+	}
+	if got, err := (winMachine{}).RemoveHerFiles(profile); err != nil || got.InUse {
+		t.Errorf("after the window closed: %+v %v", got, err)
 	}
 }
 
@@ -153,5 +238,211 @@ Write-Error 'e' -ErrorAction Continue
 	// a failure keeps what stderr said
 	if _, err := ps(psRead, `throw 'kaputt'`); err == nil || !strings.Contains(err.Error(), "kaputt") {
 		t.Fatalf("a failure: %v", err)
+	}
+}
+
+// Names go into PowerShell and come back unchanged, whatever the PC's code page: the guard task's «Wächter», and a name
+// that would end a quoted text at a typographic quote and run what follows (review finding 1).
+func TestPowerShellKeepsNames(t *testing.T) {
+	for _, name := range []string{gate.GuardTaskName, "x’; Write-Output INJECTED; ‘y", "a'b", "‚q‛", "Анна 安娜", "$env:TEMP `n \"x\""} {
+		out, err := ps(psRead, "ConvertTo-Json -Compress -InputObject @("+quote(name)+")")
+		if err != nil {
+			t.Errorf("%q: %v", name, err)
+			continue
+		}
+		if got, err := gate.ParseNames([]byte(out)); err != nil || !slices.Equal(got, []string{name}) {
+			t.Errorf("%q comes back as %q (%v)", name, got, err)
+		}
+	}
+}
+
+// What the firewall commands say, word for word: on is on, and the block rule is made enabled (review finding 14, M9,
+// M10). The read tells a missing rule from a firewall that does not answer (finding 8).
+func TestFirewallScripts(t *testing.T) {
+	for on, want := range map[bool]string{
+		true:  "Set-NetFirewallRule -Name '" + gate.BlockRuleName + "' -Enabled True -ErrorAction Stop",
+		false: "Set-NetFirewallRule -Name '" + gate.BlockRuleName + "' -Enabled False -ErrorAction Stop",
+	} {
+		if got := ruleEnabledScript(gate.BlockRuleName, on); got != want {
+			t.Errorf("%v: %s", on, got)
+		}
+	}
+	s, err := createBlockRuleScript()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-Direction Inbound", "-Action Block", "-Enabled True", "-LocalPort 22", "'100.64.0.0/10'", "'fd7a:115c:a1e0::/48'"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the block rule is made without %s:\n%s", want, s)
+		}
+	}
+	read, err := gate.RuleReadScript("jules-gibt-es-nicht")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ps(psRead, read); err != nil || lastLine(out) != `{"exists":false}` {
+		t.Errorf("a rule that is not there: %q %v", out, err)
+	}
+	broken := "function Get-NetFirewallRule { [CmdletBinding()] param($Name) Write-Error 'the firewall does not answer' }\n"
+	if out, err := ps(psRead, broken+read); err == nil {
+		t.Errorf("a firewall that does not answer reads as %q", out)
+	}
+}
+
+// Windows' answers, read as Windows gives them.
+func TestParseFirewallAnswers(t *testing.T) {
+	r, err := parseRule(`{"exists":true,"enabled":true,"shape":"x","remote":["100.64.0.0/255.192.0.0","fd7a:115c:a1e0::/48"]}`)
+	if err != nil || !r.Exists || !r.Enabled || !gate.SameRanges(r.Remote, BlockRemote) {
+		t.Errorf("rule %+v %v", r, err)
+	}
+	for in, want := range map[string][]string{`{"read":3,"off":[]}`: nil, `{"read":3,"off":"Public"}`: {"Public"}, `{"read":3,"off":["Domain","Public"]}`: {"Domain", "Public"}} {
+		if off, err := parseFirewallOff(in); err != nil || !slices.Equal(off, want) {
+			t.Errorf("%s: %v %v", in, off, err)
+		}
+	}
+	for _, bad := range []string{`{"read":0,"off":[]}`, `{"read":2,"off":[]}`, ``} {
+		if off, err := parseFirewallOff(bad); err == nil {
+			t.Errorf("%q reads as %v", bad, off)
+		}
+	}
+	// this PC's own firewall answers in the same form
+	if _, err := (winMachine{}).FirewallOff(); err != nil {
+		t.Errorf("this PC: %v", err)
+	}
+	if _, err := (winMachine{}).OtherPort22Rules(); err != nil && windows.GetCurrentProcessToken().IsElevated() {
+		t.Errorf("this PC: %v", err) // the ports of the rules are read by administrators only
+	}
+}
+
+// Tasks and folders of this PC, read only: a folder that is not there is no error, the scheduler's root is never taken
+// for a folder of the gate's, and a scheduler that does not answer is no empty folder (review findings 1 and 8).
+func TestTaskReads(t *testing.T) {
+	m := winMachine{}
+	if names, exists, err := m.Tasks(`\jules gibt es nicht`); err != nil || exists || len(names) != 0 {
+		t.Errorf("a missing folder: %v %v %v", names, exists, err)
+	}
+	if ok, err := m.TaskExists(`\`, "jules gibt es nicht"); err != nil || ok {
+		t.Errorf("a missing task: %v %v", ok, err)
+	}
+	broken := "function New-Object { throw 'the scheduler does not answer' }\n"
+	if out, err := ps(psRead, broken+fmt.Sprintf(openTaskFolder, quote(TaskFolder))+"'empty'"); err == nil {
+		t.Errorf("a scheduler that does not answer reads as %q", out)
+	}
+	for _, bad := range []string{`\`, ``, `\a\b`, `a`} {
+		if s, err := deleteTaskFolderScript(bad); err == nil {
+			t.Errorf("%q can be deleted: %s", bad, s)
+		}
+	}
+}
+
+// Two passwords have nothing in common but the characters Windows asks for (review finding 14, M6).
+func TestRandomPassword(t *testing.T) {
+	a, err := randomPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := randomPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pa, pb := windows.UTF16ToString(a), windows.UTF16ToString(b)
+	if len(pa) != base64.RawURLEncoding.EncodedLen(32)+4 || len(pb) != len(pa) || pa[:43] == pb[:43] {
+		t.Errorf("passwords of %d and %d characters, the random parts equal: %v", len(pa), len(pb), pa[:43] == pb[:43])
+	}
+	zero(a)
+	if windows.UTF16ToString(a) != "" {
+		t.Error("the password is still in memory after zero")
+	}
+}
+
+// The permission reader on real files: it names a stranger who is let in, and takes the key file's own permissions
+// (review finding 14, M7 and M8).
+func TestFileACL(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := func(sddl string) FileACL {
+		t.Helper()
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+			t.Fatal(err)
+		}
+		a, err := fileACL(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	a := set("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FW;;;BU)(A;;0x120089;;;OW)")
+	if !slices.Contains(a.Grantees, "S-1-5-32-545") || !a.Protected {
+		t.Errorf("a file every user may write reads as %+v", a)
+	}
+	a.Owner = gate.AdministratorsSID // the file is ours here; the grants are what is judged
+	if checkAdminACL(a) == nil {
+		t.Errorf("a file every user may write passes: %+v", a)
+	}
+	sd, err := windows.SecurityDescriptorFromString(adminOnlySDDL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := aclOf(sd); err != nil || checkAdminACL(a) != nil {
+		t.Errorf("the key file's own permissions: %+v %v %v", a, err, checkAdminACL(a))
+	}
+}
+
+// sshd's dependency list as ChangeServiceConfig takes it. No dependency is an empty list, not "leave it as it is"
+// (review finding 14, M19).
+func TestDependencyBlock(t *testing.T) {
+	for _, c := range []struct {
+		deps []string
+		want string
+	}{{nil, "\x00\x00"}, {[]string{"a"}, "a\x00\x00"}, {[]string{"JulesSupportGate", "Tcpip"}, "JulesSupportGate\x00Tcpip\x00\x00"}} {
+		b, err := dependencyBlock(c.deps)
+		var want []uint16
+		for _, r := range c.want {
+			want = append(want, uint16(r))
+		}
+		if err != nil || !slices.Equal(b, want) {
+			t.Errorf("%v: %v (%v)", c.deps, b, err)
+		}
+	}
+	for _, bad := range []string{"", "a\x00b"} {
+		if _, err := dependencyBlock([]string{bad}); err == nil {
+			t.Errorf("%q is accepted", bad)
+		}
+	}
+}
+
+// %ProgramData%\ssh made by an ordinary user, or through a link, is refused before setup changes anything, and again
+// when setup is about to use it (review finding 6b).
+func TestTheSSHFolderOfAnOrdinaryUserIsRefused(t *testing.T) {
+	if err := elevate.CheckDir(filepath.Join(t.TempDir(), "ssh"), sshDirDepth); err != nil {
+		t.Errorf("a folder that is not there: %v", err)
+	}
+	theirs := filepath.Join(t.TempDir(), "ssh")
+	if err := os.Mkdir(theirs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "ssh")
+	junction(t, link, theirs)
+	for _, p := range []string{theirs, link} {
+		if owner, err := fileACL(p); err == nil && owner.Owner == gate.AdministratorsSID && p == theirs {
+			t.Log("this test runs as an administrator whose folders belong to the Administrators: only the link is tried")
+			continue
+		}
+		if err := elevate.CheckDir(p, sshDirDepth); err == nil {
+			t.Errorf("%s passes the check", p)
+		}
+		if err := elevate.SecureDir(p, sshDirSDDL); err == nil {
+			t.Errorf("%s is taken over", p)
+		}
 	}
 }
