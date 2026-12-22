@@ -2,10 +2,12 @@ package signin
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,8 +42,12 @@ func TestRedirectsCarryNothing(t *testing.T) {
 	for _, status := range nofollowtest.Statuses {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			c, el := redirected(t, status)
-			if err := c.Revoke(ctx(t), secretOf(key)); !errors.Is(err, nofollow.ErrRedirect) {
+			err := c.Revoke(ctx(t), secretOf(key))
+			if !errors.Is(err, nofollow.ErrRedirect) {
 				t.Errorf("revoke: err = %v, want ErrRedirect", err)
+			}
+			if strings.Contains(fmt.Sprint(err), nofollowtest.Marker) {
+				t.Errorf("the error names the redirect's target: %v", err)
 			}
 			verifier, err := NewVerifier()
 			if err != nil {
@@ -50,6 +56,9 @@ func TestRedirectsCarryNothing(t *testing.T) {
 			got, user, err := c.Exchange(ctx(t), &Flow{verifier: verifier}, code)
 			if !errors.Is(err, nofollow.ErrRedirect) || got != nil || user != "" {
 				t.Errorf("exchange: key %v, user %q, err %v; want ErrRedirect and no key", got, user, err)
+			}
+			if strings.Contains(fmt.Sprint(err), nofollowtest.Marker) {
+				t.Errorf("the error names the redirect's target: %v", err)
 			}
 			if n := len(el.Requests()); n != 0 || el.Carried(key) || el.Carried(code) || el.Carried(verifier) {
 				t.Errorf("%d requests reached Elsewhere; key %v, code %v, verifier %v", n, el.Carried(key), el.Carried(code), el.Carried(verifier))

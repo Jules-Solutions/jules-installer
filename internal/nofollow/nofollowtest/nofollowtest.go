@@ -93,11 +93,19 @@ func (e *Elsewhere) Carried(s string) bool {
 	return false
 }
 
+// Marker stands in the query of every Location that Redirect sends, for what
+// may be there: an error a user or a log gets never holds it.
+const Marker = "code_test_in_a_location"
+
 // Redirect answers every request with status and a Location on target, the
-// request's path and query appended.
+// request's path and query appended, and Marker.
 func Redirect(status int, target string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", strings.TrimRight(target, "/")+r.URL.RequestURI())
+		sep := "?"
+		if r.URL.RawQuery != "" {
+			sep = "&"
+		}
+		w.Header().Set("Location", strings.TrimRight(target, "/")+r.URL.RequestURI()+sep+"code="+Marker)
 		w.WriteHeader(status)
 	}
 }
