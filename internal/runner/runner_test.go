@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -211,5 +212,32 @@ func TestRunTier1ReportsAFailedLocalInstall(t *testing.T) {
 				t.Errorf("err = %v, output:\n%s\nfile holds the server's path: %v", err, out.String(), strings.Contains(string(data), string(quoted)))
 			}
 		})
+	}
+}
+
+// The vault's repository holds .mcp.json: the run fails and says why, and the key is not in the file. What came before
+// stays.
+func TestRunTier1WritesNoKeyIntoATrackedFile(t *testing.T) {
+	withIsolatedHome(t)
+	withLocalInstall(t, func(string) (setup.LocalInstall, error) { return setup.LocalInstall{Version: "9.9.9"}, nil })
+	vault := t.TempDir()
+	path := filepath.Join(vault, ".mcp.json")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		if out, err := exec.Command("git", append([]string{"-C", vault}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	cfg := config.DefaultConfig()
+	cfg.Auth.APIKey = "dck_runner_tracked"
+	cfg.Local = config.LocalConfig{Tier: config.TierFull, VaultPath: vault}
+	var out strings.Builder
+	if err := runTier1(&out, &cfg); !errors.Is(err, setup.ErrKeyInGit) || !strings.Contains(out.String(), "✓ jules-local: 9.9.9") {
+		t.Errorf("err = %v, output:\n%s", err, out.String())
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "{}\n" {
+		t.Errorf("the file holds %q, %v", b, err)
 	}
 }

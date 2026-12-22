@@ -28,6 +28,10 @@ func FindClaude() (string, error) {
 			return p, nil
 		}
 	}
+	// Installed through npm it is a claude.cmd on Windows, which proc.LookPath leaves out.
+	if p, err := exec.LookPath("claude"); err == nil {
+		return p, nil
+	}
 	return "", errors.New("Claude Code is not installed. Get it at https://claude.ai/download")
 }
 

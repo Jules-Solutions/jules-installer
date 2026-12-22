@@ -26,20 +26,21 @@ func TestAFailedVaultIsFinishedTheNextTime(t *testing.T) {
 
 	t.Run("the scaffold stopped half way", func(t *testing.T) {
 		vault := filepath.Join(t.TempDir(), "V.Life")
-		scaffold = func(dir string, _ ScaffoldParams) error {
-			if err := os.MkdirAll(filepath.Join(dir, "Settings"), 0o755); err != nil {
-				t.Fatal(err)
+		create := createFile
+		t.Cleanup(func() { createFile = create })
+		createFile = func(path string) (*os.File, error) {
+			if filepath.Base(path) == "Character-Sheet.md" {
+				return nil, errors.New("disk full")
 			}
-			return errors.New("disk full")
+			return create(path)
 		}
-		t.Cleanup(func() { scaffold = scaffoldVault })
 		if _, err := DownloadVaultWithParams(vault, params); err == nil {
 			t.Fatal("the first run did not fail")
 		}
 		if _, err := os.Stat(vault); !os.IsNotExist(err) {
 			t.Errorf("half a vault is left: %v", err)
 		}
-		scaffold = scaffoldVault
+		createFile = create
 		whole(t, vault)
 	})
 

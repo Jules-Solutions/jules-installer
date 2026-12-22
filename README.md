@@ -42,7 +42,7 @@ Re-run the installer with the flag; it reuses the API key already stored in `~/.
 1. **Tier pick** — 1 (full) or 2 (remote)
 2. **Authenticate** — in the browser, or press `k` and paste an API key
 3. **Audit environment** — git, Docker, Python, Node, Claude Code, editors, SSH keys, disk. Tier 2 demotes non-essential tools to warnings rather than failures.
-4. **Tier 1 only:** clone or scaffold your vault, install `jules-local`, write `.mcp.json` inside the vault. It holds your API key, so the installer adds it to the vault's `.gitignore`
+4. **Tier 1 only:** clone or scaffold your vault, install `jules-local`, write `.mcp.json` inside the vault. It holds your API key, so the installer adds it to the vault's `.gitignore`. If the vault's git repository holds the file already, the key is not written, and the installer says what to do
 5. **Tier 2 only:** add the server to `~/.claude.json`
 6. **Done** — Tier 1 offers to launch Claude Code in the vault; Tier 2 tells you to restart CC.
 
