@@ -474,7 +474,7 @@ func TestProgrammeAdminCancelled(t *testing.T) {
 		t.Fatalf("Später: %v %v", handled, err)
 	}
 	if mark := <-res; mark != StageWaiting {
-		t.Errorf("without the admin: %q, want partial", mark)
+		t.Errorf("without the admin: %q, want waiting", mark)
 	}
 	if want := []string{rowLongPaths, "node", rowSupport}; !slices.Equal(u.st.Programmes.Missing, want) {
 		t.Errorf("missing %v, want %v", u.st.Programmes.Missing, want)
@@ -651,7 +651,7 @@ func TestUndoMachinePart(t *testing.T) {
 	if i := slices.Index(modes, "20u"); i < 0 || at != i {
 		t.Errorf("the machine part ran after %d of her steps %v, want right before her step 20", at, modes)
 	}
-	if got := stagesOf(t, state); u.st.Undo != "fertig" || len(got) != 1 {
+	if got := stagesOf(t, state); u.st.Undo != "fertig" || len(got) != 0 { // her consent's mark went too
 		t.Errorf("after the revert: undo %q, stages %v", u.st.Undo, got)
 	}
 	// The prompt cancelled: her steps are reverted, the machine part is not, the marks stay, the page names it.
