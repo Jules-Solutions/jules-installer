@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
@@ -59,7 +60,8 @@ func windowMain(logw io.Writer) int {
 
 // windowConfig assembles the window: her name and form of address from the
 // download's mark (flow.md page 1), page 2's sign-in with the key paste
-// fallback, and page 5a's key store.
+// fallback, page 3's check, page 4's -WhatIf pass and her consent, and page
+// 5a's key store.
 func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 	cat, err := i18n.Default()
 	if err != nil {
@@ -89,10 +91,19 @@ func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 		Forget: si.ForgetKey,
 		Log:    logf,
 	}
+	// Pages 3 and 4 run before her consent: the engine's steps keep their temporary files inside
+	// %LOCALAPPDATA%\JulesSolutions as well (REQ-GI-003).
+	before := &stages.Engine{Version: version.Version, Log: logf}
+	if idir, err := stages.InstallerDir(); err == nil {
+		before.Temp = filepath.Join(idir, "temp")
+	}
+	check := &stages.CheckStage{Steps: before, Bundle: si.Bundle, Log: logf} // no report sender: jules-api has no route yet
+	consent := &stages.ConsentStage{Steps: before, Bundle: si.Bundle, Catalog: cat.Version(),
+		Installer: version.Version + "+" + version.Commit, Log: logf}
 	return gui.RunConfig{
 		Catalog:   cat,
 		State:     gui.NewState(addr, hint.Name),
-		Driver:    &stages.Driver{SignIn: si, Key: key, Next: stages.Unbuilt{}},
+		Driver:    &stages.Driver{SignIn: si, Check: check, Consent: consent, Key: key, Next: stages.Unbuilt{}},
 		Log:       logw,
 		Clipboard: clip,
 	}, nil

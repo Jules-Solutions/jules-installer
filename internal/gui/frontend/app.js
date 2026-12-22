@@ -74,13 +74,15 @@
         },
       };
 
+  // An action the program refused is logged, and the page drawn again: the
+  // program puts what she needs to know (a note, the button kept) on the page.
   function act(id, value) {
     document.body.classList.add('acting');
     Promise.resolve(bridge.act(id, value))
-      .catch(() => {})
+      .catch((err) => console.error('act ' + id + ':', err))
       .then(() => bridge.view())
       .then(render)
-      .catch(() => {})
+      .catch((err) => console.error('view:', err))
       .finally(() => document.body.classList.remove('acting'));
   }
 
@@ -242,6 +244,7 @@
     $('eyebrow').textContent = vm.stepLabel;
     $('title').textContent = vm.title;
     renderRail(vm.rail);
+    $('rail').hidden = !(vm.rail && vm.rail.length);
     const main = document.querySelector('.main');
     const keep = vm.page === lastPage ? main.scrollTop : 0;
     renderBlocks($('blocks'), vm.blocks || []);

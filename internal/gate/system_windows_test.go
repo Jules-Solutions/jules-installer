@@ -3,6 +3,7 @@
 package gate
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -147,5 +148,60 @@ func TestSessionUnlockedReadsOwnSession(t *testing.T) {
 	}
 	if _, err := sessionUnlocked(session); err != nil {
 		t.Fatalf("lock state of session %d: %v", session, err)
+	}
+}
+
+// Her helper starts with no console (the program is a console program, and
+// nothing may show in her session while no connection is active), with her
+// environment and token, on her desktop, as "gate helper". wShowWindow is
+// left alone: SW_HIDE there would hide her banner the first time it shows.
+func TestSpawnHelperHasNoConsole(t *testing.T) {
+	type call struct {
+		tok     windows.Token
+		cmd     string
+		inherit bool
+		flags   uint32
+		env     *uint16
+		si      windows.StartupInfo
+	}
+	var got []call
+	record := func(tok windows.Token, _, cmd *uint16, _, _ *windows.SecurityAttributes, inherit bool,
+		flags uint32, env, _ *uint16, si *windows.StartupInfo, pi *windows.ProcessInformation) error {
+		got = append(got, call{tok, windows.UTF16PtrToString(cmd), inherit, flags, env, *si})
+		pi.Process, pi.Thread = 11, 12
+		return nil
+	}
+	env := new(uint16)
+	exe := `C:\Program Files\Jules Solutions\jules-installer.exe`
+	pi, err := spawnHelper(record, windows.Token(7), env, exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || pi.Process != 11 {
+		t.Fatalf("calls %d, process %d; want one call and its process", len(got), pi.Process)
+	}
+	c := got[0]
+	if c.flags&windows.CREATE_NO_WINDOW == 0 {
+		t.Errorf("creation flags %#x lack CREATE_NO_WINDOW: her session would get a console window", c.flags)
+	}
+	if c.flags&windows.CREATE_UNICODE_ENVIRONMENT == 0 {
+		t.Errorf("creation flags %#x lack CREATE_UNICODE_ENVIRONMENT for her environment block", c.flags)
+	}
+	if c.si.Flags&windows.STARTF_USESHOWWINDOW != 0 {
+		t.Errorf("STARTUPINFO sets wShowWindow (%d): it would apply to her banner's first show", c.si.ShowWindow)
+	}
+	if d := windows.UTF16PtrToString(c.si.Desktop); d != `winsta0\default` || c.si.Cb != uint32(unsafe.Sizeof(c.si)) {
+		t.Errorf("desktop %q, cb %d", d, c.si.Cb)
+	}
+	if c.cmd != `"`+exe+`" gate helper` || c.tok != 7 || c.env != env || c.inherit {
+		t.Errorf("call %+v: want her token, her environment, no inherited handles, %q gate helper", c, exe)
+	}
+
+	fail := errors.New("access denied")
+	if _, err := spawnHelper(func(windows.Token, *uint16, *uint16, *windows.SecurityAttributes, *windows.SecurityAttributes,
+		bool, uint32, *uint16, *uint16, *windows.StartupInfo, *windows.ProcessInformation) error {
+		return fail
+	}, 7, env, exe); !errors.Is(err, fail) {
+		t.Errorf("a failed spawn returned %v, want its error", err)
 	}
 }

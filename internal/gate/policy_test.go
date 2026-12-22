@@ -42,8 +42,8 @@ func TestAuthorizeDeny(t *testing.T) {
 // may send, exactly.
 func TestAuthorizePermit(t *testing.T) {
 	want := map[CallerClass][]Command{
-		CallerOwner:      append(append([]Command{}, windowCommands...), helperCommands...),
-		CallerOtherAdmin: windowCommands,
+		CallerOwner:      append(append([]Command{}, WindowCommands...), helperCommands...),
+		CallerOtherAdmin: WindowCommands,
 		CallerSupport:    supportCommands,
 		CallerSystem:     systemCommands,
 		CallerOther:      nil,
@@ -139,7 +139,7 @@ func TestCommandsKnown(t *testing.T) {
 	// Every command is in exactly one of the lists the policy uses, or in
 	// both window and support lists (status).
 	for _, c := range AllCommands {
-		if !contains(windowCommands, c) && !contains(helperCommands, c) && !contains(supportCommands, c) {
+		if !contains(WindowCommands, c) && !contains(helperCommands, c) && !contains(supportCommands, c) {
 			t.Errorf("%s is in no caller's list", c)
 		}
 	}
