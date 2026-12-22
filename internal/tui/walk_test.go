@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,7 @@ func authServer(t *testing.T) *httptest.Server {
 type walk struct {
 	t    *testing.T
 	home string
+	p    *tea.Program
 	in   *io.PipeWriter
 	done chan Model
 
@@ -122,6 +124,7 @@ func start(t *testing.T, home, authURL string) *walk {
 	w := &walk{t: t, home: home, in: in, done: make(chan Model, 1)}
 	m := watched{NewModelWithOptions(ModelOptions{AuthURL: authURL, Version: "test"}), w}
 	p := tea.NewProgram(m, tea.WithInput(r), tea.WithOutput(io.Discard), tea.WithoutSignalHandler())
+	w.p = p
 	go func() {
 		end, err := p.Run()
 		if err != nil {
@@ -186,6 +189,12 @@ func (w *walk) send(s string) {
 func (w *walk) typed(s string) {
 	w.t.Helper()
 	for _, r := range s {
+		if runtime.GOOS == "windows" {
+			// A Windows console sends key events with the letter itself. Only a pipe is read in the PC's code page,
+			// where the bytes of an umlaut are two other letters.
+			w.p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+			continue
+		}
 		w.send(string(r))
 	}
 }
@@ -265,6 +274,7 @@ func TestWalkATypedKeyAndANewVault(t *testing.T) {
 	w.toVaultPath()
 	vault := filepath.Join(home, "Jörg kdqb Müller.Life")
 	w.send(clearLine)
+	w.see("/{Name}.Life") // the empty field
 	w.typed(vault)
 	w.see("Müller.Life")
 	w.send(enter)
