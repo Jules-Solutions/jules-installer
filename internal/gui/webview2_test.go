@@ -133,7 +133,7 @@ func TestNoWebView2IsNoWindow(t *testing.T) {
 		t.Errorf("errors.Is(%v, ErrNoWebView2) = false", err)
 	}
 	if !errors.Is(err, ErrNoWindow) {
-		t.Errorf("errors.Is(%v, ErrNoWindow) = false: the caller would not fall back", err)
+		t.Errorf("errors.Is(%v, ErrNoWindow) = false: the caller would not show her the box", err)
 	}
 	if errors.Is(ErrNoWindow, ErrNoWebView2) {
 		t.Error("errors.Is(ErrNoWindow, ErrNoWebView2) = true")
@@ -187,7 +187,7 @@ func TestMinimumIsWails(t *testing.T) {
 }
 
 // TestTerminalBuildLeavesWebView2Out (#15 review, finding 9): the installer
-// built without the window does not link go-webview2, whose init sets four
+// built without the window does not link go-webview2, whose init sets five
 // WEBVIEW2_* variables that every child process inherits.
 func TestTerminalBuildLeavesWebView2Out(t *testing.T) {
 	const loader = "github.com/wailsapp/go-webview2/webviewloader"

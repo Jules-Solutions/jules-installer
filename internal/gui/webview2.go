@@ -16,7 +16,7 @@ const minWebView2 = "94.0.992.31"
 // ErrNoWebView2 is returned by Run when Microsoft WebView2 is missing, older
 // than minWebView2, or its version cannot be read: the window cannot open.
 // Run then has shown nothing and installed nothing. It is an ErrNoWindow, so
-// the caller falls back as it does for a build without the window.
+// the caller shows her a box, as it does for a build without the window.
 var ErrNoWebView2 error = noWebView2{errors.New("gui: Microsoft WebView2 is missing or older than " + minWebView2 + ", so there is no window")}
 
 type noWebView2 struct{ error }

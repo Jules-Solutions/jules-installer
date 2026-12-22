@@ -8,7 +8,7 @@ import (
 	"github.com/wailsapp/go-webview2/webviewloader"
 )
 
-// This file is in the window build alone. go-webview2's init sets four
+// This file is in the window build alone. go-webview2's init sets five
 // WEBVIEW2_* variables in the process, and every program the installer starts
 // would inherit them; a build without the window has no use for them
 // (TestTerminalBuildLeavesWebView2Out).

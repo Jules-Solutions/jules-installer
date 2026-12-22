@@ -55,6 +55,9 @@ jobs:
           set -euo pipefail
           go vet -tags desktop,production,wv2runtime.error ./internal/gui/ ./cmd/gi-preview/ ./cmd/jules-setup/
           go test -short -count=1 -tags desktop,production,wv2runtime.error ./internal/gui/
+          # go test is green when there is nothing to run, and only this build has the runWails tests: name them, and
+          # fail if there are none. No grep -q: it closes the pipe early, which pipefail takes for a failure.
+          go test -tags desktop,production,wv2runtime.error -list '^TestRunWails' ./internal/gui/ | grep '^TestRunWails'
           go build -tags desktop,production,wv2runtime.error -ldflags "-H windowsgui" -o gi-preview.exe ./cmd/gi-preview
           go build -tags desktop,production,wv2runtime.error -o jules-setup-window.exe ./cmd/jules-setup
 

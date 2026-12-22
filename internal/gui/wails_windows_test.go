@@ -30,7 +30,7 @@ func stubWails(t *testing.T) *[]*options.App {
 // TestRunWailsRefusesWithoutWebView2 (t23, #7 review finding 2): without a
 // usable WebView2, Wails is never started, so its preflight cannot ask in
 // English or install anything before her consent; the caller gets an
-// ErrNoWindow and falls back.
+// ErrNoWindow and shows her its own box.
 func TestRunWailsRefusesWithoutWebView2(t *testing.T) {
 	cat := catalog(t)
 	for _, ver := range []string{"", "90.0.818.66"} {
@@ -98,6 +98,29 @@ func TestRunWailsGivesWailsHerTexts(t *testing.T) {
 			if win != nil && (got.WebviewUserDataPath != `C:\data` || got.Theme != windows.Dark) {
 				t.Errorf("%s: runWails lost the window's options: %+v", a, got)
 			}
+		}
+	}
+}
+
+// TestRunWailsGetsItsTextsFromTheHost (#15 review r2, finding 5): the window's own start, Host.Run, hands the host's
+// texts and its WebView2 folder to Wails.
+func TestRunWailsGetsItsTextsFromTheHost(t *testing.T) {
+	cat := catalog(t)
+	stubWebView2(t, "131.0.2903.70", nil)
+	for _, a := range i18n.Addresses {
+		want, err := wailsMessages(cat.For(a))
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := stubWails(t)
+		if err := (&Host{Title: "x", InstanceID: "test", DataDir: `C:\data`, Text: cat.For(a)}).Run(); err != nil {
+			t.Fatalf("%s: Run = %v", a, err)
+		}
+		if len(*calls) != 1 {
+			t.Fatalf("%s: Wails started %d times, want once", a, len(*calls))
+		}
+		if got := (*calls)[0].Windows; !reflect.DeepEqual(got.Messages, want) || got.WebviewUserDataPath != `C:\data` {
+			t.Errorf("%s: Wails got %+v, want the host's texts and folder", a, got)
 		}
 	}
 }

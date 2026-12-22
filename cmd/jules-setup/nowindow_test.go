@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
@@ -73,6 +74,27 @@ func TestNoWindowShowsGermanBox(t *testing.T) {
 				t.Errorf("the log got %q, want her text alone", log.String())
 			}
 		})
+	}
+}
+
+// Her form of address reaches the box, and the box is the native one (#15 review r2, finding 5: a box that always
+// said Sie, and a box that never opened, passed every test).
+func TestNoWindowBoxInHerAddress(t *testing.T) {
+	if reflect.ValueOf(showBox).Pointer() != reflect.ValueOf(messageBox).Pointer() {
+		t.Error("showBox is not the native message box")
+	}
+	cat, err := i18n.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range i18n.Addresses {
+		_, boxes := stubWindow(t, nil)
+		var log bytes.Buffer
+		code := noWindow(gui.RunConfig{Catalog: cat, State: &gui.State{Address: a}}, gui.ErrNoWebView2, &log)
+		want := shownBox{catalogText(t, a, "fenster.webview2.fehlt_titel"), catalogText(t, a, "fenster.webview2.fehlt")}
+		if code != 1 || len(*boxes) != 1 || (*boxes)[0] != want {
+			t.Errorf("%s: code %d, boxes %q, want one: %q", a, code, *boxes, want)
+		}
 	}
 }
 

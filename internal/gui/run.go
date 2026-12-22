@@ -18,8 +18,9 @@ const WindowBuildTags = "desktop,production,wv2runtime.error"
 
 // ErrNoWindow is returned by Run in a build without the window: any OS but
 // Windows, or a Windows build without the tags desktop,production (with them
-// and without wv2runtime.error, the build stops). The caller falls back to
-// the terminal. ErrNoWebView2 is one too.
+// and without wv2runtime.error, the build stops). The caller shows her a
+// German box and ends; the terminal installer is English. ErrNoWebView2 is
+// one too.
 var ErrNoWindow = errors.New("gui: this build has no window (needs windows and -tags " + WindowBuildTags + ")")
 
 // RunConfig is what the window needs.
