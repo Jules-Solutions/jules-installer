@@ -41,7 +41,7 @@ func richState(t *testing.T, addr i18n.Address) *State {
 	s.PlanIDs = []string{"git", "uv", "node"}
 	s.NeedAdmin = true
 	s.VaultAlias = `C:\Users\anna\Beispiel_Alt`
-	s.Remote = []string{"AnyDesk"}
+	s.Remote = []Text{{Key: "einverstanden.fernwartung.zugang_programm", Vars: map[string]string{"name": "AnyDesk"}}}
 	s.Servers = []Server{{Name: "JS-MCP", Checked: true, Connected: true}, {Name: "jules-local", Checked: true}}
 	s.Programmes.AdminCancelled = true
 	s.Programmes.Missing = []string{"tailscale", "openssh"}

@@ -267,25 +267,36 @@ func buildAnmelden(t *tr, s *State, vm *ViewModel) {
 func buildPruefen(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("pruefen.titel")
 	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "pruefen.laeuft", nil))
-	if len(s.Check) > 0 {
-		rows := make([]Row, 0, len(s.Check))
-		notes := false
+	// The program's rows are step 00's lines, one per row id; the preview's are prepared check rows.
+	var rows []Row
+	if pr, ok := s.Progress[PagePruefen]; ok && pr.Len() > 0 {
+		var unknown []string
+		rows, unknown = pr.Rows(t.v)
+		if len(unknown) > 0 {
+			logUnknown(PagePruefen, unknown)
+		}
+	} else {
 		for _, r := range s.Check {
 			rows = append(rows, Row{Label: t.text(r.Label), Value: Rich(t.text(r.Value)), Tone: r.Tone})
-			if r.Tone == ToneNote || r.Tone == ToneStop {
+		}
+	}
+	if len(rows) > 0 {
+		notes := false
+		for _, r := range rows {
+			if r.Tone == ToneNote || r.Tone == ToneStop || r.Tone == ToneFail {
 				notes = true
 			}
 		}
 		vm.Blocks = append(vm.Blocks, Block{Kind: BlockList, Rows: rows})
-		switch {
-		case s.Phases[PagePruefen] == PhaseStopped:
-		case notes:
-			vm.Blocks = append(vm.Blocks, t.note(ToneNote, "pruefen.mit_hinweisen", nil))
-		case s.Phases[PagePruefen] == PhaseDone:
-			vm.Blocks = append(vm.Blocks, t.note(ToneOK, "pruefen.alles_bereit", nil))
+		if s.Phases[PagePruefen] == PhaseDone { // a stop or an obstacle says so in the page's note
+			if notes {
+				vm.Blocks = append(vm.Blocks, t.note(ToneNote, "pruefen.mit_hinweisen", nil))
+			} else {
+				vm.Blocks = append(vm.Blocks, t.note(ToneOK, "pruefen.alles_bereit", nil))
+			}
 		}
 	}
-	if s.Phases[PagePruefen] == PhaseDone || s.Phases[PagePruefen] == PhaseStopped {
+	if !s.NoReport && (s.Phases[PagePruefen] == PhaseDone || s.Phases[PagePruefen] == PhaseStopped) {
 		vm.Actions = append(vm.Actions, Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true})
 	}
 }
@@ -294,11 +305,20 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("einverstanden.titel")
 	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "einverstanden.intro", nil))
 
-	// Programme, by name, from the PLAN lines.
+	// Programme, by name, from the PLAN lines. A row id without a name in the
+	// catalog (by its shorter forms too, as the progress rows find them) goes
+	// to the log, never to the page as an id.
 	vm.Blocks = append(vm.Blocks, t.group("einverstanden.gruppe.programme"))
-	var names []string
+	var names, unnamed []string
 	for _, id := range s.PlanIDs {
-		names = append(names, t.k(i18n.Key("programme."+id+".name")))
+		if n, ok := t.v.RowLabel(id); ok {
+			names = append(names, n)
+		} else {
+			unnamed = append(unnamed, id)
+		}
+	}
+	if len(unnamed) > 0 {
+		logUnknown(PageEinverstanden, unnamed)
 	}
 	if len(names) > 0 {
 		items := make([][]Span, 0, len(names))
@@ -369,8 +389,12 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 		}
 		vm.Blocks = append(vm.Blocks, Block{Kind: BlockBullets, Items: items})
 		if len(s.Remote) > 0 {
+			found := make([]string, 0, len(s.Remote))
+			for _, r := range s.Remote {
+				found = append(found, t.text(r))
+			}
 			vm.Blocks = append(vm.Blocks, t.note(ToneNote, "einverstanden.fernwartung.anderer_zugang",
-				map[string]string{"programme": strings.Join(s.Remote, ", ")}))
+				map[string]string{"programme": strings.Join(found, ", ")}))
 		}
 	}
 
@@ -401,7 +425,9 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	if s.Profile != nil && contains(s.Profile.Extras, "index") {
 		leaves = append(leaves, "einverstanden.verlaesst.index")
 	}
-	leaves = append(leaves, "einverstanden.verlaesst.bericht")
+	if !s.NoReport { // the report leaves only by its button, which is not offered without a sender
+		leaves = append(leaves, "einverstanden.verlaesst.bericht")
+	}
 	items := make([][]Span, 0, len(leaves))
 	for _, k := range leaves {
 		items = append(items, Rich(t.k(k)))
@@ -412,7 +438,11 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	ready := s.Phases[PageEinverstanden] == PhaseDone
 	ja := t.action(ActEinverstanden, "einverstanden.ja", true)
 	ja.Disabled = !ready
-	vm.Actions = append(vm.Actions, t.action(ActAbbrechen, "einverstanden.nein", false), ja)
+	vm.Actions = append(vm.Actions, t.action(ActAbbrechen, "einverstanden.nein", false))
+	if s.Phases[PageEinverstanden] == PhaseFailed { // the -WhatIf pass failed: its note asks for another try
+		vm.Actions = append(vm.Actions, t.action(ActNochmals, "common.nochmals", false))
+	}
+	vm.Actions = append(vm.Actions, ja)
 	if s.Phases[PageEinverstanden] == PhaseStopped {
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "einverstanden.abgebrochen", nil))
 		vm.Actions = []Action{t.action(ActSchliessen, "common.schliessen", true)}

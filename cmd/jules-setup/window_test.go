@@ -59,6 +59,39 @@ func TestWindowConfigWiring(t *testing.T) {
 	}
 }
 
+// Pages 3 and 4 run the engine's steps from her copy, with their temporary
+// files inside %LOCALAPPDATA%\JulesSolutions (REQ-GI-003); page 4 records the
+// catalog she read; no report sender is wired, because jules-api has no
+// route for the report yet.
+func TestWindowConfigPages3And4(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	cfg, err := windowConfig(exeFile(t), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := cfg.Driver.(*stages.Driver)
+	if d.Check == nil || d.Consent == nil {
+		t.Fatalf("check %v, consent %v; want both pages wired", d.Check, d.Consent)
+	}
+	e, ok := d.Check.Steps.(*stages.Engine)
+	if !ok || d.Consent.Steps != d.Check.Steps {
+		t.Fatalf("steps %T and %T; want one *stages.Engine for both pages", d.Check.Steps, d.Consent.Steps)
+	}
+	dir, err := stages.InstallerDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Temp != filepath.Join(dir, "temp") {
+		t.Errorf("the steps' TEMP is %q; want %s", e.Temp, filepath.Join(dir, "temp"))
+	}
+	if d.Check.Bundle == nil || d.Consent.Bundle == nil || d.Check.Report != nil {
+		t.Error("pages 3 and 4 do not read her profile from the sign-in, or a report sender is wired")
+	}
+	if d.Consent.Catalog == "" || d.Consent.Catalog != cfg.Catalog.Version() || d.Consent.Installer == "" {
+		t.Errorf("consent records catalog %q, installer %q; want the window's catalog %q", d.Consent.Catalog, d.Consent.Installer, cfg.Catalog.Version())
+	}
+}
+
 // Her name and form of address come from the download's mark (flow.md
 // page 1). Windows only: the mark is an NTFS stream.
 func TestWindowConfigReadsTheMark(t *testing.T) {
