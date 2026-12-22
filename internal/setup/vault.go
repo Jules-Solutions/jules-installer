@@ -2,7 +2,9 @@
 package setup
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,23 +80,15 @@ func DownloadVaultWithParams(vaultPath string, params ScaffoldParams) (string, e
 	}
 
 	// Strategy 2: scaffold a functional vault structure (offline fallback).
-	if err := scaffold(vaultPath, params); err != nil {
-		// The folder was absent, or held nothing of the user's: half a vault would pass for his own on the next run.
-		if entries, rerr := os.ReadDir(vaultPath); rerr == nil {
-			for _, e := range entries {
-				_ = os.RemoveAll(filepath.Join(vaultPath, e.Name()))
-			}
-			_ = os.Remove(vaultPath)
-		}
+	if err := scaffoldVault(vaultPath, params); err != nil {
 		return "", fmt.Errorf("scaffold failed: %w", err)
 	}
 	return "scaffold", nil
 }
 
-var scaffold = scaffoldVault // a variable for the tests
-
-// onlyMCPFiles: the folder holds nothing but what WriteMCPConfigForTier puts there. That is a vault whose setup failed:
-// v0.4.0 wrote the MCP config into it all the same, and took it for a finished vault the next time.
+// onlyMCPFiles: the folder holds nothing but files WriteMCPConfigForTier writes. That is a vault whose setup failed:
+// v0.4.0 wrote the MCP config into it all the same, and took it for a finished vault the next time. The files may also
+// be the user's own, for nothing tells the two apart: the scaffold goes in around them and leaves them as they are.
 func onlyMCPFiles(vaultPath string, entries []os.DirEntry) bool {
 	for _, e := range entries {
 		switch e.Name() {
@@ -162,7 +156,17 @@ func quietGitEnv(env []string, ssh string) []string {
 // the user-vault provisioning manifest at .Life/templates/scaffolds/user-vault/.
 // This is an OFFLINE FALLBACK — it won't be as rich as a fully provisioned vault
 // (no ontology, pipelines, skills, agents, etc.) but is functional for first use.
-func scaffoldVault(vaultPath string, p ScaffoldParams) error {
+//
+// It creates what is missing and changes no file it finds. When it fails, the folder is as it was: half a vault would
+// pass for the user's own on the next run.
+func scaffoldVault(vaultPath string, p ScaffoldParams) (err error) {
+	vault := newFiles{root: vaultPath}
+	defer func() {
+		if err != nil {
+			vault.undo()
+		}
+	}()
+
 	// Create all required directories.
 	dirs := []string{
 		".claude",
@@ -183,7 +187,7 @@ func scaffoldVault(vaultPath string, p ScaffoldParams) error {
 	}
 
 	for _, d := range dirs {
-		if err := os.MkdirAll(filepath.Join(vaultPath, d), 0o755); err != nil {
+		if err := vault.dir(d); err != nil {
 			return fmt.Errorf("creating %s: %w", d, err)
 		}
 	}
@@ -191,15 +195,14 @@ func scaffoldVault(vaultPath string, p ScaffoldParams) error {
 	// Write .gitkeep files for empty leaf directories.
 	gitkeepDirs := []string{"Projects", "Inbox", "Areas", "Library", "Archive"}
 	for _, d := range gitkeepDirs {
-		gitkeepPath := filepath.Join(vaultPath, d, ".gitkeep")
-		if err := os.WriteFile(gitkeepPath, []byte{}, 0o644); err != nil {
+		if err := vault.file(filepath.Join(d, ".gitkeep"), ""); err != nil {
 			return fmt.Errorf("creating .gitkeep in %s: %w", d, err)
 		}
 	}
 
 	// Write .Life/setup-state.json
 	setupState := `{"status":"not_started"}` + "\n"
-	if err := os.WriteFile(filepath.Join(vaultPath, ".Life", "setup-state.json"), []byte(setupState), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".Life", "setup-state.json"), setupState); err != nil {
 		return err
 	}
 
@@ -261,7 +264,7 @@ Build things that compose. Small, focused units.
 
 Your API key is in ` + "`~/.config/jules/config.toml`" + ` — Jules.Solutions tools read it automatically.
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, "CLAUDE.md"), []byte(claudeMD), 0o644); err != nil {
+	if err := vault.file("CLAUDE.md", claudeMD); err != nil {
 		return err
 	}
 
@@ -273,7 +276,7 @@ Add pointers to memory files here as you build up your knowledge base.
 
 Format: ` + "`- [Title](file.md) — one-line description`" + `
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, ".claude", "memory", "MEMORY.md"), []byte(memoryMD), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".claude", "memory", "MEMORY.md"), memoryMD); err != nil {
 		return err
 	}
 
@@ -298,7 +301,7 @@ Use this skill to guide the user through:
 3. Create a workstream for their main goal
 4. Show them how to use tasks and the MCP connection
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, ".claude", "skills", "setup", "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".claude", "skills", "setup", "SKILL.md"), skillMD); err != nil {
 		return err
 	}
 
@@ -314,7 +317,7 @@ Use this skill to guide the user through:
   }
 }
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, ".claude", "settings.json"), []byte(settingsJSON), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".claude", "settings.json"), settingsJSON); err != nil {
 		return err
 	}
 
@@ -362,7 +365,7 @@ owner: {{user_name}}
 - **Preferred editor:**
 - **Key tools:**
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, "Settings", "Character-Sheet.md"), []byte(charSheet), 0o644); err != nil {
+	if err := vault.file(filepath.Join("Settings", "Character-Sheet.md"), charSheet); err != nil {
 		return err
 	}
 
@@ -384,7 +387,7 @@ type: current-focus
 
 - (Nothing yet)
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, "Settings", "Current_Focus.md"), []byte(currentFocus), 0o644); err != nil {
+	if err := vault.file(filepath.Join("Settings", "Current_Focus.md"), currentFocus); err != nil {
 		return err
 	}
 
@@ -423,7 +426,7 @@ Setup complete. Vault scaffolded offline (no git clone available at install time
 - MCP config written to .mcp.json
 - API key saved to ~/.config/jules/config.toml
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, "Workstreams", "getting-started", "getting-started.md"), []byte(gettingStarted), 0o644); err != nil {
+	if err := vault.file(filepath.Join("Workstreams", "getting-started", "getting-started.md"), gettingStarted); err != nil {
 		return err
 	}
 
@@ -468,19 +471,22 @@ node_modules/
 .Life/logs/
 .Life/backups/
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, ".gitignore"), []byte(gitignore), 0o644); err != nil {
+	if err := vault.file(".gitignore", gitignore); err != nil {
 		return err
 	}
 
-	// Write .mcp.json — MCP server config. It holds the key, so .gitignore names it first.
+	// Write .mcp.json — MCP server config, with the remote entry WriteMCPConfigForTier writes, from the same function:
+	// this scaffold write exists so a vault scaffolded without running WriteMCPConfigForTier (e.g. re-run after manual
+	// vault move) still has a usable MCP config.
 	//
-	// The remote entry WriteMCPConfigForTier writes, from the same function:
-	// this scaffold write exists so a vault scaffolded without running
-	// WriteMCPConfigForTier (e.g. re-run after manual vault move) still has a
-	// usable MCP config.
-	servers := map[string]any{remoteServerName: remoteEntry(p.MCPURL, p.APIKey)}
-	if err := mergeServers(filepath.Join(vaultPath, ".mcp.json"), servers, nil); err != nil {
-		return err
+	// The file holds the key, so it is written only beside the .gitignore above, which names it. A .mcp.json or a
+	// .gitignore that was there is WriteMCPConfigForTier's to change: it merges, and asks git first.
+	mcpPath := filepath.Join(vaultPath, ".mcp.json")
+	if _, serr := os.Lstat(mcpPath); vault.has(".gitignore") && errors.Is(serr, fs.ErrNotExist) {
+		if err := mergeServers(mcpPath, map[string]any{remoteServerName: remoteEntry(p.MCPURL, p.APIKey)}, nil); err != nil {
+			return err
+		}
+		vault.made = append(vault.made, mcpPath)
 	}
 
 	// Init git repo.
