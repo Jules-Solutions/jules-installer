@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,6 +68,7 @@ const (
 	rerunChangeTier      rerunChoice = iota // switch tier and re-run setup
 	rerunReAudit                            // re-run environment audit only
 	rerunRewriteMCP                         // re-write .mcp.json with current config
+	rerunSignIn                             // forget the stored key and sign in again
 	rerunToggleLocalMCP                     // flip local_tools_mcp and re-write .mcp.json (Tier 1 only)
 	rerunExit                               // exit without changes
 )
@@ -80,6 +82,7 @@ type tickMsg time.Time
 type authDoneMsg struct {
 	apiKey string
 	method auth.Method
+	try    int // Model.authTry when it started
 	err    error
 }
 
@@ -103,6 +106,15 @@ type installDoneMsg struct {
 type vaultDownloadMsg struct {
 	method string // "git_clone", "scaffold", "existing"
 	err    error
+}
+
+// tier1DoneMsg is sent when the Tier 1 tail has run: jules-local installed and
+// the MCP config written, or the reasons why not.
+type tier1DoneMsg struct {
+	local    setup.LocalInstall
+	localErr error
+	mcpPath  string
+	mcpErr   error
 }
 
 // launchDoneMsg is sent after the Claude Code launch attempt completes.
@@ -144,6 +156,7 @@ type Model struct {
 	// Auth sub-state.
 	authState      authState
 	authErrMsg     string
+	authTry        int // counts the sign-ins started: only the last one's error is shown
 	deviceCode     string
 	deviceVerifyURI string
 	textInput      *textinput.Model
@@ -163,6 +176,7 @@ type Model struct {
 	// Setup sub-state and inputs.
 	setupState      setupState
 	setupVaultInput *textinput.Model
+	setupErrMsg     string // why the vault path is not taken
 	setupConfigMCP  bool
 
 	// setupLocalToolsMCP is the user's answer to "also register a jules-local
@@ -177,7 +191,7 @@ type Model struct {
 	vaultDownloadErr    error
 
 	// Path where .mcp.json was actually written (populated after writeConfigAndFinish).
-	// Tier 1 → vault_path/.mcp.json; Tier 2 → ~/.claude/.mcp.json.
+	// Tier 1 → vault_path/.mcp.json; Tier 2 → ~/.claude.json.
 	mcpPathWritten string
 
 	// Spinner animation frame counter.
@@ -189,8 +203,12 @@ type Model struct {
 	// Non-nil when the installer hits a fatal error.
 	err error
 
-	// jules-local install result.
+	// jules-local install result (Tier 1).
+	installedLocal  setup.LocalInstall
 	installLocalErr error
+
+	// Why the Tier 1 MCP config was not written, nil when it was.
+	mcpWriteErr error
 
 	// Claude Code launch state (Done screen).
 	launchAttempted bool
@@ -236,6 +254,8 @@ func NewModelWithResume(authURL, version string) Model {
 func NewModelWithOptions(opts ModelOptions) Model {
 	ti := textinput.New()
 	ti.Placeholder = "dck_..."
+	ti.EchoMode = textinput.EchoPassword // never the key on the screen
+	ti.EchoCharacter = '•'
 	ti.CharLimit = 128
 	ti.Width = 60
 
@@ -259,6 +279,8 @@ func NewModelWithOptions(opts ModelOptions) Model {
 	if opts.LocalToolsMCP != nil {
 		m.setupLocalToolsMCP = *opts.LocalToolsMCP
 		m.setupLocalToolsMCPFromFlag = true
+	} else if cfg, err := config.LoadConfig(); err == nil {
+		m.setupLocalToolsMCP = cfg.Local.LocalToolsMCP // a second run keeps the first one's answer
 	}
 	return m
 }
@@ -320,9 +342,13 @@ func detectResumeState() resumeState {
 		return resumeFromSetup
 	}
 
-	// Vault exists — check for .mcp.json.
-	mcpPath := filepath.Join(vaultPath, ".mcp.json")
-	if _, err := os.Stat(mcpPath); os.IsNotExist(err) {
+	// Vault exists — check for a .mcp.json Claude Code can use. The one of
+	// v0.4.0 and earlier has a dead address and no type: not done.
+	if !setup.MCPEntryCurrent(filepath.Join(vaultPath, ".mcp.json")) {
+		return resumeFromDownload
+	}
+	// A run whose jules-local install failed is not done either.
+	if !julesLocalInstalled() {
 		return resumeFromDownload
 	}
 
@@ -346,9 +372,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyResume(resumeState(msg))
 
 	case authDoneMsg:
+		if m.state != stateAuth || m.authState == authStateSuccess {
+			return m, nil // the user is signed in; another sign-in he had started ends now
+		}
 		if msg.err != nil {
-			// Fall through to next auth method or show error.
-			return m.handleAuthError(msg.err)
+			return m.handleAuthError(msg)
 		}
 		m.apiKey = msg.apiKey
 		m.authMethod = msg.method
@@ -380,8 +408,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case vaultDownloadMsg:
 		m.vaultDownloadMethod = msg.method
 		m.vaultDownloadErr = msg.err
-		// Auto-advance to config writing, then done.
+		// Auto-advance to jules-local and config writing, then done.
 		return m.writeConfigAndFinish()
+
+	case tier1DoneMsg:
+		m.installedLocal, m.installLocalErr = msg.local, msg.localErr
+		m.mcpPathWritten, m.mcpWriteErr = msg.mcpPath, msg.mcpErr
+		m.state = stateDone
+		return m, nil
 
 	case launchDoneMsg:
 		m.launchAttempted = true
@@ -397,25 +431,55 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	}
 
-	// Delegate text input events when on API key screen.
-	if m.state == stateAuth && m.authState == authStateAPIKey && m.textInput != nil {
-		ti, cmd := m.textInput.Update(msg)
-		m.textInput = &ti
-		return m, cmd
+	// What else a text field asks for: its cursor, and the clipboard's text after Ctrl+V. Key presses reach it
+	// through handleKey.
+	var cmd tea.Cmd
+	switch {
+	case m.state == stateAuth && m.authState == authStateAPIKey:
+		m.textInput, cmd = typeInto(m.textInput, msg)
+	case m.state == stateSetup && m.setupState == setupVaultPath:
+		m.setupVaultInput, cmd = typeInto(m.setupVaultInput, msg)
 	}
-
-	// Delegate text input events when on setup vault path screen.
-	if m.state == stateSetup && m.setupState == setupVaultPath && m.setupVaultInput != nil {
-		vi, cmd := m.setupVaultInput.Update(msg)
-		m.setupVaultInput = &vi
-		return m, cmd
-	}
-
-	return m, nil
+	return m, cmd
 }
 
-// View renders the current screen as a string.
-func (m Model) View() string {
+// typeInto hands a message to a text field and returns the field as it is then.
+func typeInto(field *textinput.Model, msg tea.Msg) (*textinput.Model, tea.Cmd) {
+	if field == nil {
+		return nil, nil
+	}
+	next, cmd := field.Update(msg)
+	return &next, cmd
+}
+
+// vaultPathFrom is the folder a user's text names: a pasted path may have quotes, ~ is his home, and a name alone is a
+// folder in it.
+func vaultPathFrom(text string) (string, error) {
+	path := strings.TrimSpace(strings.Trim(strings.TrimSpace(text), `"'`))
+	if path == "" {
+		return "", errors.New("type a folder for your vault")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		path = filepath.Join(home, path[1:])
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(home, path)
+	}
+	path = filepath.Clean(path)
+	if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
+		return "", fmt.Errorf("%s is a file, not a folder", path)
+	}
+	return path, nil
+}
+
+// View renders the current screen as a string, no line wider than the window.
+func (m Model) View() string { return fit(m.screen(), m.width) }
+
+func (m Model) screen() string {
 	switch m.state {
 	case stateWelcome:
 		return renderWelcome(m)
@@ -497,27 +561,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			m.rerunCursor = nextRerunChoice(m.rerunCursor, m.tier)
 			return m, nil
-		case "1":
-			m.rerunCursor = rerunChangeTier
-			return m, nil
-		case "2":
-			m.rerunCursor = rerunReAudit
-			return m, nil
-		case "3":
-			m.rerunCursor = rerunRewriteMCP
-			return m, nil
-		case "4":
-			// "4" means toggle on Tier 1 (where the action is present) or
-			// exit on Tier 2 (where it is hidden). Map to whichever slot
-			// the render layer put there.
-			if m.tier == config.TierFull {
-				m.rerunCursor = rerunToggleLocalMCP
-			} else {
-				m.rerunCursor = rerunExit
+		case "1", "2", "3", "4", "5", "6":
+			// The number the render layer put before the entry; Tier 2 has one less.
+			if i := int(msg.String()[0] - '1'); i < len(rerunOrder(m.tier)) {
+				m.rerunCursor = rerunOrder(m.tier)[i]
 			}
-			return m, nil
-		case "5":
-			m.rerunCursor = rerunExit
 			return m, nil
 		case "enter", " ":
 			return m.confirmRerun()
@@ -530,10 +578,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		case authStateBrowser:
 			switch msg.String() {
-			case "d":
-				return m.switchToDeviceFlow()
+			case "b":
+				if m.authErrMsg != "" {
+					return m.startBrowserFlow()
+				}
 			case "k":
 				m.authState = authStateAPIKey
+				m.authErrMsg = ""
 				if m.textInput != nil {
 					m.textInput.Focus()
 				}
@@ -546,6 +597,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch msg.String() {
 			case "k":
 				m.authState = authStateAPIKey
+				m.authErrMsg = ""
 				if m.textInput != nil {
 					m.textInput.Focus()
 				}
@@ -560,12 +612,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m.submitAPIKey()
 			case "esc":
 				m.authState = authStateBrowser
-				m.authErrMsg = ""
 				return m.startBrowserFlow()
 			case "ctrl+c":
 				return m, tea.Quit
 			}
-			// Other keys are handled by the text input component above.
+			var cmd tea.Cmd
+			m.textInput, cmd = typeInto(m.textInput, msg)
+			return m, cmd
 
 		case authStateSuccess:
 			switch msg.String() {
@@ -575,11 +628,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				// vault_path / mcp_path on a re-run.
 				cfg, _ := config.LoadConfig()
 				if cfg.Auth.APIURL == "" {
-					cfg.Auth.APIURL = "https://api.jules.solutions"
+					cfg.Auth.APIURL = config.APIURL
 				}
-				if cfg.Auth.MCPURL == "" {
-					cfg.Auth.MCPURL = "https://mcp.jules.solutions/sse"
-				}
+				cfg.Auth.MCPURL = config.EffectiveMCPURL(cfg.Auth.MCPURL)
 				cfg.Auth.APIKey = m.apiKey
 				cfg.Auth.AuthURL = m.authURL
 				cfg.Local.Tier = m.tier
@@ -647,12 +698,21 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch msg.String() {
 			case "enter":
 				// Vault path confirmed, move to MCP question.
+				path, err := vaultPathFrom(m.setupVaultInput.Value())
+				if err != nil {
+					m.setupErrMsg = err.Error()
+					return m, nil
+				}
+				m.setupVaultInput.SetValue(path)
+				m.setupErrMsg = ""
 				m.setupState = setupConfirmMCP
 				return m, nil
 			case "ctrl+c":
 				return m, tea.Quit
 			}
-			// Other keys handled by textinput delegate above.
+			var cmd tea.Cmd
+			m.setupVaultInput, cmd = typeInto(m.setupVaultInput, msg)
+			return m, cmd
 
 		case setupConfirmMCP:
 			switch msg.String() {
@@ -701,11 +761,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case stateDownload, stateConfig:
-		// Still stubs — skip through.
+		// The work is running; its message moves the screen on. No key skips
+		// it: the Done screen would claim a setup that has not happened.
 		switch msg.String() {
-		case "enter", " ":
-			m.state++
-			return m, nil
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		}
@@ -765,6 +823,7 @@ func (m Model) postWelcome() (tea.Model, tea.Cmd) {
 		m.tier = cfg.Local.Tier
 		if cfg.Local.VaultPath != "" && m.setupVaultInput != nil {
 			m.setupVaultInput.SetValue(cfg.Local.VaultPath)
+			m.setupVaultInput.CursorEnd() // else it stays where the default path ended
 		}
 		m.state = stateRerun
 		m.rerunCursor = rerunReAudit // safe default — non-destructive action
@@ -796,9 +855,9 @@ func (m Model) confirmTier() (tea.Model, tea.Cmd) {
 // Encapsulated here so nav helpers and the render function agree on the layout.
 func rerunOrder(tier config.Tier) []rerunChoice {
 	if tier == config.TierFull {
-		return []rerunChoice{rerunChangeTier, rerunReAudit, rerunRewriteMCP, rerunToggleLocalMCP, rerunExit}
+		return []rerunChoice{rerunChangeTier, rerunReAudit, rerunRewriteMCP, rerunSignIn, rerunToggleLocalMCP, rerunExit}
 	}
-	return []rerunChoice{rerunChangeTier, rerunReAudit, rerunRewriteMCP, rerunExit}
+	return []rerunChoice{rerunChangeTier, rerunReAudit, rerunRewriteMCP, rerunSignIn, rerunExit}
 }
 
 // nextRerunChoice returns the next choice after cur in the tier-appropriate
@@ -857,6 +916,11 @@ func (m Model) confirmRerun() (tea.Model, tea.Cmd) {
 		// Stay on the re-run screen so the user sees the confirmation line.
 		return m, nil
 
+	case rerunSignIn:
+		// The stored key may be refused by now. The new one replaces it once the sign-in is done.
+		m.apiKey = ""
+		return m.signIn()
+
 	case rerunToggleLocalMCP:
 		// Flip local_tools_mcp in config, re-write .mcp.json at recorded path.
 		// Tier 2 shouldn't be able to select this (render layer hides it); if
@@ -890,6 +954,12 @@ func (m Model) confirmRerun() (tea.Model, tea.Cmd) {
 			}
 			m.rerunMessage = fmt.Sprintf("local-tools MCP %s. .mcp.json rewritten.", state)
 			m.rerunMessageErr = false
+			if cfg.Local.LocalToolsMCP {
+				if !julesLocalInstalled() {
+					m.rerunMessage += " jules-local is not installed: choose \"Re-run audit\" to install it."
+					m.rerunMessageErr = true
+				}
+			}
 		}
 		return m, nil
 
@@ -919,21 +989,36 @@ func (m Model) startAuth() (tea.Model, tea.Cmd) {
 	}
 
 	// No existing key — run normal auth flow.
+	return m.signIn()
+}
+
+// signIn opens the sign-in screen, whatever key is stored.
+func (m Model) signIn() (tea.Model, tea.Cmd) {
 	m.state = stateAuth
 	m.authState = authStateBrowser
+	m.beginSignIn()
 	return m, tea.Batch(tickCmd(), m.runBrowserFlowCmd())
+}
+
+// beginSignIn counts a new try and takes the last one's message off the screen.
+func (m *Model) beginSignIn() {
+	m.authTry++
+	m.authErrMsg = ""
 }
 
 // startBrowserFlow re-launches the browser flow (e.g. after returning from API key screen).
 func (m Model) startBrowserFlow() (tea.Model, tea.Cmd) {
+	m.beginSignIn()
 	return m, m.runBrowserFlowCmd()
 }
 
-// switchToDeviceFlow starts the device code flow.
+// switchToDeviceFlow starts the device code flow. No screen offers it: the code it waits for is never shown
+// (runDeviceFlowCmd).
 func (m Model) switchToDeviceFlow() (tea.Model, tea.Cmd) {
 	m.authState = authStateDevice
 	m.deviceCode = ""
 	m.deviceVerifyURI = ""
+	m.beginSignIn()
 	return m, m.runDeviceFlowCmd()
 }
 
@@ -943,18 +1028,23 @@ func (m Model) submitAPIKey() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	key := m.textInput.Value()
+	m.beginSignIn()
 	return m, m.runAPIKeyFlowCmd(key)
 }
 
-func (m Model) handleAuthError(err error) (tea.Model, tea.Cmd) {
-	// On browser failure, prompt the user to choose another method.
-	if m.authState == authStateBrowser {
-		m.authErrMsg = fmt.Sprintf("Browser auth failed: %v", err)
-		// Stay on browser screen; user can press d or k.
-		return m, nil
+// handleAuthError shows why a sign-in failed on its own screen, where the user can try again or take another way. The
+// browser's sign-in goes on in the background when he pastes a key instead: its timeout, minutes later, says nothing
+// about what he is doing by then.
+func (m Model) handleAuthError(msg authDoneMsg) (tea.Model, tea.Cmd) {
+	screen := map[authState]auth.Method{
+		authStateBrowser: auth.MethodBrowser, authStateDevice: auth.MethodDevice, authStateAPIKey: auth.MethodAPIKey,
 	}
-	m.err = err
-	m.state = stateError
+	if screen[m.authState] == msg.method && msg.try == m.authTry {
+		m.authErrMsg = msg.err.Error()
+		if m.textInput != nil {
+			m.textInput.SetValue("") // he cannot correct what he cannot see
+		}
+	}
 	return m, nil
 }
 
@@ -963,10 +1053,10 @@ func (m Model) handleAuthError(err error) (tea.Model, tea.Cmd) {
 // runBrowserFlowCmd runs the browser callback flow in a goroutine and returns
 // the result as an authDoneMsg.
 func (m Model) runBrowserFlowCmd() tea.Cmd {
-	authURL := m.authURL
+	authURL, try := m.authURL, m.authTry
 	return func() tea.Msg {
 		key, err := auth.BrowserFlowPublic(authURL)
-		return authDoneMsg{apiKey: key, method: auth.MethodBrowser, err: err}
+		return authDoneMsg{apiKey: key, method: auth.MethodBrowser, try: try, err: err}
 	}
 }
 
@@ -974,7 +1064,7 @@ func (m Model) runBrowserFlowCmd() tea.Cmd {
 // It sends a deviceCodeMsg when the user code is ready, then an authDoneMsg
 // on completion.
 func (m Model) runDeviceFlowCmd() tea.Cmd {
-	authURL := m.authURL
+	authURL, try := m.authURL, m.authTry
 	// We use a channel to bridge the progress callback into Bubbletea's message bus.
 	// However, Bubbletea v2 Cmd must return exactly one Msg. For device code we
 	// return the final result and rely on the polling progress being reflected
@@ -985,23 +1075,23 @@ func (m Model) runDeviceFlowCmd() tea.Cmd {
 	// streamed in this iteration.
 	return func() tea.Msg {
 		key, err := auth.DeviceFlowPublic(authURL)
-		return authDoneMsg{apiKey: key, method: auth.MethodDevice, err: err}
+		return authDoneMsg{apiKey: key, method: auth.MethodDevice, try: try, err: err}
 	}
 }
 
 // runAPIKeyFlowCmd validates the user-pasted API key.
 func (m Model) runAPIKeyFlowCmd(key string) tea.Cmd {
-	authURL := m.authURL
+	authURL, try := m.authURL, m.authTry
 	return func() tea.Msg {
 		validated, err := auth.APIKeyFlowPublic(authURL, key)
-		return authDoneMsg{apiKey: validated, method: auth.MethodAPIKey, err: err}
+		return authDoneMsg{apiKey: validated, method: auth.MethodAPIKey, try: try, err: err}
 	}
 }
 
 // runAuditCmd runs all environment checks in a background goroutine.
 func (m Model) runAuditCmd() tea.Cmd {
 	return func() tea.Msg {
-		return auditDoneMsg{checks: audit.RunAudit()}
+		return auditDoneMsg{checks: runAudit()}
 	}
 }
 
@@ -1011,7 +1101,7 @@ func (m Model) runInstallCmd() tea.Cmd {
 	checks := m.auditResults
 	tier := string(m.tier)
 	return func() tea.Msg {
-		results := audit.InstallMissingForTier(checks, tier)
+		results := installMissing(checks, tier)
 		return installDoneMsg{results: results}
 	}
 }
@@ -1027,7 +1117,7 @@ func (m Model) finishSetup() (tea.Model, tea.Cmd) {
 	cfg, _ := config.LoadConfig()
 	cfg.Auth.APIKey = m.apiKey
 	cfg.Auth.AuthURL = m.authURL
-	cfg.Auth.APIURL = "https://api.jules.solutions"
+	cfg.Auth.APIURL = config.APIURL
 	cfg.Local.VaultPath = vaultPath
 	if err := config.SaveConfig(cfg); err != nil {
 		m.err = fmt.Errorf("saving config: %w", err)
@@ -1046,9 +1136,8 @@ func (m Model) runVaultDownloadCmd(vaultPath string) tea.Cmd {
 	params := setup.ScaffoldParams{
 		APIKey: m.apiKey,
 		// Use the production API URL, not the auth URL (they're different services).
-		APIURL: "https://api.jules.solutions",
-		// /sse suffix required — Claude Code's SSE transport reads the full path.
-		MCPURL: defaultMCPURL(m),
+		APIURL: config.APIURL,
+		MCPURL: storedMCPURL(),
 	}
 	// Derive username/vault name from the vault path.
 	params.VaultName = filepath.Base(vaultPath)
@@ -1064,43 +1153,69 @@ func (m Model) runVaultDownloadCmd(vaultPath string) tea.Cmd {
 	}
 }
 
-// writeConfigAndFinish is the Tier 1 tail: write vault-root .mcp.json, install
-// jules-local CLI, and advance to Done. Tier 2 goes through finishTier2 instead.
+// What the screens start on the PC itself; a test replaces it.
+// julesLocalInstalled asks whether jules-local's MCP server is there.
+var (
+	runAudit            = audit.RunAudit
+	installMissing      = audit.InstallMissingForTier
+	launchClaude        = setup.LaunchClaudeCode
+	installJulesLocal   = setup.InstallJulesLocal
+	julesLocalInstalled = func() bool { _, ok := setup.JulesLocalMCPCommand(); return ok }
+)
+
+// writeConfigAndFinish is the Tier 1 tail: install jules-local (the platform
+// CLI and its MCP server), write the vault-root .mcp.json, advance to Done.
+// The install downloads for up to minutes, so it runs beside the screen.
+// Tier 2 goes through finishTier2 instead.
 func (m Model) writeConfigAndFinish() (tea.Model, tea.Cmd) {
 	vaultPath := ""
 	if m.setupVaultInput != nil {
 		vaultPath = m.setupVaultInput.Value()
 	}
-
-	// Write .mcp.json (direct SSE, per Q5 decision: unified shape across tiers).
-	// Best-effort — don't block on failure.
-	if m.setupConfigMCP && vaultPath != "" {
-		mcpPath, err := setup.WriteMCPConfigForTier(
-			config.TierFull, vaultPath, m.apiKey, defaultMCPURL(m),
-			setup.MCPWriteOptions{LocalToolsMCP: m.setupLocalToolsMCP},
-		)
-		if err == nil {
-			m.mcpPathWritten = mcpPath
-			_ = persistMCPPathAndLocalTools(mcpPath, m.setupLocalToolsMCP)
+	// Without a vault there is no place for its .mcp.json, and a folder with that file alone is no vault.
+	writeMCP := m.setupConfigMCP && vaultPath != "" && m.vaultDownloadErr == nil
+	apiKey, localTools := m.apiKey, m.setupLocalToolsMCP
+	m.state = stateConfig
+	return m, func() tea.Msg {
+		var msg tier1DoneMsg
+		msg.local, msg.localErr = installJulesLocal(apiKey)
+		// The remote entry does not need jules-local: it is written either way.
+		if writeMCP {
+			msg.mcpPath, msg.mcpErr = setup.WriteMCPConfigForTier(
+				config.TierFull, vaultPath, apiKey, storedMCPURL(),
+				setup.MCPWriteOptions{LocalToolsMCP: localTools, LocalMCPCommand: msg.local.MCPCommand},
+			)
+			if msg.mcpErr == nil {
+				_ = persistMCPPathAndLocalTools(msg.mcpPath, localTools)
+			}
 		}
+		return msg
 	}
-
-	// Install jules-local (the platform CLI: `jules`, `js`, vault ops, playgrounds).
-	// Tier 1's whole value proposition is the full local runtime. No tier gating here.
-	if err := setup.InstallJulesLocal(); err != nil {
-		// Non-fatal: user can install manually later. Log the error.
-		m.installLocalErr = err
-	}
-
-	m.state = stateDone
-	return m, nil
 }
 
-// finishTier2 is the Tier 2 tail: write the user-global .mcp.json (embedded
-// X-API-Key pointing at the remote SSE endpoint) and advance to Done. No vault,
-// no jules-local install.
+// problems are the parts of a Tier 1 setup that failed, for the Done screen.
+func (m Model) problems() []string {
+	var out []string
+	for _, p := range []struct {
+		what string
+		err  error
+	}{
+		{"Vault not set up", m.vaultDownloadErr},
+		{"jules-local not installed", m.installLocalErr},
+		{"MCP config not written", m.mcpWriteErr},
+	} {
+		if p.err != nil {
+			out = append(out, fmt.Sprintf("%s: %v", p.what, p.err))
+		}
+	}
+	return out
+}
+
+// finishTier2 is the Tier 2 tail: write the user-global MCP entry (the remote
+// server with the key as X-API-Key) and advance to Done. No vault, no
+// jules-local install.
 func (m Model) finishTier2() (tea.Model, tea.Cmd) {
-	mcpPath, err := setup.WriteMCPConfigForTier(config.TierRemote, "", m.apiKey, defaultMCPURL(m))
+	mcpPath, err := setup.WriteMCPConfigForTier(config.TierRemote, "", m.apiKey, storedMCPURL())
 	if err != nil {
 		m.err = fmt.Errorf("writing MCP config: %w", err)
 		m.state = stateError
@@ -1115,14 +1230,10 @@ func (m Model) finishTier2() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// defaultMCPURL resolves the MCP SSE URL from config (falling back to the
-// canonical production endpoint).
-func defaultMCPURL(m Model) string {
+// storedMCPURL is the MCP address of config.toml, or the platform's.
+func storedMCPURL() string {
 	cfg, _ := config.LoadConfig()
-	if cfg.Auth.MCPURL != "" {
-		return cfg.Auth.MCPURL
-	}
-	return "https://mcp.jules.solutions/sse"
+	return config.EffectiveMCPURL(cfg.Auth.MCPURL)
 }
 
 // persistMCPPath records the written MCP path in config.toml so re-runs can
@@ -1157,12 +1268,8 @@ func (m Model) rewriteMCPFromConfig() error {
 	if cfg.Auth.APIKey == "" {
 		return fmt.Errorf("no API key in config — run installer to authenticate")
 	}
-	mcpURL := cfg.Auth.MCPURL
-	if mcpURL == "" {
-		mcpURL = "https://mcp.jules.solutions/sse"
-	}
 	_, err = setup.WriteMCPConfigForTier(
-		cfg.Local.Tier, cfg.Local.VaultPath, cfg.Auth.APIKey, mcpURL,
+		cfg.Local.Tier, cfg.Local.VaultPath, cfg.Auth.APIKey, cfg.Auth.MCPURL,
 		setup.MCPWriteOptions{LocalToolsMCP: cfg.Local.LocalToolsMCP},
 	)
 	return err
@@ -1186,6 +1293,7 @@ func (m Model) applyResume(rs resumeState) (tea.Model, tea.Cmd) {
 		}
 		if cfg.Local.VaultPath != "" && m.setupVaultInput != nil {
 			m.setupVaultInput.SetValue(cfg.Local.VaultPath)
+			m.setupVaultInput.CursorEnd() // else it stays where the default path ended
 		}
 		// Recover tier from config so resume behaves tier-appropriately.
 		// If a --tier flag was passed, the caller's value wins over the
@@ -1230,7 +1338,7 @@ func (m Model) runLaunchCmd() tea.Cmd {
 		vaultPath = m.setupVaultInput.Value()
 	}
 	return func() tea.Msg {
-		err := setup.LaunchClaudeCode(vaultPath)
+		err := launchClaude(vaultPath)
 		return launchDoneMsg{err: err}
 	}
 }

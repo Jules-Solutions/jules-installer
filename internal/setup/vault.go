@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Jules-Solutions/jules-installer/internal/config"
 )
 
 // ScaffoldParams holds user-specific values substituted into vault templates.
@@ -15,7 +17,7 @@ type ScaffoldParams struct {
 	VaultName string // e.g. "Alice.Life"
 	UserEmail string
 	APIURL   string // e.g. "https://api.jules.solutions"
-	MCPURL   string // e.g. "https://mcp.jules.solutions"
+	MCPURL   string // empty: config.MCPURL
 	APIKey   string // e.g. "dck_..."
 }
 
@@ -44,18 +46,15 @@ func DownloadVaultWithParams(vaultPath string, params ScaffoldParams) (string, e
 
 	// Apply defaults for service URLs.
 	if params.APIURL == "" {
-		params.APIURL = "https://api.jules.solutions"
+		params.APIURL = config.APIURL
 	}
-	if params.MCPURL == "" {
-		// Include the /sse suffix — Claude Code's SSE transport needs the full path.
-		params.MCPURL = "https://mcp.jules.solutions/sse"
-	}
+	params.MCPURL = config.EffectiveMCPURL(params.MCPURL)
 
 	// Strategy 0: vault directory already exists (re-run case).
 	if info, err := os.Stat(vaultPath); err == nil && info.IsDir() {
 		// Check if it has content (not just an empty dir).
 		entries, _ := os.ReadDir(vaultPath)
-		if len(entries) > 0 {
+		if len(entries) > 0 && !onlyMCPFiles(vaultPath, entries) {
 			return "existing", nil
 		}
 	}
@@ -85,25 +84,87 @@ func DownloadVaultWithParams(vaultPath string, params ScaffoldParams) (string, e
 	return "scaffold", nil
 }
 
+// onlyMCPFiles: the folder holds nothing but files WriteMCPConfigForTier writes. That is a vault whose setup failed:
+// v0.4.0 wrote the MCP config into it all the same, and took it for a finished vault the next time. The files may also
+// be the user's own, for nothing tells the two apart: the scaffold goes in around them and leaves them as they are.
+func onlyMCPFiles(vaultPath string, entries []os.DirEntry) bool {
+	for _, e := range entries {
+		switch e.Name() {
+		case ".mcp.json", ".gitignore":
+		case ".claude":
+			inner, err := os.ReadDir(filepath.Join(vaultPath, ".claude"))
+			if err != nil || len(inner) > 1 || len(inner) == 1 && inner[0].Name() != "settings.json" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // hasGit checks if git is available.
 func hasGit() bool {
 	_, err := exec.LookPath("git")
 	return err == nil
 }
 
-// gitClone runs git clone with depth=1.
+// gitClone runs git clone with depth=1, and never asks anything: most users have no such repository, and the scaffold
+// takes over when the clone fails. Without this a PC that has git stops at ssh's host-key question or at Git Credential
+// Manager's GitHub sign-in window, for a repository the user has never heard of. git's own messages would land in the
+// middle of the terminal screen, so they are not shown.
 func gitClone(repoURL, targetDir string) error {
 	cmd := exec.Command("git", "clone", "--depth=1", repoURL, targetDir)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Env = quietGitEnv(os.Environ(), sshCommand())
 	return cmd.Run()
+}
+
+// sshCommand is the ssh the user's git uses: the environment's, his configuration's, or plain ssh.
+func sshCommand() string {
+	if c := os.Getenv("GIT_SSH_COMMAND"); c != "" {
+		return c
+	}
+	if out, err := exec.Command("git", "config", "--get", "core.sshCommand").Output(); err == nil {
+		if c := strings.TrimSpace(string(out)); c != "" {
+			return c
+		}
+	}
+	return "ssh"
+}
+
+// quietGitEnv is env for a git that fails where it would ask. A key or a token the user has set up works as before.
+func quietGitEnv(env []string, ssh string) []string {
+	var out []string
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH_COMMAND":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out,
+		"GIT_TERMINAL_PROMPT=0", // no user name or password in the terminal
+		"GCM_INTERACTIVE=never", // no sign-in window
+		"GIT_SSH_COMMAND="+ssh+" -o BatchMode=yes -o ConnectTimeout=10", // no host-key or passphrase question
+	)
 }
 
 // scaffoldVault creates a comprehensive vault directory structure aligned with
 // the user-vault provisioning manifest at .Life/templates/scaffolds/user-vault/.
 // This is an OFFLINE FALLBACK — it won't be as rich as a fully provisioned vault
 // (no ontology, pipelines, skills, agents, etc.) but is functional for first use.
-func scaffoldVault(vaultPath string, p ScaffoldParams) error {
+//
+// It creates what is missing and changes no file it finds. When it fails, the folder is as it was: half a vault would
+// pass for the user's own on the next run.
+func scaffoldVault(vaultPath string, p ScaffoldParams) (err error) {
+	vault := newFiles{root: vaultPath}
+	defer func() {
+		if err != nil {
+			vault.undo()
+		}
+	}()
+
 	// Create all required directories.
 	dirs := []string{
 		".claude",
@@ -124,7 +185,7 @@ func scaffoldVault(vaultPath string, p ScaffoldParams) error {
 	}
 
 	for _, d := range dirs {
-		if err := os.MkdirAll(filepath.Join(vaultPath, d), 0o755); err != nil {
+		if err := vault.dir(d); err != nil {
 			return fmt.Errorf("creating %s: %w", d, err)
 		}
 	}
@@ -132,15 +193,14 @@ func scaffoldVault(vaultPath string, p ScaffoldParams) error {
 	// Write .gitkeep files for empty leaf directories.
 	gitkeepDirs := []string{"Projects", "Inbox", "Areas", "Library", "Archive"}
 	for _, d := range gitkeepDirs {
-		gitkeepPath := filepath.Join(vaultPath, d, ".gitkeep")
-		if err := os.WriteFile(gitkeepPath, []byte{}, 0o644); err != nil {
+		if err := vault.file(filepath.Join(d, ".gitkeep"), ""); err != nil {
 			return fmt.Errorf("creating .gitkeep in %s: %w", d, err)
 		}
 	}
 
 	// Write .Life/setup-state.json
 	setupState := `{"status":"not_started"}` + "\n"
-	if err := os.WriteFile(filepath.Join(vaultPath, ".Life", "setup-state.json"), []byte(setupState), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".Life", "setup-state.json"), setupState); err != nil {
 		return err
 	}
 
@@ -202,7 +262,7 @@ Build things that compose. Small, focused units.
 
 Your API key is in ` + "`~/.config/jules/config.toml`" + ` — Jules.Solutions tools read it automatically.
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, "CLAUDE.md"), []byte(claudeMD), 0o644); err != nil {
+	if err := vault.file("CLAUDE.md", claudeMD); err != nil {
 		return err
 	}
 
@@ -214,7 +274,7 @@ Add pointers to memory files here as you build up your knowledge base.
 
 Format: ` + "`- [Title](file.md) — one-line description`" + `
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, ".claude", "memory", "MEMORY.md"), []byte(memoryMD), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".claude", "memory", "MEMORY.md"), memoryMD); err != nil {
 		return err
 	}
 
@@ -239,7 +299,7 @@ Use this skill to guide the user through:
 3. Create a workstream for their main goal
 4. Show them how to use tasks and the MCP connection
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, ".claude", "skills", "setup", "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".claude", "skills", "setup", "SKILL.md"), skillMD); err != nil {
 		return err
 	}
 
@@ -255,7 +315,7 @@ Use this skill to guide the user through:
   }
 }
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, ".claude", "settings.json"), []byte(settingsJSON), 0o644); err != nil {
+	if err := vault.file(filepath.Join(".claude", "settings.json"), settingsJSON); err != nil {
 		return err
 	}
 
@@ -303,7 +363,7 @@ owner: {{user_name}}
 - **Preferred editor:**
 - **Key tools:**
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, "Settings", "Character-Sheet.md"), []byte(charSheet), 0o644); err != nil {
+	if err := vault.file(filepath.Join("Settings", "Character-Sheet.md"), charSheet); err != nil {
 		return err
 	}
 
@@ -325,7 +385,7 @@ type: current-focus
 
 - (Nothing yet)
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, "Settings", "Current_Focus.md"), []byte(currentFocus), 0o644); err != nil {
+	if err := vault.file(filepath.Join("Settings", "Current_Focus.md"), currentFocus); err != nil {
 		return err
 	}
 
@@ -364,32 +424,7 @@ Setup complete. Vault scaffolded offline (no git clone available at install time
 - MCP config written to .mcp.json
 - API key saved to ~/.config/jules/config.toml
 `, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, "Workstreams", "getting-started", "getting-started.md"), []byte(gettingStarted), 0o644); err != nil {
-		return err
-	}
-
-	// Write .mcp.json — MCP server config.
-	//
-	// Unified direct-SSE shape across tiers (2026-04-24 tier-split decision).
-	// Claude Code opens an SSE connection to the remote MCP endpoint using the
-	// embedded X-API-Key header. No jules-local process needed.
-	//
-	// The file is later overwritten by WriteMCPConfigForTier with the same
-	// format but authoritative values — this scaffold write exists so a vault
-	// cloned/scaffolded without running WriteMCPConfigForTier (e.g. re-run
-	// after manual vault move) still has a usable MCP config.
-	mcpJSON := substituteParams(`{
-  "mcpServers": {
-    "jules": {
-      "url": "{{mcp_url}}",
-      "headers": {
-        "X-API-Key": "{{api_key}}"
-      }
-    }
-  }
-}
-`, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, ".mcp.json"), []byte(mcpJSON), 0o600); err != nil {
+	if err := vault.file(filepath.Join("Workstreams", "getting-started", "getting-started.md"), gettingStarted); err != nil {
 		return err
 	}
 
@@ -411,6 +446,8 @@ Thumbs.db
 desktop.ini
 
 # Secrets (never commit)
+/.mcp.json
+.jules-setup-*.tmp
 .env
 *.env
 *.secret
@@ -432,12 +469,15 @@ node_modules/
 .Life/logs/
 .Life/backups/
 `
-	if err := os.WriteFile(filepath.Join(vaultPath, ".gitignore"), []byte(gitignore), 0o644); err != nil {
+	if err := vault.file(".gitignore", gitignore); err != nil {
 		return err
 	}
 
-	// Init git repo.
-	if hasGit() {
+	// No .mcp.json: it holds the key, and WriteMCPConfigForTier, the one writer, asks git first.
+
+	// Init git repo, unless the vault lies in one: a bigger repository may hold files of a vault that was here before, and
+	// with a new one in the vault nobody would ask it (refuseTracked).
+	if hasGit() && !inRepository(filepath.Dir(vaultPath)) {
 		cmd := exec.Command("git", "init", vaultPath)
 		_ = cmd.Run() // best-effort
 	}

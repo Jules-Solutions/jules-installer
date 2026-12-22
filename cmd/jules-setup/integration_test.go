@@ -17,6 +17,7 @@ package main_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,8 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Jules-Solutions/jules-installer/internal/config"
 )
 
 // buildBinary compiles jules-setup into a temp dir and returns the absolute
@@ -82,13 +85,15 @@ func withIsolatedHome(t *testing.T) (string, []string) {
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "XDG_CONFIG_HOME=") ||
 			strings.HasPrefix(kv, "HOME=") ||
+			strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") ||
 			strings.HasPrefix(kv, "USERPROFILE=") {
 			continue
 		}
 		filtered = append(filtered, kv)
 	}
 	env = filtered
-	env = append(env, "XDG_CONFIG_HOME="+home)
+	// Where seedConfig writes and the assertions read, on every OS: Linux reads XDG_CONFIG_HOME, the others ~/.config.
+	env = append(env, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
 	if runtime.GOOS == "windows" {
 		env = append(env, "USERPROFILE="+home)
 	} else {
@@ -101,7 +106,8 @@ func withIsolatedHome(t *testing.T) (string, []string) {
 
 // seedConfig writes a realistic config.toml under home/.config/jules/
 // matching the given template. Caller supplies tier + api_key; other fields
-// are filled with sensible defaults.
+// are filled with what v0.4.0 saved, its retired MCP address included: the
+// binary has to write the live one.
 func seedConfig(t *testing.T, home, tier, apiKey string) string {
 	t.Helper()
 	cfgDir := filepath.Join(home, ".config", "jules")
@@ -146,7 +152,7 @@ func runInstaller(t *testing.T, bin string, env []string, args ...string) (stdou
 
 // TestIntegration_Tier2_Headless exercises the simplest --yes flow:
 // a clean environment, API key in config, --tier 2 --yes, expect
-// ~/.claude/.mcp.json written with the correct shape.
+// the server written into ~/.claude.json with the correct shape.
 func TestIntegration_Tier2_Headless(t *testing.T) {
 	bin := buildBinary(t)
 	home, env := withIsolatedHome(t)
@@ -154,13 +160,14 @@ func TestIntegration_Tier2_Headless(t *testing.T) {
 
 	_, stderr := runInstaller(t, bin, env, "--tier", "2", "--yes")
 
-	mcpPath := filepath.Join(home, ".claude", ".mcp.json")
+	mcpPath := filepath.Join(home, ".claude.json")
 	data, err := os.ReadFile(mcpPath)
 	if err != nil {
 		t.Fatalf("expected %s to exist after --yes Tier 2 run: %v\nstderr: %s", mcpPath, err, stderr)
 	}
 	var parsed struct {
 		MCPServers map[string]struct {
+			Type    string            `json:"type"`
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers"`
 		} `json:"mcpServers"`
@@ -173,6 +180,9 @@ func TestIntegration_Tier2_Headless(t *testing.T) {
 	}
 	if parsed.MCPServers["jules"].Headers["X-API-Key"] != "dck_integration_tier2" {
 		t.Errorf("Tier 2 X-API-Key mismatch; got %v", parsed.MCPServers["jules"].Headers)
+	}
+	if e := parsed.MCPServers["jules"]; e.Type != "http" || e.URL != config.MCPURL {
+		t.Errorf("Tier 2 entry = type %q, url %q; want http, %s", e.Type, e.URL, config.MCPURL)
 	}
 }
 
@@ -248,11 +258,11 @@ func TestIntegration_Tier2ToTier1_Upgrade(t *testing.T) {
 		}
 	}
 
-	// (c) No leftover Tier 2 ~/.claude/.mcp.json from the seeded state.
+	// (c) No Tier 2 ~/.claude.json from the seeded state.
 	// (The seed config didn't actually write one — it only set mcp_path to
 	// a fake path — but we assert the Tier 1 flow didn't silently create
 	// one anyway.)
-	globalMCP := filepath.Join(home, ".claude", ".mcp.json")
+	globalMCP := filepath.Join(home, ".claude.json")
 	if _, err := os.Stat(globalMCP); err == nil {
 		t.Errorf("Tier 1 upgrade should not write %s (that's the Tier 2 path)", globalMCP)
 	}
@@ -265,11 +275,14 @@ func TestIntegration_Tier1_WithLocalTools(t *testing.T) {
 	home, env := withIsolatedHome(t)
 	seedConfig(t, home, "tier2", "dck_integration_local_tools") // start as Tier 2 to exercise both features
 
-	_, _ = runInstaller(t, bin, env,
-		"--tier", "1",
-		"--yes",
-		"--local-tools-mcp", "true",
-	)
+	// The platform refuses this key, so jules-local is not installed: a failed setup is exit code 1.
+	cmd := exec.Command(bin, "--tier", "1", "--yes", "--local-tools-mcp", "true")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "jules-local is not installed") {
+		t.Errorf("a refused key: %v, want exit code 1 and the reason\n%s", err, out)
+	}
 
 	// Find the vault mcp path from config.
 	cfgRaw, _ := os.ReadFile(filepath.Join(home, ".config", "jules", "config.toml"))
