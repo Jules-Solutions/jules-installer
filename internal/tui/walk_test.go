@@ -192,7 +192,11 @@ func (w *walk) typed(s string) {
 		if runtime.GOOS == "windows" {
 			// A Windows console sends key events with the letter itself. Only a pipe is read in the PC's code page,
 			// where the bytes of an umlaut are two other letters.
-			w.p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+			key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
+			if r == '\r' {
+				key = tea.KeyMsg{Type: tea.KeyEnter}
+			}
+			w.p.Send(key)
 			continue
 		}
 		w.send(string(r))
@@ -235,7 +239,7 @@ func has(t *testing.T, path, text string) {
 func (w *walk) toKeyField(tier string) {
 	w.t.Helper()
 	w.send(enter)
-	w.see("Choose Your Install", "to confirm")
+	w.see("Choose Your Install", "No vault, no jules-local.", "to confirm") // its line is wider than the window
 	w.send(tier + enter)
 	w.see("Waiting for you to log in", "k to paste a key")
 	w.send("k")
@@ -280,7 +284,7 @@ func TestWalkATypedKeyAndANewVault(t *testing.T) {
 	w.send(enter)
 	w.see("Configure Claude Code MCP connection?")
 	w.send("y" + enter)
-	w.see("local-only tools?", "Enter to confirm")
+	w.see("local-only tools?", "covers the common case.", "Enter to confirm")
 	w.send("y" + enter)
 	w.see("Installing jules-local")
 	w.send(enter + " " + enter) // no key skips the work
