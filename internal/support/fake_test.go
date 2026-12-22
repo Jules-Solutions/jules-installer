@@ -125,9 +125,19 @@ func ownOpenSSH(t *testing.T) *fake {
 	f.sshFiles[SshdConfigFile] = []byte(strings.Replace(stockSshdConfig, "Subsystem", "AllowUsers anna\r\nSubsystem", 1))
 	f.sshFiles[hostKeyFile1] = []byte("her host key")
 	f.sshFiles[AdminKeysFile] = []byte("ssh-ed25519 AAAA her-own\r\n")
+	f.sshFiles["logs"], f.sshFiles["sshd.pid"] = nil, nil
 	shell := `C:\Windows\System32\cmd.exe`
 	f.shell = &shell
 	f.channelOff = true
+	return f
+}
+
+// unusedOpenSSH is a PC whose OpenSSH was installed and never started: no folder, no settings, no keys.
+func unusedOpenSSH(t *testing.T) *fake {
+	f := newFake(t)
+	f.capState = CapInstalled
+	f.services[gate.SshdService] = ServiceState{Exists: true, StartType: "manual", Deps: []string{"Tcpip"}}
+	f.rules[OpenSSHRule] = RuleState{Exists: true, Enabled: true}
 	return f
 }
 
@@ -550,6 +560,11 @@ func (f *fake) start(name string) error {
 		for _, d := range s.Deps {
 			if d != "Tcpip" && !f.services[d].Exists {
 				return fmt.Errorf("dependency %s missing (1075)", d)
+			}
+		}
+		for _, n := range []string{"logs", "sshd.pid"} { // read on Windows Server 2025
+			if _, ok := f.sshFiles[n]; !ok {
+				f.sshFiles[n] = nil
 			}
 		}
 	}

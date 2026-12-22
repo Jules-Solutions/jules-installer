@@ -54,7 +54,8 @@ type Record struct {
 
 	SshdBefore        *ServiceState `json:"sshd_before,omitempty"`
 	SshdTouched       bool          `json:"sshd_touched"`
-	SSHDirBefore      *SSHDirState  `json:"ssh_dir_before,omitempty"` // nil: not read yet
+	SSHDirBefore      *SSHDirState  `json:"ssh_dir_before,omitempty"`      // nil: not read yet
+	StockConfigSHA    string        `json:"stock_config_sha256,omitempty"` // Windows' own sshd_config, which setup put where none was
 	SshdConfigOrigSHA string        `json:"sshd_config_orig_sha256,omitempty"`
 	SshdConfigSHA     string        `json:"sshd_config_sha256,omitempty"`
 	SupportKeysSHA    string        `json:"support_keys_sha256,omitempty"`

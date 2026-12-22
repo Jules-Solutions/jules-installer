@@ -416,8 +416,8 @@ func (r *removeRun) sshdConfig() (Outcome, error) {
 		if exists && hasHead(cur) {
 			return Failed, errors.New("sshd_config holds the head, and setup kept no original to restore")
 		}
-	case !exists && r.rec.CapabilityAdded:
-		// a removal before this one has taken the file along with OpenSSH, and then failed in a later step
+	case !exists && (r.rec.CapabilityAdded || r.rec.StockConfigSHA != ""):
+		// a removal before this one has taken the file that setup brought, and then failed in a later step
 	case sha(cur) != r.rec.SshdConfigOrigSHA:
 		orig, exists, err := r.m.GateFile(BaselineOrig)
 		if err != nil {
@@ -626,9 +626,9 @@ func (r *removeRun) service() (Outcome, error) {
 	return out, nil
 }
 
-// 10. OpenSSH itself, only if setup added it, with what it left in %ProgramData%\ssh: the host keys, sshd_config, its
-// logs. What lay in that folder before setup stays. An OpenSSH that was there before stays, and its event log is as it
-// was. Read back: not installed (or uninstalled by Windows at the next boot), the files gone.
+// 10. OpenSSH itself, only if setup added it, and what the support brought into %ProgramData%\ssh: the host keys,
+// sshd_config, its logs. What lay in that folder before setup stays. An OpenSSH that was there before stays, and its
+// event log is as it was. Read back: not installed (or uninstalled by Windows at the next boot), the files gone.
 func (r *removeRun) capability() (Outcome, error) {
 	if !r.haveRec || !r.rec.CapabilityAdded {
 		if r.rec.ChannelTouched {
@@ -639,10 +639,17 @@ func (r *removeRun) capability() (Outcome, error) {
 				return Failed, fmt.Errorf("OpenSSH/Operational is still on (%v)", err)
 			}
 		}
+		cleared, err := r.sshFiles()
+		if err != nil {
+			return Failed, fmt.Errorf(`%%ProgramData%%\ssh: %w`, err)
+		}
 		if st, err := r.m.Service(gate.SshdService); err != nil {
 			return Failed, err
 		} else if st.Exists {
 			return Left, nil
+		}
+		if cleared {
+			return Done, nil
 		}
 		return Kept, nil
 	}
@@ -673,26 +680,39 @@ func (r *removeRun) capability() (Outcome, error) {
 	return out, nil
 }
 
-// sshFiles removes from %ProgramData%\ssh what was not there before setup, and the folder if setup's OpenSSH made it.
+// sshFiles removes from %ProgramData%\ssh what the support brought, and the folder if it was not there before. An OpenSSH
+// that setup installed brought everything new in it. On a PC that had OpenSSH and never started it, setup and the sshd it
+// started made what a first start makes; anything else that is new is hers.
 func (r *removeRun) sshFiles() (changed bool, err error) {
 	before := r.rec.SSHDirBefore
 	if before == nil {
 		return false, nil // setup did not get as far as the install
 	}
-	added := func() (names []string, there bool, err error) {
+	brought := func() (names []string, others int, there bool, err error) {
 		all, there, err := r.m.SSHDir()
+		if err != nil {
+			return nil, 0, false, err
+		}
 		for _, n := range all {
+			ours := false
 			if !containsFold(before.Names, n) {
+				if ours, err = r.broughtSSHFile(n); err != nil {
+					return nil, 0, false, fmt.Errorf("%s: %w", n, err)
+				}
+			}
+			if ours {
 				names = append(names, n)
+			} else {
+				others++
 			}
 		}
-		return names, there, err
+		return names, others, there, nil
 	}
-	names, there, err := added()
+	names, others, there, err := brought()
 	if err != nil || !there {
 		return false, err
 	}
-	if !before.Exists {
+	if !before.Exists && others == 0 {
 		if err := r.m.RemoveSSHDir(); err != nil {
 			return true, err
 		}
@@ -706,10 +726,22 @@ func (r *removeRun) sshFiles() (changed bool, err error) {
 			return true, fmt.Errorf("%s: %w", n, err)
 		}
 	}
-	if left, _, err := added(); err != nil || len(left) > 0 {
+	if left, _, _, err := brought(); err != nil || len(left) > 0 {
 		return true, fmt.Errorf("%v still there (%v)", left, err)
 	}
 	return len(names) > 0, nil
+}
+
+// broughtSSHFile reports whether the support brought the file n, which was not there before setup.
+func (r *removeRun) broughtSSHFile(n string) (bool, error) {
+	if r.rec.CapabilityAdded || sshdMakes.MatchString(n) {
+		return true, nil
+	}
+	if !strings.EqualFold(n, SshdConfigFile) {
+		return false, nil
+	}
+	b, _, err := r.m.SSHFile(SshdConfigFile)
+	return err == nil && sha(b) == r.rec.StockConfigSHA, err
 }
 
 // 11. The files the gate's parts wrote in each user's profile: her helper's log and the Start-menu window's WebView2

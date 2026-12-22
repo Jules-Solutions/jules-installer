@@ -153,6 +153,12 @@ func CheckSSHUserName(name string) error {
 	return nil
 }
 
+// hostKeyFile: a host key as ssh-keygen -A names it, or its public half.
+var hostKeyFile = regexp.MustCompile(`^ssh_host_[a-z0-9]+_key(\.pub)?$`)
+
+// sshdMakes: what a first start of sshd leaves in %ProgramData%\ssh beside its sshd_config.
+var sshdMakes = regexp.MustCompile(`^(?i:ssh_host_[a-z0-9]+_key(\.pub)?|logs|sshd\.pid)$`)
+
 // foreignKeywords are settings of a PC's own sshd_config that do not go with the support: a certificate authority or a
 // key command would be a second key to the account, the others would change who gets in or what runs.
 var foreignKeywords = []string{"trustedusercakeys", "authorizedkeyscommand", "authorizedprincipalsfile",

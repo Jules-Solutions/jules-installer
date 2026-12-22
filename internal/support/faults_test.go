@@ -24,7 +24,8 @@ var pcs = map[string]func(*testing.T) *fake{
 		f.sshDir = true
 		return f
 	},
-	"own OpenSSH": ownOpenSSH,
+	"own OpenSSH":    ownOpenSSH,
+	"unused OpenSSH": unusedOpenSSH,
 }
 
 // protected fails unless what keeps the access shut is in place: always, or only as far as setup got (setting up).

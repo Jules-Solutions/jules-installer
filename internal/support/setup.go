@@ -581,6 +581,10 @@ func (r *setupRun) hostKeys() (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("Windows' own sshd_config: %w", err)
 		}
+		r.rec.StockConfigSHA = sha(stock)
+		if err := r.announce(); err != nil {
+			return false, err
+		}
 		if err := r.m.WriteSSHFile(SshdConfigFile, stock, false); err != nil {
 			return false, err
 		}

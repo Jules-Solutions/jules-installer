@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func outcomes(reps []StepReport) map[int]Outcome {
 	return m
 }
 
-// Setup, then the removal, on a fresh PC, on one whose SSH client had made its folder, and on one that had OpenSSH:
+// Setup, then the removal, on a fresh PC, on one whose SSH client had made its folder, and on two that had OpenSSH:
 // every step done, and the machine exactly as it was before setup (P12's list, Evidence 9; review finding 13).
 func TestRemovalUndoesSetup(t *testing.T) {
 	for name, pc := range pcs {
@@ -68,7 +69,7 @@ func TestRemovalUndoesSetup(t *testing.T) {
 			f.calls = nil
 			reps, out := runRemoval(t, f)
 			for _, r := range reps {
-				if want := r.Outcome == Done || (name == "own OpenSSH" && r.N == 10 && r.Outcome == Left); !want {
+				if want := r.Outcome == Done || (strings.HasSuffix(name, " OpenSSH") && r.N == 10 && r.Outcome == Left); !want {
 					t.Errorf("step %d: %s %v", r.N, r.Outcome, r.Err)
 				}
 			}
@@ -312,6 +313,31 @@ func TestASecondRemovalLeavesHerOwnOpenSSHAlone(t *testing.T) {
 	reps, _ := runRemoval(t, f)
 	if anyFailed(reps) || f.state() != before {
 		t.Fatalf("%v\nbefore:\n%s\nafter:\n%s", reps, before, f.state())
+	}
+}
+
+// On a PC that had OpenSSH and never started it, the removal takes what the support made in %ProgramData%\ssh. What she
+// put there since stays: her keys, and the settings if they are no longer Windows' own.
+func TestRemovalLeavesWhatShePutIntoTheSSHFolder(t *testing.T) {
+	f := unusedOpenSSH(t)
+	if _, err := runSetup(t, f, setupArgs()); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	f.sshFiles[AdminKeysFile] = []byte("ssh-ed25519 AAAA her-own\r\n")
+	if reps, _ := runRemoval(t, f); anyFailed(reps) {
+		t.Fatalf("%v", reps)
+	}
+	if got := sortedKeys(f.sshFiles); !f.sshDir || !slices.Equal(got, []string{AdminKeysFile}) {
+		t.Errorf("the folder is there %v, with %v; want her keys alone", f.sshDir, got)
+	}
+
+	r := &removeRun{m: f, rec: Record{SSHDirBefore: &SSHDirState{}, StockConfigSHA: sha([]byte(stockSshdConfig))}}
+	for text, ours := range map[string]bool{stockSshdConfig: true, stockSshdConfig + "Banner x\r\n": false} {
+		f.sshFiles[SshdConfigFile] = []byte(text)
+		if got, err := r.broughtSSHFile(SshdConfigFile); err != nil || got != ours {
+			t.Errorf("settings that end in %q are the support's: %v (%v), want %v", text[len(text)-10:], got, err, ours)
+		}
 	}
 }
 

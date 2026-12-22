@@ -135,12 +135,13 @@ Set-Content "$herProfile\AppData\Local\JulesSolutions\gate\helper.log" 'x'
 Get-NetFirewallProfile | Format-Table Name, Enabled | Out-String | Write-Host
 Set-NetFirewallProfile -All -Enabled True
 if ((Get-Service sshd -ErrorAction Ignore).Status -eq 'Running') { Stop-Service sshd }
-if (Get-Service sshd -ErrorAction Ignore) { Set-Service sshd -StartupType Manual }
+if (Get-Service sshd -ErrorAction Ignore) {
+    # a PC whose OpenSSH was installed and never started: what its first start made goes
+    Set-Service sshd -StartupType Manual
+    Get-ChildItem $sshDir -Force | Where-Object Name -Match '^(ssh_host_.*|sshd_config|logs|sshd\.pid)$' | Remove-Item -Recurse -Force
+}
 $before = Get-State
 $before | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
-$brought = $before.capability -ne 'Installed'
-# On a PC that had OpenSSH, the host keys and the stock settings that a first use makes stay with it.
-$except = if ($brought) { @() } else { @('sshFiles', 'sshdConfig') }
 
 Section 'A PC that is refused stays as it is'
 Set-NetFirewallProfile -Name Public -Enabled False
@@ -172,7 +173,7 @@ $mid = Get-State
 Check 'the account was there when the setup was killed' $there $null
 Check 'sshd is stopped and cannot start' ($mid.sshd -match '^Stopped, Disabled') $mid.sshd
 $r = Invoke-Plan support-entfernen
-$diff = Compare-State $before (Get-State) $except
+$diff = Compare-State $before (Get-State)
 Check 'the removal finishes, and the PC is as before' ($r.Code -eq 0 -and $diff.Count -eq 0) $diff
 
 Section 'The setup, with someone trying port 22 all the while'
@@ -256,7 +257,7 @@ $r = Invoke-Plan support-entfernen
 $s = Get-State
 Check 'the removal finishes' ($r.Code -eq 0) $r.Error
 $atBoot = @($r.Lines.text_key | Where-Object { $_ -match 'beim_neustart$' })
-$ex = $except
+$ex = @()
 if ($atBoot -contains 'engine.support_entfernen.3.beim_neustart') {
     $ex += 'bootTask', 'profiles'
     Check 'the profile waits for the next start, with a task for it' ($s.bootTask -and $s.profiles -match [regex]::Escape($supportSid)) $s.profiles
@@ -268,7 +269,7 @@ Check 'nothing ran from the task''s name' (-not (Get-ChildItem . -Filter 'inject
 Check 'no process of jules-support is left' (@(Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'jules-support' }).Count -eq 0) $null
 Check 'her gate folder is gone' (-not (Test-Path "$herProfile\AppData\Local\JulesSolutions\gate")) $null
 Check 'only this run''s result is left' (@(Get-ChildItem (Join-Path $ours 'runs')).Count -eq 1) (Get-ChildItem $ours -Recurse -Depth 1 | ForEach-Object FullName)
-if (-not $brought) { Write-Host "       left in ${sshDir}: $($s.sshFiles)" }
+Write-Host "       left in ${sshDir}: $($s.sshFiles)"
 
 Section 'The removal a second time'
 $r = Invoke-Plan support-entfernen

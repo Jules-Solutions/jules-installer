@@ -772,9 +772,6 @@ func (winMachine) StockSshdConfig() ([]byte, error) {
 	return os.ReadFile(filepath.Join(filepath.Dir(exe), "sshd_config_default"))
 }
 
-// hostKeyFile: a host key as ssh-keygen -A names it, or its public half.
-var hostKeyFile = regexp.MustCompile(`^ssh_host_[a-z0-9]+_key(\.pub)?$`)
-
 // MakeHostKeys runs ssh-keygen -A, which is what sshd's own first start runs, without the service and so without a
 // port. Each file then gets the Administrators as its owner: ssh-keygen gives it to the person who runs it, and sshd
 // refuses such a private key, as setup's own check of the folder refuses either half.
