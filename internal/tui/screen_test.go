@@ -84,7 +84,8 @@ func trackedVault(t *testing.T) (string, error) {
 	return vault, err
 }
 
-// The re-run menu's own way to write the file: refused too, and read whole in the smallest window.
+// The re-run menu's own way to write the file: refused too, and read whole in the smallest window. There the heading may
+// scroll out: this test's long paths take a line more than a user's.
 func TestTheMenuWritesNoKeyIntoATrackedFile(t *testing.T) {
 	vault, inGit := trackedVault(t)
 	m, _ := tier1Model(t, nil)
@@ -95,10 +96,15 @@ func TestTheMenuWritesNoKeyIntoATrackedFile(t *testing.T) {
 	}
 	m.state, m.rerunCursor = stateRerun, rerunRewriteMCP
 	m, _ = step(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	got := onScreen(t, m, 80, 24)
-	for _, w := range []string{"Setup Already Configured", inGit.Error(), "to confirm."} {
-		if !strings.Contains(got, w) {
-			t.Errorf("not on the screen: %q\n%s", w, got)
+	for _, size := range [][2]int{{80, 24}, {120, 30}} {
+		got := onScreen(t, m, size[0], size[1])
+		for _, w := range []string{"What would you like to do?", "3. Re-write MCP config", inGit.Error(), "to confirm."} {
+			if !strings.Contains(got, w) {
+				t.Errorf("%dx%d, not on the screen: %q\n%s", size[0], size[1], w, got)
+			}
+		}
+		if size[0] == 120 && !strings.Contains(got, "Setup Already Configured") {
+			t.Errorf("no heading:\n%s", got)
 		}
 	}
 	if b, err := os.ReadFile(cfg.Local.MCPPath); err != nil || strings.Contains(string(b), "dck_new") {
