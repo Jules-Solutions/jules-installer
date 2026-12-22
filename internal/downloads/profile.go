@@ -78,7 +78,7 @@ func (c *Client) Profile(ctx context.Context, key *secret.Secret) (*Bundle, erro
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("downloads: profile: %w", err)
+		return nil, fmt.Errorf("downloads: profile: %w", nofollow.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBundle+1))
