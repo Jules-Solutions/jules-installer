@@ -178,3 +178,91 @@ func TestDriverCloseWaitsForTheRevokes(t *testing.T) {
 		t.Errorf("after the program's end: revoked %q; want her minted key, revoked before it ended", got)
 	}
 }
+
+// signalAuth's revoke answers at once and says so.
+type signalAuth struct {
+	*fakeAuth
+	revoked chan struct{}
+}
+
+func (a signalAuth) Revoke(context.Context, *secret.Secret) error {
+	a.revoked <- struct{}{}
+	return nil
+}
+
+// A sign-in run that ended can still mint its key late, and drops it while
+// the program's end waits for the revokes (#20 review, finding 5). With a
+// sync.WaitGroup that ended the process, now and then, with "WaitGroup is
+// reused before previous Wait has returned", and the revokes still on their
+// way ended with it.
+//
+// The panic needs a new revoke to begin after the last one ended and before
+// a waiter it woke has returned. So one key is dropped after the other, each
+// once the revoke before it is over, under waiters that never stop waiting.
+func TestLateDropWhileTheProgramEnds(t *testing.T) {
+	revoked := make(chan struct{}, 1)
+	s := &SignIn{Auth: signalAuth{&fakeAuth{}, revoked}}
+	stop := make(chan struct{})
+	var waiters sync.WaitGroup
+	for range 16 {
+		waiters.Add(1)
+		go func() {
+			defer waiters.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					s.WaitRevokes(10 * time.Second)
+				}
+			}
+		}()
+	}
+	for range 5000 {
+		s.drop(secret.New([]byte("dck_stage_test_key")), false, "minted late")
+		<-revoked
+	}
+	close(stop)
+	waiters.Wait()
+	if !s.WaitRevokes(10 * time.Second) {
+		t.Fatal("a revoke never ended")
+	}
+}
+
+// gatedAuth's revoke of a key waits for that key's gate.
+type gatedAuth struct {
+	*fakeAuth
+	gates map[string]chan struct{}
+}
+
+func (a gatedAuth) Revoke(_ context.Context, key *secret.Secret) error {
+	<-a.gates[string(key.Bytes())]
+	return nil
+}
+
+// The program's end waits for a key dropped while it was already waiting,
+// also when the revoke it first waited for is long done.
+func TestTheProgramsEndWaitsForALateDrop(t *testing.T) {
+	first, late := make(chan struct{}), make(chan struct{})
+	s := &SignIn{Auth: gatedAuth{&fakeAuth{}, map[string]chan struct{}{"dck_stage_test_key": first, "dck_stage_late_key": late}}}
+	s.drop(secret.New([]byte("dck_stage_test_key")), false, "she stopped")
+	ended := make(chan bool, 1)
+	go func() { ended <- s.WaitRevokes(20 * time.Second) }()
+	time.Sleep(20 * time.Millisecond) // the end is waiting now
+	s.drop(secret.New([]byte("dck_stage_late_key")), false, "minted late")
+	close(first)
+	select {
+	case <-ended:
+		t.Fatal("the program ended while the late key's revoke was on its way")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(late)
+	select {
+	case ok := <-ended:
+		if !ok {
+			t.Error("the end gave up although both revokes ended")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end still waits although both revokes ended")
+	}
+}

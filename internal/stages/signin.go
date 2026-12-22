@@ -94,7 +94,7 @@ type SignIn struct {
 	// DefaultRevokeBackoff. Its length is the number of retries.
 	RevokeBackoff []time.Duration
 
-	revoking sync.WaitGroup // the revokes still running, in the background
+	revoking inflight // the revokes still running, in the background
 
 	mu     sync.Mutex
 	key    *secret.Secret
@@ -513,9 +513,9 @@ func (s *SignIn) Close(consented bool) {
 // refusal (the route does not know the key) is not. The key is wiped after
 // the last attempt. The log names the reason and the error, never the key.
 func (s *SignIn) revoke(key *secret.Secret, why string) {
-	s.revoking.Add(1)
+	s.revoking.begin()
 	go func() {
-		defer s.revoking.Done()
+		defer s.revoking.end()
 		defer key.Wipe()
 		s.revokeRetrying(key, why)
 	}()
@@ -562,20 +562,64 @@ func revokeRetryable(err error) bool {
 	return true
 }
 
-// WaitRevokes waits up to d for the revokes still running, and reports
-// whether all of them ended. The program's end calls it (Driver.Close).
+// WaitRevokes waits up to d for the revokes still running, one that starts
+// while it waits included, and reports whether all of them ended. The
+// program's end calls it (Driver.Close).
 func (s *SignIn) WaitRevokes(d time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		s.revoking.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
+	if s.revoking.wait(d) {
 		return true
-	case <-time.After(d):
-		s.Log.printf("signin: revokes still retrying after %s as the program ends", d)
-		return false
+	}
+	s.Log.printf("signin: revokes still retrying after %s as the program ends", d)
+	return false
+}
+
+// inflight counts work that runs on in the background. It is not a
+// sync.WaitGroup, because work may begin while another goroutine waits: an
+// ended sign-in run drops a key it minted late while the program's end waits
+// for the revokes. A WaitGroup forbids that and ends the process with
+// "WaitGroup is reused before previous Wait has returned". The zero value is
+// ready to use.
+type inflight struct {
+	mu   sync.Mutex
+	n    int
+	idle chan struct{} // closed when n is back at 0; made when it leaves 0
+}
+
+func (f *inflight) begin() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.n == 0 {
+		f.idle = make(chan struct{})
+	}
+	f.n++
+}
+
+func (f *inflight) end() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n--
+	if f.n == 0 {
+		close(f.idle)
+	}
+}
+
+// wait waits up to d until nothing runs, and reports whether it got there.
+// After every wake it looks again: new work may have begun meanwhile.
+func (f *inflight) wait(d time.Duration) bool {
+	timeout := time.NewTimer(d)
+	defer timeout.Stop()
+	for {
+		f.mu.Lock()
+		n, idle := f.n, f.idle
+		f.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		select {
+		case <-idle:
+		case <-timeout.C:
+			return false
+		}
 	}
 }
 
