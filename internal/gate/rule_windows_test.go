@@ -73,10 +73,13 @@ func ruleTexts(t *testing.T) map[string]string {
 func TestRepairLeavesForeignRulesAlone(t *testing.T) {
 	texts := ruleTexts(t)
 	parsed := parsePS(t, texts)
-	for name, wantWrites := range map[string]int{"Block(true)": 1, "Block(false)": 1, "ruleState": 0, "repairRule": 7} {
+	for name, wantWrites := range map[string]int{"Block(true)": 1, "Block(false)": 1, "ruleState": 0, "repairRule": 8} {
 		writes, bad := checkRuleText(parsed[name])
 		if len(bad) > 0 {
 			t.Errorf("%s:\n  %s\n%s", name, strings.Join(bad, "\n  "), texts[name])
+		}
+		if len(parsed[name].Commands) == 0 || parsed[name].Commands[0].Name != "Import-Module" {
+			t.Errorf("%s does not name its module first: the first call after a start would search for it", name)
 		}
 		if writes != wantWrites {
 			t.Errorf("%s changes rules in %d statements, want %d:\n%s", name, writes, wantWrites, texts[name])
@@ -110,6 +113,8 @@ func TestCheckRuleTextRefuses(t *testing.T) {
 		"splatting":                             "Set-NetFirewallRule @p",
 		"a selector cut short":                  "Set-NetFirewallRule -DisplayN 'x' -Enabled True",
 		"another store":                         mine + " -PolicyStore ActiveStore",
+		"another module":                        "Import-Module Defender",
+		"a module and more":                     "Import-Module NetSecurity -Function 'Disable-NetFirewallRule'",
 		"a foreign remove":                      "Remove-NetFirewallRule -Name 'Tailscale-In'",
 		"a remove of what a read found":         "Get-NetFirewallRule -Name 'JulesFernwartungSSHSperren' | Remove-NetFirewallRule",
 		"a policy app id taken off in place":    mine + " -PolicyAppId ''",
@@ -161,7 +166,7 @@ func TestEveryCommandOfTheGateIsKnown(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if x, _ := s.X.(*ast.Ident); s.Sel.Name == "ps" || x != nil && x.Name == "exec" && strings.HasPrefix(s.Sel.Name, "Command") {
+				if x, _ := s.X.(*ast.Ident); s.Sel.Name == "ps" || s.Sel.Name == "runPS" || x != nil && x.Name == "exec" && strings.HasPrefix(s.Sel.Name, "Command") {
 					got[s.Sel.Name] = append(got[s.Sel.Name], fn.Name.Name)
 				}
 				return true
@@ -173,7 +178,8 @@ func TestEveryCommandOfTheGateIsKnown(t *testing.T) {
 	}
 	want := map[string][]string{
 		"ps":             {"Block", "repairRule", "ruleState"},
-		"CommandContext": {"guardTaskSHA256", "ps"},
+		"runPS":          {"ps"},
+		"CommandContext": {"guardTaskSHA256", "runPS"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the gate's calls that run a program: %v, want %v", got, want)
@@ -240,6 +246,12 @@ func checkRuleText(p psText) (writes int, bad []string) {
 		if slices.Contains(ruleLoops, c.Name) {
 			if len(c.Args) != 1 || !c.Args[0].Block {
 				bad = append(bad, "runs something else than one script block: "+c.Text)
+			}
+			continue
+		}
+		if c.Name == "Import-Module" {
+			if len(c.Args) != 1 || c.Args[0].Const != "NetSecurity" {
+				bad = append(bad, "loads something else than the firewall's module: "+c.Text)
 			}
 			continue
 		}
@@ -340,7 +352,7 @@ var fakeFirewallPS1 string
 type fakeFirewall struct {
 	t     *testing.T
 	file  string
-	fail  string   // the cmdlet whose calls fail before they change anything
+	fail  string   // the cmdlet whose calls fail before they change anything; for a read also "cmdlet Name", that Name only
 	lacks []string // the properties this Windows does not have
 	guard bool     // a change that leaves no block rule where one stood is an error
 }
@@ -362,8 +374,9 @@ func newFakeFirewall(t *testing.T, rules ...fakeRule) (*winSystem, *fakeFirewall
 			guard = "on"
 		}
 		prelude := strings.NewReplacer("@FILE@", f.file, "@FAIL@", f.fail, "@LACKS@", strings.Join(f.lacks, ","), "@GUARD@", guard).Replace(fakeFirewallPS1)
-		// The real ps, on a view of the machine without a stand-in.
-		return (&winSystem{powershell: ps}).ps(time.Minute, prelude+"\n"+command)
+		// The real runPS. That the text did not load the real module is
+		// checked after every run.
+		return (&winSystem{powershell: ps}).runPS(time.Minute, prelude+"\n"+command+"\nif (Get-Module NetSecurity) { throw 'the real NetSecurity module is loaded' }")
 	}}, f
 }
 
@@ -569,11 +582,13 @@ func driftsOn(d []Drift, field string) bool {
 // that would end that. A repair that fails or is cut short leaves a block
 // rule too, and the next one finishes.
 func TestRepairReplacesATaggedRule(t *testing.T) {
-	tagged, cleared, standIn := blockRule(), blockRule(), blockRule()
+	tagged, cleared, standIn, stale := blockRule(), blockRule(), blockRule(), blockRule()
 	tagged["PolicyAppId"], tagged["LocalUser"] = "x", "O:SYG:SYD:(XA;;CC;;;WD;(Exists POLICYAPPID://x))"
 	cleared["LocalUser"] = "O:SYG:SYD:(XA;;CC;;;WD;(Exists POLICYAPPID://))"
 	cleared["Profile"] = "Domain"
-	standIn["Name"] = BlockRuleStandInName
+	standIn["Name"], stale["Name"] = BlockRuleStandInName, BlockRuleStandInName
+	// Left while the gate was open, and narrowed since: no use as a stand-in.
+	stale["Enabled"], stale["Profile"] = "False", "Domain"
 	foreign := plainRule("OpenSSH-Server-In-TCP", "Allow", "22")
 	want := ruleWant
 	want.OtherPort22Rules = []string{"OpenSSH-Server-In-TCP"}
@@ -583,12 +598,15 @@ func TestRepairReplacesATaggedRule(t *testing.T) {
 		"cut short before the removal":   {tagged, standIn},
 		"cut short after the removal":    {standIn},
 		"cut short before the last step": {blockRule(), standIn},
+		"an old stand-in, disabled":      {tagged, stale},
+		"an old stand-in alone":          {blockRule(), stale},
 	} {
 		w, f := newFakeFirewall(t, append([]fakeRule{foreign}, rules...)...)
 		f.guard = true
 		if len(rules) == 2 {
-			if got := observedRule(t, w).OtherPort22Rules; !slices.Contains(got, BlockRuleStandInName) {
-				t.Errorf("%s: the stand-in does not show: %q", name, got)
+			got := observedRule(t, w)
+			if !strings.HasSuffix(got.RuleShape, StandInLeft) || !slices.Equal(got.OtherPort22Rules, want.OtherPort22Rules) {
+				t.Errorf("%s: shape %q, other rules %q; want the stand-in in the shape", name, got.RuleShape, got.OtherPort22Rules)
 			}
 		}
 		if err := w.repairRule(want); err != nil {
@@ -602,6 +620,18 @@ func TestRepairReplacesATaggedRule(t *testing.T) {
 		sameRule(t, f.rules()["OpenSSH-Server-In-TCP"], foreign)
 		if d := Compare(want, observedRule(t, w)); len(d) != 0 {
 			t.Errorf("%s: drift after the repair: %+v", name, d)
+		}
+	}
+	// Whether a stand-in is left cannot be told, or it cannot be removed: the
+	// repair says so and does not report success.
+	for _, fail := range []string{"Get-NetFirewallRule " + BlockRuleStandInName + "*", "Remove-NetFirewallRule"} {
+		w, f := newFakeFirewall(t, blockRule(), standIn)
+		f.guard, f.fail = true, fail
+		if err := w.repairRule(ruleWant); err == nil || !strings.Contains(err.Error(), "planted failure") {
+			t.Errorf("%s fails, a stand-in is left: repair says %v", fail, err)
+		}
+		if f.rules()[BlockRuleStandInName] == nil {
+			t.Errorf("%s fails: the stand-in is gone", fail)
 		}
 	}
 	for _, fail := range []string{"New-NetFirewallRule", "Remove-NetFirewallRule"} {
@@ -956,9 +986,11 @@ func TestBlockRuleOnTheRunnersFirewall(t *testing.T) {
 	}
 	// Off and on, by the gate's own switch.
 	for _, on := range []bool{false, true} {
+		start := time.Now()
 		if err := w.Block(on); err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("Block(%t) took %.1f s of its %s", on, time.Since(start).Seconds(), psEffectTimeout)
 		if observedRule(t, w).BlockEnabled != on {
 			t.Errorf("Block(%t) left the rule at %t", on, !on)
 		}
@@ -1016,6 +1048,17 @@ func TestBlockRuleOnTheRunnersFirewall(t *testing.T) {
 		if d := Compare(baseline, observedRule(t, w)); len(d) != 0 {
 			t.Errorf("drift after the repair: %+v", d)
 		}
+	}
+	// A stand-in that a repair left shows, and the next repair takes it away.
+	run("New-NetFirewallRule -Name '" + BlockRuleStandInName + "' -DisplayName 'x' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -Enabled False | Out-Null")
+	if d := Compare(baseline, observedRule(t, w)); !driftsOn(d, "rule_shape") {
+		t.Errorf("a stand-in left behind: drift %+v, want one on rule_shape", d)
+	}
+	if err := w.repairRule(baseline); err != nil {
+		t.Errorf("repair with a stand-in left: %v", err)
+	}
+	if d := Compare(baseline, observedRule(t, w)); len(d) != 0 {
+		t.Errorf("drift after that repair: %+v", d)
 	}
 	if got := run("(Get-NetFirewallRule -Name '" + foreign + "').Enabled"); got != "True" {
 		t.Errorf("the foreign rule is %q after the repair", got)
