@@ -50,7 +50,7 @@ func renderTier(m Model) string {
 	tier2Desc := []string{
 		"Just wire Claude Code up to jules.solutions over MCP. No vault, no jules-local.",
 		"Best for: trying it out, headless servers, users who don't want a local install.",
-		"Writes ~/.claude/.mcp.json — Claude Code picks it up on next restart.",
+		"Adds the server to ~/.claude.json — Claude Code picks it up on next restart.",
 	}
 	if m.tierCursor == tierChoiceRemote {
 		sb.WriteString("  " + highlightStyle.Render("> 2. "+tier2Label))
@@ -576,7 +576,7 @@ func renderDone(m Model) string {
 	sb.WriteString(subtitleStyle.Render("  Next steps:"))
 	sb.WriteString("\n")
 	if m.tier == config.TierRemote {
-		sb.WriteString("  " + bodyStyle.Render("  1. Restart Claude Code (it re-reads ~/.claude/.mcp.json on launch)"))
+		sb.WriteString("  " + bodyStyle.Render("  1. Restart Claude Code (it re-reads ~/.claude.json on launch)"))
 		sb.WriteString("\n")
 		sb.WriteString("  " + bodyStyle.Render("  2. In any CC session, try: ") + codeStyle.Render(" /mcp ") + bodyStyle.Render(" to confirm jules.solutions is connected"))
 		sb.WriteString("\n")

@@ -49,7 +49,7 @@ func (c Check) Installable() bool {
 var tier2Critical = map[string]bool{
 	"Platform":    true, // metadata, always pass
 	"Claude Code": true, // THE consumer of the MCP config we're about to write
-	"Disk Space":  true, // sanity check — ~/.claude/.mcp.json still needs to be writable
+	"Disk Space":  true, // sanity check — ~/.claude.json still needs to be writable
 }
 
 // StatusForTier returns the effective status for display purposes, adjusted

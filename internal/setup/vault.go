@@ -373,11 +373,8 @@ Setup complete. Vault scaffolded offline (no git clone available at install time
 	// this scaffold write exists so a vault scaffolded without running
 	// WriteMCPConfigForTier (e.g. re-run after manual vault move) still has a
 	// usable MCP config.
-	mcpJSON, err := mcpFile(map[string]any{remoteServerName: remoteEntry(p.MCPURL, p.APIKey)})
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(vaultPath, ".mcp.json"), mcpJSON, 0o600); err != nil {
+	servers := map[string]any{remoteServerName: remoteEntry(p.MCPURL, p.APIKey)}
+	if err := mergeServers(filepath.Join(vaultPath, ".mcp.json"), servers, nil); err != nil {
 		return err
 	}
 

@@ -186,7 +186,7 @@ type Model struct {
 	vaultDownloadErr    error
 
 	// Path where .mcp.json was actually written (populated after writeConfigAndFinish).
-	// Tier 1 → vault_path/.mcp.json; Tier 2 → ~/.claude/.mcp.json.
+	// Tier 1 → vault_path/.mcp.json; Tier 2 → ~/.claude.json.
 	mcpPathWritten string
 
 	// Spinner animation frame counter.

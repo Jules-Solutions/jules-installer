@@ -88,7 +88,7 @@ type LocalConfig struct {
 	Shell      string `toml:"shell"`
 	InstallDir string `toml:"install_dir"`
 	// MCPPath records where the installer wrote .mcp.json for re-run detection.
-	// Tier 1: vault root. Tier 2: ~/.claude/.mcp.json (user-global).
+	// Tier 1: .mcp.json in the vault root. Tier 2: Claude Code's user config (DefaultTier2MCPPath).
 	MCPPath string `toml:"mcp_path"`
 	// LocalToolsMCP, when true on Tier 1, adds a second "jules-local" MCP server
 	// (stdio bridge to the installed jules-local CLI) to .mcp.json alongside the
@@ -198,15 +198,20 @@ func DefaultConfig() Config {
 	}
 }
 
-// DefaultTier2MCPPath returns the user-global Claude Code MCP config path.
-// On all platforms this is ~/.claude/.mcp.json — Claude Code reads this file
-// in every CC session regardless of cwd.
+// DefaultTier2MCPPath returns the file Claude Code keeps user-scope MCP servers
+// in, for every session regardless of cwd: ~/.claude.json, or .claude.json in
+// CLAUDE_CONFIG_DIR when that is set. It is Claude Code's own state file, so it
+// is merged into, never replaced. (Up to v0.4.0 the installer wrote
+// ~/.claude/.mcp.json, which Claude Code does not read.)
 func DefaultTier2MCPPath() (string, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, ".claude.json"), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("could not determine home directory: %w", err)
 	}
-	return filepath.Join(home, ".claude", ".mcp.json"), nil
+	return filepath.Join(home, ".claude.json"), nil
 }
 
 // DefaultVaultPath returns the recommended vault location: ~/{Username}.Life

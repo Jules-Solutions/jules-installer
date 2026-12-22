@@ -31,6 +31,7 @@ func withIsolatedHome(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", dir)
 	} else {
@@ -80,7 +81,7 @@ func TestRun_Tier2_Minimal(t *testing.T) {
 	}
 
 	// Verify the user-global MCP file is there and has the expected shape.
-	mcpPath := filepath.Join(home, ".claude", ".mcp.json")
+	mcpPath := filepath.Join(home, ".claude.json")
 	data, err := os.ReadFile(mcpPath)
 	if err != nil {
 		t.Fatalf("expected MCP file at %s: %v", mcpPath, err)
@@ -156,7 +157,7 @@ func TestRun_Tier2ToTier1_Upgrade(t *testing.T) {
 		t.Errorf("vault_path = %q, want %q", post.Local.VaultPath, vault)
 	}
 
-	// The .mcp.json must now live in the vault, NOT ~/.claude/ (that's Tier 2).
+	// The .mcp.json must now live in the vault, NOT ~/.claude.json (that's Tier 2).
 	wantMCP := filepath.Join(vault, ".mcp.json")
 	if _, err := os.Stat(wantMCP); err != nil {
 		t.Errorf("Tier 1 upgrade should write %s: %v", wantMCP, err)

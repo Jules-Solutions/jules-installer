@@ -84,6 +84,7 @@ func withIsolatedHome(t *testing.T) (string, []string) {
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "XDG_CONFIG_HOME=") ||
 			strings.HasPrefix(kv, "HOME=") ||
+			strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") ||
 			strings.HasPrefix(kv, "USERPROFILE=") {
 			continue
 		}
@@ -149,7 +150,7 @@ func runInstaller(t *testing.T, bin string, env []string, args ...string) (stdou
 
 // TestIntegration_Tier2_Headless exercises the simplest --yes flow:
 // a clean environment, API key in config, --tier 2 --yes, expect
-// ~/.claude/.mcp.json written with the correct shape.
+// the server written into ~/.claude.json with the correct shape.
 func TestIntegration_Tier2_Headless(t *testing.T) {
 	bin := buildBinary(t)
 	home, env := withIsolatedHome(t)
@@ -157,7 +158,7 @@ func TestIntegration_Tier2_Headless(t *testing.T) {
 
 	_, stderr := runInstaller(t, bin, env, "--tier", "2", "--yes")
 
-	mcpPath := filepath.Join(home, ".claude", ".mcp.json")
+	mcpPath := filepath.Join(home, ".claude.json")
 	data, err := os.ReadFile(mcpPath)
 	if err != nil {
 		t.Fatalf("expected %s to exist after --yes Tier 2 run: %v\nstderr: %s", mcpPath, err, stderr)
@@ -255,11 +256,11 @@ func TestIntegration_Tier2ToTier1_Upgrade(t *testing.T) {
 		}
 	}
 
-	// (c) No leftover Tier 2 ~/.claude/.mcp.json from the seeded state.
+	// (c) No Tier 2 ~/.claude.json from the seeded state.
 	// (The seed config didn't actually write one — it only set mcp_path to
 	// a fake path — but we assert the Tier 1 flow didn't silently create
 	// one anyway.)
-	globalMCP := filepath.Join(home, ".claude", ".mcp.json")
+	globalMCP := filepath.Join(home, ".claude.json")
 	if _, err := os.Stat(globalMCP); err == nil {
 		t.Errorf("Tier 1 upgrade should not write %s (that's the Tier 2 path)", globalMCP)
 	}

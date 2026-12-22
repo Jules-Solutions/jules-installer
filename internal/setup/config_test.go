@@ -2,6 +2,7 @@
 package setup
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -65,12 +66,7 @@ func TestWriteMCPConfigForTier_Tier1(t *testing.T) {
 }
 
 func TestWriteMCPConfigForTier_Tier2(t *testing.T) {
-	home := t.TempDir()
-	if runtime.GOOS == "windows" {
-		t.Setenv("USERPROFILE", home)
-	} else {
-		t.Setenv("HOME", home)
-	}
+	home := isolateHome(t)
 
 	apiKey := "dck_t2_sample_key"
 	path, err := WriteMCPConfigForTier(config.TierRemote, "", apiKey, "")
@@ -78,8 +74,8 @@ func TestWriteMCPConfigForTier_Tier2(t *testing.T) {
 		t.Fatalf("WriteMCPConfigForTier: %v", err)
 	}
 
-	// Must land at ~/.claude/.mcp.json
-	wantPath := filepath.Join(home, ".claude", ".mcp.json")
+	// Must land where Claude Code reads user-scope servers: ~/.claude.json
+	wantPath := filepath.Join(home, ".claude.json")
 	if path != wantPath {
 		t.Errorf("tier2 mcp path = %q, want %q", path, wantPath)
 	}
@@ -214,12 +210,7 @@ func TestWriteMCPConfigForTier_Tier1_WithLocalTools(t *testing.T) {
 }
 
 func TestWriteMCPConfigForTier_Tier2_IgnoresLocalToolsFlag(t *testing.T) {
-	home := t.TempDir()
-	if runtime.GOOS == "windows" {
-		t.Setenv("USERPROFILE", home)
-	} else {
-		t.Setenv("HOME", home)
-	}
+	isolateHome(t)
 
 	// Tier 2 must NOT write a jules-local entry even if the flag is set —
 	// stdio bridges are meaningless without a vault to cd into.
@@ -343,4 +334,91 @@ func isolateHome(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	return home
+}
+
+// ~/.claude.json is Claude Code's own state, and a vault's .mcp.json may hold servers the user added: the writer
+// changes its own entries and nothing else.
+func TestWriterKeepsWhatIsNotOurs(t *testing.T) {
+	const theirs = `{"numStartups":41,"big":12345678901234567890,"html":"a<b>&c","projects":{"C:/x":{"hasTrustDialogAccepted":true}},` +
+		`"mcpServers":{"other":{"type":"stdio","command":"x","env":{"TOKEN":"keep"}},"jules":{"url":"https://mcp.jules.solutions/sse"},"jules-local":{"command":"jules-local","args":["mcp"]}}}`
+	for _, bom := range []string{"", "\ufeff"} {
+		home := isolateHome(t)
+		vault := t.TempDir()
+		for _, tc := range []struct {
+			tier          config.Tier
+			path          string
+			keepsOldLocal bool
+		}{
+			{config.TierRemote, filepath.Join(home, ".claude.json"), true},
+			{config.TierFull, filepath.Join(vault, ".mcp.json"), false}, // local tools are off: our old entry goes
+		} {
+			if err := os.WriteFile(tc.path, []byte(bom+theirs), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := WriteMCPConfigForTier(tc.tier, vault, "dck_new", ""); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(tc.path)
+			var want, got map[string]json.RawMessage
+			_ = json.Unmarshal([]byte(theirs), &want)
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatalf("%s: %v", tc.tier, err)
+			}
+			for k := range want {
+				if k != "mcpServers" && compactJSON(t, got[k]) != compactJSON(t, want[k]) {
+					t.Errorf("%s: %s became %s", tc.tier, k, got[k])
+				}
+			}
+			var servers map[string]json.RawMessage
+			_ = json.Unmarshal(got["mcpServers"], &servers)
+			if compactJSON(t, servers["other"]) != `{"type":"stdio","command":"x","env":{"TOKEN":"keep"}}` {
+				t.Errorf("%s: the user's server became %s", tc.tier, servers["other"])
+			}
+			if _, has := servers["jules-local"]; has != tc.keepsOldLocal {
+				t.Errorf("%s: jules-local there: %v, want %v", tc.tier, has, tc.keepsOldLocal)
+			}
+			if len(got) != len(want) || !MCPEntryCurrent(tc.path) {
+				t.Errorf("%s: %d keys, want %d; our entry current: %v", tc.tier, len(got), len(want), MCPEntryCurrent(tc.path))
+			}
+			if left, _ := filepath.Glob(filepath.Join(filepath.Dir(tc.path), ".jules-setup-*")); len(left) != 0 {
+				t.Errorf("%s: temporary files left: %v", tc.tier, left)
+			}
+		}
+	}
+}
+
+// A file the writer cannot read as JSON is reported and stays as it is.
+func TestWriterLeavesAFileItCannotRead(t *testing.T) {
+	for _, content := range []string{`{"numStartups": 41,`, `[]`, `null`, `{"mcpServers": []}`} {
+		path := filepath.Join(isolateHome(t), ".claude.json")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := WriteMCPConfigForTier(config.TierRemote, "", "dck_x", "")
+		if err == nil || !strings.Contains(err.Error(), "not a JSON object, so it was not changed") {
+			t.Errorf("%s: err = %v", content, err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != content {
+			t.Errorf("%s became %s", content, data)
+		}
+	}
+	// The permit: an empty file and "mcpServers": null are filled.
+	for _, content := range []string{"", " \r\n", `{"mcpServers":null}`} {
+		path := filepath.Join(isolateHome(t), ".claude.json")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := WriteMCPConfigForTier(config.TierRemote, "", "dck_x", ""); err != nil || !MCPEntryCurrent(path) {
+			t.Errorf("%q: err = %v, entry current %v", content, err, MCPEntryCurrent(path))
+		}
+	}
+}
+
+func compactJSON(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := json.Compact(&b, raw); err != nil {
+		t.Fatalf("%s: %v", raw, err)
+	}
+	return b.String()
 }

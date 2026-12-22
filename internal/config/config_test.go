@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 )
 
@@ -53,7 +52,7 @@ func TestConfigRoundTrip(t *testing.T) {
 			Tier:      TierRemote,
 			VaultPath: "/tmp/test.Life",
 			Shell:     "bash",
-			MCPPath:   "/home/test/.claude/.mcp.json",
+			MCPPath:   "/home/test/.claude.json",
 		},
 	}
 
@@ -101,6 +100,7 @@ func TestConfigPath_Mode(t *testing.T) {
 
 func TestDefaultTier2MCPPath(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
 	} else {
@@ -110,12 +110,16 @@ func TestDefaultTier2MCPPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultTier2MCPPath: %v", err)
 	}
-	want := filepath.Join(home, ".claude", ".mcp.json")
+	// Measured with `claude mcp list` (2.1.355): it lists the servers of ~/.claude.json, and of .claude.json in
+	// CLAUDE_CONFIG_DIR when that is set. It does not list those of ~/.claude/.mcp.json.
+	want := filepath.Join(home, ".claude.json")
 	if got != want {
 		t.Errorf("DefaultTier2MCPPath() = %q, want %q", got, want)
 	}
-	if !strings.HasSuffix(got, ".mcp.json") {
-		t.Errorf("Tier 2 MCP path must end in .mcp.json, got %q", got)
+	moved := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", moved)
+	if got, err := DefaultTier2MCPPath(); err != nil || got != filepath.Join(moved, ".claude.json") {
+		t.Errorf("with CLAUDE_CONFIG_DIR: %q, %v; want .claude.json in %q", got, err, moved)
 	}
 }
 

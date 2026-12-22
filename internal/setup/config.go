@@ -2,8 +2,11 @@
 package setup
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -65,6 +68,8 @@ func localEntry(command, vaultPath string) map[string]any {
 //
 // mcpURL may be empty (the platform's endpoint) or a retired address (config.EffectiveMCPURL replaces it).
 //
+// The servers are merged into the file: every other server and every other key in it stays (mergeServers).
+//
 // The file is written with mode 0600 because it contains the API key.
 // Returns the absolute path of the written file.
 func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, opts ...MCPWriteOptions) (string, error) {
@@ -77,6 +82,7 @@ func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, o
 	}
 
 	servers := map[string]any{remoteServerName: remoteEntry(mcpURL, apiKey)}
+	var remove []string
 
 	var mcpPath string
 	switch tier {
@@ -101,6 +107,8 @@ func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, o
 				command, _ = JulesLocalMCPCommand()
 			}
 			servers[localServerName] = localEntry(command, vaultPath)
+		} else {
+			remove = append(remove, localServerName) // switched off in the re-run menu
 		}
 
 	case config.TierRemote:
@@ -109,7 +117,7 @@ func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, o
 			return "", err
 		}
 		mcpPath = p
-		// ~/.claude/ may not exist yet on a fresh machine.
+		// CLAUDE_CONFIG_DIR may not exist yet on a fresh machine.
 		if err := os.MkdirAll(filepath.Dir(mcpPath), 0o755); err != nil {
 			return "", fmt.Errorf("creating %s: %w", filepath.Dir(mcpPath), err)
 		}
@@ -118,13 +126,8 @@ func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, o
 		return "", fmt.Errorf("unknown tier %q", tier)
 	}
 
-	data, err := mcpFile(servers)
-	if err != nil {
+	if err := mergeServers(mcpPath, servers, remove); err != nil {
 		return "", err
-	}
-	// Write with 0600 — the file embeds a credential.
-	if err := os.WriteFile(mcpPath, data, 0o600); err != nil {
-		return "", fmt.Errorf("writing %s: %w", mcpPath, err)
 	}
 
 	// Tier 1 only: make sure the vault has a minimal .claude/settings.json.
@@ -147,13 +150,82 @@ func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, o
 	return mcpPath, nil
 }
 
-// mcpFile is an MCP config file holding servers.
-func mcpFile(servers map[string]any) ([]byte, error) {
-	data, err := json.MarshalIndent(map[string]any{"mcpServers": servers}, "", "  ")
+// mergeServers sets servers in the mcpServers of the JSON file at path and takes out those named in remove. Every other
+// value stays as it is, byte for byte apart from the indentation. A missing or empty file is created. A file that is
+// not a JSON object is left alone and reported: replacing it would lose what it holds.
+//
+// The new content goes to a temporary file in the same folder and is renamed over the old one, so a reader never sees
+// half of it. No copy of the old file is kept: it may hold keys.
+func mergeServers(path string, servers map[string]any, remove []string) error {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		path = p // a linked file stays a link
+	}
+	doc, have := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	if old = bytes.TrimSpace(bytes.TrimPrefix(old, []byte("\xef\xbb\xbf"))); len(old) > 0 {
+		if err := json.Unmarshal(old, &doc); err != nil || doc == nil {
+			return fmt.Errorf("%s is not a JSON object, so it was not changed (%v)", path, err)
+		}
+		if raw, ok := doc["mcpServers"]; ok {
+			if err := json.Unmarshal(raw, &have); err != nil {
+				return fmt.Errorf("mcpServers in %s is not a JSON object, so it was not changed: %w", path, err)
+			}
+			if have == nil { // null
+				have = map[string]json.RawMessage{}
+			}
+		}
+	}
+	for name, s := range servers {
+		if have[name], err = encodeJSON(s); err != nil {
+			return err
+		}
+	}
+	for _, name := range remove {
+		delete(have, name)
+	}
+	if doc["mcpServers"], err = encodeJSON(have); err != nil {
+		return err
+	}
+	data, err := encodeJSON(doc)
 	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, data, "", "  "); err != nil {
+		return err
+	}
+	out.WriteByte('\n')
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".jules-setup-*.tmp") // mode 0600: the file embeds a credential
+	if err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	defer os.Remove(tmp.Name()) // fails once it is renamed
+	_, err = tmp.Write(out.Bytes())
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	return nil
+}
+
+// encodeJSON is json.Marshal without its HTML escapes, which would rewrite values that are not ours.
+func encodeJSON(v any) (json.RawMessage, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return nil, fmt.Errorf("encoding MCP config: %w", err)
 	}
-	return append(data, '\n'), nil
+	return bytes.TrimSpace(b.Bytes()), nil
 }
 
 // MCPEntryCurrent reports whether the MCP config at path holds the remote server as this installer writes it now: type
