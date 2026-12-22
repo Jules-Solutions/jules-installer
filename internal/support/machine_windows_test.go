@@ -485,3 +485,21 @@ func TestParseSshdAnswer(t *testing.T) {
 		t.Errorf("the script:\n%s\n%s", s, inner)
 	}
 }
+
+// Only administrators may write below System32 and Program Files; the rest of drive C: is open to every user.
+func TestBelow(t *testing.T) {
+	const sys, programs = `C:\Windows\System32`, `C:\Program Files`
+	for _, p := range []string{`C:\Windows\System32\OpenSSH\sshd.exe`, `c:\windows\system32\openssh\SSHD.EXE`, `C:\Program Files\OpenSSH\sshd.exe`} {
+		if !below(sys, p) && !below(programs, p) {
+			t.Errorf("%s is refused", p)
+		}
+	}
+	for _, p := range []string{`C:\OpenSSH\sshd.exe`, `C:\Windows\System32\..\..\OpenSSH\sshd.exe`, `C:\Program Files Extra\sshd.exe`, `D:\Windows\System32\OpenSSH\sshd.exe`, `\\srv\share\sshd.exe`, sys} {
+		if below(sys, p) || below(programs, p) {
+			t.Errorf("%s is taken", p)
+		}
+	}
+	if exe, protected, err := (winMachine{}).SshdProgram(); err == nil && !protected {
+		t.Errorf("Windows' own sshd %s is refused", exe)
+	}
+}

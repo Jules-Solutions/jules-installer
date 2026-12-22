@@ -157,7 +157,7 @@ type Refused struct {
 }
 
 // RefusedKeys are every Refused.Key there is; a test holds each against the catalog.
-var RefusedKeys = []string{"konto", "kontoname", "ssh_laeuft", "ssh_ordner", "ssh_einstellung", "firewall_aus", "firewall_regel"}
+var RefusedKeys = []string{"konto", "kontoname", "ssh_laeuft", "ssh_programm", "ssh_ordner", "ssh_einstellung", "firewall_aus", "firewall_regel"}
 
 func (r *Refused) Error() string {
 	return "support is not set up on this PC, nothing was changed: " + r.Why
@@ -193,6 +193,13 @@ func preflight(m Machine, c elevate.Context) error {
 	}
 	if sshd.Exists && !ownSshd(rec, sshd) && (sshd.Running || sshd.StartType == "automatic") {
 		return &Refused{Key: "ssh_laeuft", Why: fmt.Sprintf("this PC has an SSH server of its own (running %v, start type %s)", sshd.Running, sshd.StartType)}
+	}
+	if sshd.Exists {
+		if exe, protected, err := m.SshdProgram(); err != nil {
+			return err
+		} else if !protected {
+			return &Refused{Key: "ssh_programm", Args: map[string]string{"programm": exe}, Why: "this PC's sshd lies where other programs may write: " + exe}
+		}
 	}
 	if err := m.CheckSSHDir(); err != nil {
 		return &Refused{Key: "ssh_ordner", Why: `%ProgramData%\ssh cannot be trusted: ` + err.Error()}

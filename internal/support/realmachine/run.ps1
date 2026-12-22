@@ -5,7 +5,9 @@
 # VM list of the review.
 param(
     [Parameter(Mandatory)][string]$Exe, # internal/support/realmachine, built with a support key made for this run
-    [Parameter(Mandatory)][string]$Key  # the private half
+    [Parameter(Mandatory)][string]$Key, # the private half
+    # What the PC had before: no OpenSSH server, one that was installed and never started, or one with her own settings.
+    [Parameter(Mandatory)][ValidateSet('none', 'unused', 'own')][string]$OpenSSH
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -42,6 +44,7 @@ function Get-State {
     $rule = { param($n) $r = Get-NetFirewallRule -Name $n -ErrorAction Ignore; if ($r) { "enabled $($r.Enabled)" } else { 'none' } }
     [ordered]@{
         capability     = [string](Get-WindowsCapability -Online -Name 'OpenSSH.Server*').State
+        sshdProgram    = [string]$svc.PathName
         sshd           = if ($svc) { "$($svc.State), $($svc.StartMode), depends on [$($dep -join ', ')]" } else { 'none' }
         gate           = [string](Get-Service JulesSupportGate -ErrorAction Ignore).Status
         opensshRule    = & $rule 'OpenSSH-Server-In-TCP'
@@ -135,13 +138,27 @@ Set-Content "$herProfile\AppData\Local\JulesSolutions\gate\helper.log" 'x'
 Get-NetFirewallProfile | Format-Table Name, Enabled | Out-String | Write-Host
 Set-NetFirewallProfile -All -Enabled True
 if ((Get-Service sshd -ErrorAction Ignore).Status -eq 'Running') { Stop-Service sshd }
-if (Get-Service sshd -ErrorAction Ignore) {
-    # a PC whose OpenSSH was installed and never started: what its first start made goes
-    Set-Service sshd -StartupType Manual
+$adminKeys = "$sshDir\administrators_authorized_keys"
+function Set-AdminKey {
+    Copy-Item "$Key.pub" $adminKeys
+    icacls $adminKeys /setowner '*S-1-5-32-544' | Out-Null
+    icacls $adminKeys /inheritance:r /grant '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
+}
+if ($OpenSSH -ne 'none') { Set-Service sshd -StartupType Manual }
+if ($OpenSSH -eq 'unused') {
     Get-ChildItem $sshDir -Force | Where-Object Name -Match '^(ssh_host_.*|sshd_config|logs|sshd\.pid)$' | Remove-Item -Recurse -Force
+}
+if ($OpenSSH -eq 'own') {
+    # her own settings, her own shell, and a key of the administrators, which lets them in until the support comes
+    $config = Get-Content "$sshDir\sshd_config" -Raw
+    [IO.File]::WriteAllText("$sshDir\sshd_config", "# her own line`r`nLoginGraceTime 90`r`n$config")
+    if (-not (Test-Path 'HKLM:\SOFTWARE\OpenSSH')) { New-Item 'HKLM:\SOFTWARE\OpenSSH' | Out-Null }
+    Set-ItemProperty 'HKLM:\SOFTWARE\OpenSSH' DefaultShell "$env:SystemRoot\System32\cmd.exe"
+    Set-AdminKey
 }
 $before = Get-State
 $before | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+if (($before.capability -eq 'Installed') -ne ($OpenSSH -ne 'none') -or ($before.sshdConfig -ne 'none') -ne ($OpenSSH -eq 'own')) { throw "this machine is not a PC with OpenSSH: $OpenSSH" }
 
 Section 'A PC that is refused stays as it is'
 Set-NetFirewallProfile -Name Public -Enabled False
@@ -152,6 +169,15 @@ New-NetFirewallRule -Name ci-other-22 -DisplayName 'Another SSH' -Direction Inbo
 $r = Invoke-Plan support $setupArgs
 Check 'another rule opens port 22: refused, and the rule is named' ($r.Code -ne 0 -and $r.Lines.text_key -contains 'engine.support.abgelehnt.firewall_regel' -and "$($r.Lines.args.regel)" -match 'Another SSH') $null
 Remove-NetFirewallRule -Name ci-other-22
+if ($OpenSSH -ne 'none') {
+    $open = 'C:\OpenSSH-ci'
+    Copy-Item "$env:SystemRoot\System32\OpenSSH" $open -Recurse
+    sc.exe config sshd binPath= "$open\sshd.exe" | Out-Null
+    $r = Invoke-Plan support $setupArgs
+    Check 'sshd lies in a folder that is open to everybody: refused' ($r.Code -ne 0 -and $r.Lines.text_key -contains 'engine.support.abgelehnt.ssh_programm') (Get-Acl $open).Sddl
+    sc.exe config sshd binPath= $before.sshdProgram | Out-Null
+    Remove-Item $open -Recurse -Force
+}
 $planted = -not (Test-Path $sshDir)
 if ($planted) { New-Item -ItemType Directory $sshDir | Out-Null }
 $acl = Get-Acl $sshDir; $keep = $acl.Owner
@@ -181,13 +207,15 @@ $null = (New-Object -ComObject Schedule.Service | ForEach-Object { $_.Connect();
 $stop = Join-Path $work 'stop'
 $watch = Start-ThreadJob -ArgumentList $stop {
     param($stop)
-    $tries = 0; $open = @()
+    $tries = 0; $open = @(); $asking = @()
+    $s = New-Object -ComObject Schedule.Service; $s.Connect()
     while (-not (Test-Path $stop)) {
         $c = [Net.Sockets.TcpClient]::new(); $tries++
         try { if ($c.ConnectAsync('127.0.0.1', 22).Wait(100)) { $open += (Get-Date).ToString('HH:mm:ss.fff') } } catch { } finally { $c.Dispose() }
+        try { $asking += $s.GetFolder('\Jules Fernwartung Einrichtung').GetSecurityDescriptor(5) } catch { }
         Start-Sleep -Milliseconds 100
     }
-    [pscustomobject]@{ Tries = $tries; Open = $open }
+    [pscustomobject]@{ Tries = $tries; Open = $open; Asking = @($asking | Sort-Object -Unique) }
 }
 $r = Invoke-Plan support $setupArgs
 New-Item $stop | Out-Null
@@ -211,7 +239,9 @@ Check 'the key file belongs to the Administrators, and only they and SYSTEM are 
 $strangers = @(Get-ChildItem $sshDir, $gateDir -Recurse -Force -File | Where-Object { $_.Name -ne 'ssh_known_hosts' } | ForEach-Object { [pscustomobject]@{ File = $_.FullName; Owner = (Get-Acl $_.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value } } | Where-Object { $_.Owner -notin 'S-1-5-18', 'S-1-5-32-544' })
 Check 'every file in both folders belongs to the Administrators or SYSTEM' ($strangers.Count -eq 0) $strangers
 $folder = Get-TaskFolder $guardFolder
-Check 'the guard lies in a folder for administrators only' ($folder.GetSecurityDescriptor(4) -notmatch ';;;(AU|BU|WD|IU)\)') $folder.GetSecurityDescriptor(4)
+$closed = '^O:BAD:PA?I?\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)$'
+Check 'the guard lies in a folder that belongs to the Administrators, for them and SYSTEM only' ($folder.GetSecurityDescriptor(5) -match $closed) $folder.GetSecurityDescriptor(5)
+Check 'so did the task that asked sshd' ($port.Asking.Count -gt 0 -and @(@($port.Asking) -notmatch $closed).Count -eq 0) $port.Asking
 Start-ScheduledTask -TaskPath "$guardFolder\" -TaskName $guardName
 Start-Sleep 5
 $i = Get-ScheduledTaskInfo -TaskPath "$guardFolder\" -TaskName $guardName
@@ -228,8 +258,15 @@ $g = Wait-Gate 'offen' 30
 Check 'the gate is open' ($g.state -eq 'offen') ($g | ConvertTo-Json -Compress -Depth 5)
 $who = & ssh @sshArgs jules-support@127.0.0.1 whoami 2>&1
 Check 'Jules logs in with the support key' ("$who" -match '\\jules-support') $who
+# The same key opens the administrators' accounts for a moment: AllowUsers alone keeps them out, and sshd says so.
+if ($OpenSSH -ne 'own') { Set-AdminKey }
+$from = Get-Date
 $v = & ssh @sshArgs -v "$env:USERNAME@127.0.0.1" whoami 2>&1
-Check 'nobody else gets in, and only a key is asked for' ($LASTEXITCODE -ne 0 -and ($v -match 'Authentications that can continue: publickey$')) ($v -match 'Authentications that can continue|Permission denied')
+$code = $LASTEXITCODE
+if ($OpenSSH -ne 'own') { Remove-Item $adminKeys }
+$said = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $from } -ErrorAction Ignore | ForEach-Object Message | Where-Object { $_ -match 'not allowed' })
+Check 'nobody else gets in, not even with a key that fits: AllowUsers' ($code -ne 0 -and $said -match "$env:USERNAME.*AllowUsers") $said
+Check 'and only a key is asked for' ($v -match 'Authentications that can continue: publickey$') ($v -match 'Authentications that can continue|Permission denied')
 $session = Start-Process ssh -ArgumentList (($sshArgs + 'jules-support@127.0.0.1', 'Start-Sleep 900') -join ' ') -PassThru -RedirectStandardOutput (Join-Path $work 'session.txt') -RedirectStandardError (Join-Path $work 'session.err')
 $g = Wait-Gate 'verbunden' 60
 Check 'the gate shows the connection' ($g.state -eq 'verbunden') ($g | ConvertTo-Json -Compress -Depth 5)

@@ -119,6 +119,10 @@ type Machine interface {
 	SshdTest() error
 	SshdEffective(user, addr string) (Effective, error)
 
+	// SshdProgram is the sshd.exe its service runs, and whether it lies where only administrators can write: setup runs
+	// it as administrator and as SYSTEM.
+	SshdProgram() (path string, protected bool, err error)
+
 	Service(name string) (ServiceState, error)
 	StartService(name string) error
 	StopService(name string) error

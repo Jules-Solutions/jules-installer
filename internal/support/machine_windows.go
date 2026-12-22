@@ -73,8 +73,9 @@ const (
 	sshDirSDDL  = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;AU)"
 	sshDirDepth = 2 // the files, and what is in logs
 
-	// taskFolderSDDL: the gate's task folder. Below the root, Windows lets every signed-in user create tasks.
-	taskFolderSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	// taskFolderSDDL: setup's task folders. Below the root, Windows lets every signed-in user create tasks. The owner is
+	// named because an owner may change the DACL.
+	taskFolderSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 
 	shortcutName = "Jules Fernwartung.lnk"
 )
@@ -811,6 +812,29 @@ func (winMachine) AdminGroupName() (string, error) {
 	return strings.ToLower(name), err
 }
 
+// SshdProgram: Windows lets only administrators write below System32 and Program Files.
+func (winMachine) SshdProgram() (string, bool, error) {
+	exe, err := sshdExe()
+	if err != nil {
+		return "", false, err
+	}
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", false, err
+	}
+	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return "", false, err
+	}
+	return exe, below(sys, exe) || below(programs, exe), nil
+}
+
+// below reports whether p lies below dir, by its name.
+func below(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
+}
+
 // sshdExe is the sshd.exe the service runs, from the service's binary path, else System32\OpenSSH.
 func sshdExe() (string, error) {
 	var path string
@@ -894,8 +918,7 @@ $j = ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ exit = $LASTEXITC
 [IO.File]::Move(%[3]s + '.neu', %[3]s)`, quote(sshd), quote(spec), quote(out))
 	return clear + fmt.Sprintf(`$out = %s
 Remove-Item -LiteralPath $out, ($out + '.neu') -Force -ErrorAction SilentlyContinue
-$d = $s.GetFolder('\').CreateFolder(%s, %s)
-try {
+%stry {
   $t = $s.NewTask(0)
   $t.Settings.DisallowStartIfOnBatteries = $false; $t.Settings.StopIfGoingOnBatteries = $false
   $t.Settings.ExecutionTimeLimit = 'PT1M'
@@ -908,9 +931,9 @@ try {
   }
   [IO.File]::ReadAllText($out)
 } finally {
-  Clear-TaskFolder $d; $s.GetFolder('\').DeleteFolder(%[2]s, 0)
+  Clear-TaskFolder $d; $s.GetFolder('\').DeleteFolder(%s, 0)
   Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
-}`, quote(out), quote(name), quote(taskFolderSDDL), quote(powershell), EncodeCommand(inner)), nil
+}`, quote(out), makeTaskFolderScript(name), quote(powershell), EncodeCommand(inner), quote(name)), nil
 }
 
 func (m winMachine) SshdEffective(user, addr string) (Effective, error) {
@@ -1359,8 +1382,16 @@ func (winMachine) PrepareTaskFolder(folder string) error {
 	if err != nil {
 		return err
 	}
-	_, err = ps(psEffect, script+fmt.Sprintf("$null = $s.GetFolder('\\').CreateFolder(%s, %s)", quote(name), quote(taskFolderSDDL)))
+	_, err = ps(psEffect, script+makeTaskFolderScript(name))
 	return err
+}
+
+// makeTaskFolderScript makes a task folder that is not there, as $d, and reads its owner back.
+func makeTaskFolderScript(name string) string {
+	return fmt.Sprintf(`$d = $s.GetFolder('\').CreateFolder(%s, %s)
+$owner = $d.GetSecurityDescriptor(1)
+if ($owner -ne 'O:BA') { throw "the new task folder's owner reads back as $owner, not as the Administrators" }
+`, quote(name), quote(taskFolderSDDL))
 }
 
 func (winMachine) Tasks(folder string) ([]string, bool, error) {

@@ -88,6 +88,7 @@ type fake struct {
 	shortcut     *ShortcutState
 	procs        int
 	exe          string
+	sshdAt       string // the program of her own sshd, "" for Windows' own place
 	channelOff   bool   // OpenSSH/Operational disabled
 	key          string // the support key blob setup runs with, generated once per fake
 	asked        int    // how often the running gate was asked since its start: its watch is healthy from the second time
@@ -431,6 +432,16 @@ func (f *fake) SSHDir() ([]string, bool, error) {
 		return nil, false, err
 	}
 	return sortedKeys(f.sshFiles), f.sshDir, nil
+}
+
+func (f *fake) SshdProgram() (string, bool, error) {
+	if err := f.hit("SshdProgram"); err != nil {
+		return "", false, err
+	}
+	if f.sshdAt != "" {
+		return f.sshdAt, false, nil
+	}
+	return `C:\Windows\System32\OpenSSH\sshd.exe`, true, nil
 }
 
 func (f *fake) CheckSSHDir() error {

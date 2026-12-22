@@ -1,8 +1,8 @@
 name: Support setup on a real Windows
 
-# The support gate's setup and removal, for real, on a machine that GitHub throws away afterwards: once where Windows
-# brings no OpenSSH server (2022), once where it does (2025). The unit tests use a fake PC, and a fake answers what its
-# author believes. internal/support/realmachine holds the program and the script.
+# The support gate's setup and removal, for real, on a machine that GitHub throws away afterwards: where Windows brings
+# no OpenSSH server (2022), and where it does (2025), once never used and once with her own settings. The unit tests use
+# a fake PC, and a fake answers what its author believes. internal/support/realmachine holds the program and the script.
 
 on:
   pull_request:
@@ -23,13 +23,16 @@ concurrency:
 
 jobs:
   setup-and-removal:
-    name: Setup and removal (${{ matrix.os }})
+    name: Setup and removal (${{ matrix.os }}, OpenSSH ${{ matrix.openssh }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        include:
+          - { os: windows-2022, openssh: none }
+          - { os: windows-2025, openssh: unused }
+          - { os: windows-2025, openssh: own }
     steps:
       - uses: actions/checkout@v4
 
@@ -55,5 +58,5 @@ jobs:
       - name: Setup and removal
         shell: pwsh
         run: |
-          & ./internal/support/realmachine/run.ps1 -Exe "$env:RUNNER_TEMP\realmachine.exe" -Key "$HOME\.ssh\support-ci"
+          & ./internal/support/realmachine/run.ps1 -Exe "$env:RUNNER_TEMP\realmachine.exe" -Key "$HOME\.ssh\support-ci" -OpenSSH ${{ matrix.openssh }}
           exit $LASTEXITCODE

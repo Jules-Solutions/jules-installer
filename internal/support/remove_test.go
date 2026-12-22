@@ -316,20 +316,23 @@ func TestASecondRemovalLeavesHerOwnOpenSSHAlone(t *testing.T) {
 	}
 }
 
-// On a PC that had OpenSSH and never started it, the removal takes what the support made in %ProgramData%\ssh. What she
-// put there since stays: her keys, and the settings if they are no longer Windows' own.
+// The removal takes what the support made in %ProgramData%\ssh, by name. What she or her IT put there since stays: her
+// keys, and on a PC that had OpenSSH the settings, if they are no longer Windows' own.
 func TestRemovalLeavesWhatShePutIntoTheSSHFolder(t *testing.T) {
-	f := unusedOpenSSH(t)
-	if _, err := runSetup(t, f, setupArgs()); err != nil {
-		t.Fatal(err)
-	}
-	f.open()
-	f.sshFiles[AdminKeysFile] = []byte("ssh-ed25519 AAAA her-own\r\n")
-	if reps, _ := runRemoval(t, f); anyFailed(reps) {
-		t.Fatalf("%v", reps)
-	}
-	if got := sortedKeys(f.sshFiles); !f.sshDir || !slices.Equal(got, []string{AdminKeysFile}) {
-		t.Errorf("the folder is there %v, with %v; want her keys alone", f.sshDir, got)
+	var f *fake
+	for name, pc := range map[string]func(*testing.T) *fake{"fresh": newFake, "unused OpenSSH": unusedOpenSSH} {
+		f = pc(t)
+		if _, err := runSetup(t, f, setupArgs()); err != nil {
+			t.Fatal(err)
+		}
+		f.open()
+		f.sshFiles[AdminKeysFile] = []byte("ssh-ed25519 AAAA her-own\r\n")
+		if reps, _ := runRemoval(t, f); anyFailed(reps) {
+			t.Fatalf("%s: %v", name, reps)
+		}
+		if got := sortedKeys(f.sshFiles); !f.sshDir || !slices.Equal(got, []string{AdminKeysFile}) {
+			t.Errorf("%s: the folder is there %v, with %v; want her keys alone", name, f.sshDir, got)
+		}
 	}
 
 	r := &removeRun{m: f, rec: Record{SSHDirBefore: &SSHDirState{}, StockConfigSHA: sha([]byte(stockSshdConfig))}}

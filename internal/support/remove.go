@@ -680,9 +680,8 @@ func (r *removeRun) capability() (Outcome, error) {
 	return out, nil
 }
 
-// sshFiles removes from %ProgramData%\ssh what the support brought, and the folder if it was not there before. An OpenSSH
-// that setup installed brought everything new in it. On a PC that had OpenSSH and never started it, setup and the sshd it
-// started made what a first start makes; anything else that is new is hers.
+// sshFiles removes from %ProgramData%\ssh, by name, what the support brought, and the folder if it was not there before
+// and nothing else is in it. A file that came since and is not the support's is hers, or her IT's.
 func (r *removeRun) sshFiles() (changed bool, err error) {
 	before := r.rec.SSHDirBefore
 	if before == nil {
@@ -732,13 +731,14 @@ func (r *removeRun) sshFiles() (changed bool, err error) {
 	return len(names) > 0, nil
 }
 
-// broughtSSHFile reports whether the support brought the file n, which was not there before setup.
+// broughtSSHFile reports whether the support brought the file n, which was not there before setup: what a first start of
+// sshd makes. The settings are its own as long as they are Windows' own, or when OpenSSH came and goes with it.
 func (r *removeRun) broughtSSHFile(n string) (bool, error) {
-	if r.rec.CapabilityAdded || sshdMakes.MatchString(n) {
-		return true, nil
-	}
 	if !strings.EqualFold(n, SshdConfigFile) {
-		return false, nil
+		return sshdMakes.MatchString(n) || strings.EqualFold(n, SupportKeysFile), nil
+	}
+	if r.rec.CapabilityAdded {
+		return true, nil
 	}
 	b, _, err := r.m.SSHFile(SshdConfigFile)
 	return err == nil && sha(b) == r.rec.StockConfigSHA, err

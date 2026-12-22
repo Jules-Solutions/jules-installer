@@ -221,8 +221,8 @@ func TestEmittedKeysAreInTheCatalog(t *testing.T) {
 	}
 	for _, k := range RefusedKeys {
 		l := (&Refused{Key: k}).Line()
-		if arg := map[string]string{"firewall_regel": "regel", "ssh_einstellung": "zeile"}[k]; arg != "" {
-			l.Args = map[string]string{arg: "My SSH"} // the two that name something
+		if arg := map[string]string{"firewall_regel": "regel", "ssh_einstellung": "zeile", "ssh_programm": "programm"}[k]; arg != "" {
+			l.Args = map[string]string{arg: "My SSH"} // the three that name something
 		}
 		for _, a := range []i18n.Address{i18n.Du, i18n.Sie} {
 			if text, err := c.For(a).EngineText(l.ID, i18n.Key(l.TextKey), l.Args); err != nil || strings.Contains(fmt.Sprint(text), "My SSH") != (l.Args != nil) {

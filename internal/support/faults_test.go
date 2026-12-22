@@ -210,6 +210,10 @@ func TestSetupRefusesBeforeItChangesAnything(t *testing.T) {
 		"her sshd starts with Windows": {"ssh_laeuft", func(f *fake) {
 			f.services[gate.SshdService] = ServiceState{Exists: true, StartType: "automatic"}
 		}},
+		"her sshd lies in an open folder": {"ssh_programm", func(f *fake) {
+			f.services[gate.SshdService] = ServiceState{Exists: true, StartType: "manual"}
+			f.sshdAt = `C:\OpenSSH\sshd.exe`
+		}},
 		"an ordinary user owns the ssh folder": {"ssh_ordner", func(f *fake) { f.sshDirErr = errors.New("belongs to S-1-5-21-1") }},
 		"her sshd listens on another port":     {"ssh_einstellung", func(f *fake) { f.sshFiles[SshdConfigFile] = []byte("Port 2222\n") }},
 		"the firewall is off":                  {"firewall_aus", func(f *fake) { f.firewallOff = []string{"Public"} }},
