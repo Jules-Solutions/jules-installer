@@ -2,11 +2,14 @@ package i18n
 
 import (
 	"io/fs"
-	"os"
-	"path/filepath"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+
+	"github.com/Jules-Solutions/jules-installer/engine"
 )
 
 func TestEngineTextForms(t *testing.T) {
@@ -62,103 +65,112 @@ var textKeyRE = regexp.MustCompile(`(?i)-?text_?key['"]?\s*[=:]?\s*['"]([a-z0-9]
 // protocolRE marks an engine script that speaks the ##JS protocol (t21).
 var protocolRE = regexp.MustCompile(`(?i)##JS|text_?key`)
 
-// engineDirs are the parts of engine/windows that run on her PC and send
-// lines to the window; tools/ (Test-Sandbox and the like) are developer tools.
-var engineDirs = []string{"steps", "lib"}
-
-// TestEngineContract: every text_key an engine step emits can be shown. The
-// engine lives in engine/windows (package tasks t20 and t21). Until it lands,
-// or while it predates the ##JS protocol (t20 moves the engine before t21
-// keys it), the test skips and says so. An engine that speaks the protocol
-// but yields no key fails: then the regexp or the engine is wrong.
+// TestEngineContract: every text_key an engine script emits can be shown. It
+// reads the scripts the binary carries (engine.FS), so a folder the engine
+// adds is read as soon as it ships; windows/tools, the developer tools, is
+// not in it. There is no way to skip: CI runs go test without -v, where a
+// skip reads as ok.
 func TestEngineContract(t *testing.T) {
-	root := filepath.Join("..", "..", "engine", "windows")
-	if _, err := os.Stat(root); err != nil {
-		t.Skipf("no engine yet at %s (t20/t21 bring it); the contract applies from then on", root)
-	}
 	c, err := Default()
 	if err != nil {
 		t.Fatal(err)
 	}
-	found, files, protocol := scanEngine(t, root, func(p, key string) {
+	s := scanEngine(t, engine.FS, func(p, key string) {
 		if !c.EngineKeyKnown(Key(key)) {
 			t.Errorf("%s: text_key %q is not in the catalog", p, key)
 		}
 	})
+	if problem := s.problem(); problem != "" {
+		t.Errorf("%+v: %s", s, problem)
+	}
+}
+
+// engineScan is what scanEngine saw.
+type engineScan struct {
+	Files    int  // scripts read
+	Keys     int  // text_key literals in them
+	Protocol bool // a script speaks the ##JS protocol
+}
+
+// problem says why a scan proves nothing about the engine's keys, or "" when
+// it does: it has to have read scripts that speak the protocol and found
+// keys in them.
+func (s engineScan) problem() string {
 	switch {
-	case files == 0:
-		t.Fatalf("no .ps1 under %s/{%s}; the engine layout changed", root, strings.Join(engineDirs, ","))
-	case found == 0 && !protocol:
-		t.Skipf("the engine at %s (%d scripts) predates the ##JS protocol: no text_key yet (t21 brings them)", root, files)
-	case found == 0:
-		t.Errorf("the engine at %s speaks the ##JS protocol but emits no text_key the regexp finds; the regexp or the engine is wrong", root)
+	case s.Files == 0:
+		return "no .ps1 in the embedded engine; its layout changed"
+	case !s.Protocol:
+		return "no script of the engine speaks the ##JS protocol; its emitter moved out of what ships"
+	case s.Keys == 0:
+		return "the engine speaks the ##JS protocol but emits no text_key the regexp finds; the regexp or the engine is wrong"
+	}
+	return ""
+}
+
+// The decision, case by case: only an engine that speaks the protocol and
+// yields keys passes, and nothing skips.
+func TestEngineScanProblem(t *testing.T) {
+	for _, x := range []struct {
+		name string
+		scan engineScan
+		want string // the problem starts like this; "" is none
+	}{
+		{"a changed layout", engineScan{}, "no .ps1"},
+		{"an engine without the protocol", engineScan{Files: 10}, "no script of the engine speaks"},
+		{"the protocol without a key", engineScan{Files: 11, Protocol: true}, "the engine speaks the ##JS protocol but"},
+		{"the protocol with keys", engineScan{Files: 11, Keys: 78, Protocol: true}, ""},
+	} {
+		if got := x.scan.problem(); (got == "") != (x.want == "") || !strings.HasPrefix(got, x.want) {
+			t.Errorf("%s: problem %q, want %q", x.name, got, x.want)
+		}
 	}
 }
 
-// scanEngine walks engineDirs under root, calls each for every text_key
-// literal, and reports how many keys and scripts it saw and whether any
-// script speaks the protocol.
-func scanEngine(t *testing.T, root string, each func(path, key string)) (found, files int, protocol bool) {
+// scanEngine reads every .ps1 under engine.Root in fsys and calls each for
+// every text_key literal.
+func scanEngine(t *testing.T, fsys fs.FS, each func(path, key string)) (s engineScan) {
 	t.Helper()
-	for _, d := range engineDirs {
-		dir := filepath.Join(root, d)
-		if _, err := os.Stat(dir); err != nil {
-			continue
+	err := fs.WalkDir(fsys, engine.Root, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || !strings.EqualFold(path.Ext(p), ".ps1") {
+			return err
 		}
-		err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() || !strings.EqualFold(filepath.Ext(p), ".ps1") {
-				return err
-			}
-			src, err := os.ReadFile(p)
-			if err != nil {
-				return err
-			}
-			files++
-			if protocolRE.Match(src) {
-				protocol = true
-			}
-			for _, m := range textKeyRE.FindAllStringSubmatch(string(src), -1) {
-				found++
-				each(p, m[1])
-			}
-			return nil
-		})
+		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
+		s.Files++
+		s.Protocol = s.Protocol || protocolRE.Match(src)
+		for _, m := range textKeyRE.FindAllStringSubmatch(string(src), -1) {
+			s.Keys++
+			each(p, m[1])
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return found, files, protocol
+	return s
 }
 
-// The three outcomes of the scan, on fixture engines: a keyed engine is
-// checked, a pre-protocol engine skips, a protocol engine without a key fails.
-func TestScanEngineFixtures(t *testing.T) {
-	write := func(root, rel, body string) {
-		p := filepath.Join(root, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+// The scan reads scripts in every folder, a new one included, and nothing
+// but scripts.
+func TestScanEngineReadsEveryFolder(t *testing.T) {
+	file := func(body string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(body)} }
+	var got []string
+	s := scanEngine(t, fstest.MapFS{
+		"windows/steps/20-Install.ps1": file("Add-Report 'OK' 'x' -Id 'git' -TextKey 'engine.20.installiert' -Values @{}\n"),
+		"windows/lib/Common.ps1":       file("Write-Output ('##JS ' + $json)\n"),
+		"windows/neu/deep/90-Neu.PS1":  file("Add-Report 'OK' 'x' -TextKey 'engine.90.neu'\n"),
+		"windows/mcp/package.json":     file(`{"text_key": "k"}`),
+		"elsewhere/99-Other.ps1":       file("Add-Report 'OK' 'x' -TextKey 'engine.99.other'\n"),
+	}, func(p, key string) { got = append(got, p+" "+key) })
+	slices.Sort(got)
+	want := []string{"windows/neu/deep/90-Neu.PS1 engine.90.neu", "windows/steps/20-Install.ps1 engine.20.installiert"}
+	if (s != engineScan{Files: 3, Keys: 2, Protocol: true}) || !slices.Equal(got, want) {
+		t.Errorf("scan %+v, keys %q; want 3 files, keys %q", s, got, want)
 	}
-	keyed := t.TempDir()
-	write(keyed, "steps/20-Install.ps1", "Add-Report 'OK' 'x' -Id 'git' -TextKey 'engine.20.installiert' -Values @{}\n")
-	write(keyed, "tools/Test-Sandbox.ps1", "Add-Report 'OK' 'x' -TextKey 'k'\n")
-	var keys []string
-	found, files, protocol := scanEngine(t, keyed, func(_, k string) { keys = append(keys, k) })
-	if found != 1 || files != 1 || !protocol || keys[0] != "engine.20.installiert" {
-		t.Errorf("keyed engine: found %d files %d protocol %v keys %v; tools/ must not be scanned", found, files, protocol, keys)
-	}
-	old := t.TempDir()
-	write(old, "steps/20-Install.ps1", "Write-Host 'Git installiert'\n")
-	if found, files, protocol := scanEngine(t, old, func(string, string) {}); found != 0 || files != 1 || protocol {
-		t.Errorf("pre-protocol engine: found %d files %d protocol %v; want 0 1 false", found, files, protocol)
-	}
-	broken := t.TempDir()
-	write(broken, "lib/Common.ps1", "Write-Output ('##JS ' + $json)\n")
-	if found, _, protocol := scanEngine(t, broken, func(string, string) {}); found != 0 || !protocol {
-		t.Errorf("protocol engine without keys: found %d protocol %v; want 0 true (the test then fails)", found, protocol)
+	if s := scanEngine(t, fstest.MapFS{"windows/steps/20-Install.ps1": file("Write-Host 'Git installiert'\n")}, func(string, string) {}); (s != engineScan{Files: 1}) {
+		t.Errorf("an engine without the protocol: scan %+v", s)
 	}
 }
 
