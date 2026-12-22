@@ -138,6 +138,29 @@ func TestBuildDrift(t *testing.T) {
 	}
 }
 
+// A stand-in that an interrupted Repair left keeps the port shut, and only
+// Repair takes it away: her window offers it, and does not call the rule
+// somebody else's.
+func TestBuildStandInOffersRepair(t *testing.T) {
+	drift := gate.Compare(gate.Fingerprint{RuleShape: gate.BlockRuleShape}, gate.Fingerprint{RuleShape: gate.BlockRuleShape + gate.StandInLeft})
+	vm := build(t, Model{Resp: gate.Response{OK: true, State: gate.Zu, Drift: drift}})
+	if ids := strings.Join(actionIDs(vm), ","); !strings.Contains(ids, ActReparieren) {
+		t.Errorf("actions %s, want Reparieren", ids)
+	}
+	var rows []string
+	for _, b := range vm.Blocks {
+		if strings.Contains(text(b.Spans), "gehört nicht zur Fernwartung") {
+			t.Errorf("the stand-in is shown as a foreign rule: %s", text(b.Spans))
+		}
+		for _, r := range b.Rows {
+			rows = append(rows, r.Label)
+		}
+	}
+	if !strings.Contains(strings.Join(rows, ","), "Form der Sperrregel") {
+		t.Errorf("rows %q, want the block rule's shape", rows)
+	}
+}
+
 // Another enabled allow rule for SSH is not the gate's: Reparieren never
 // changes it (contracts.md section 6). It is shown apart, under a text that
 // promises no repair, and alone it offers no Reparieren.

@@ -4,6 +4,8 @@
 Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management
 $PSModuleAutoLoadingPreference = 'None'
 if (Get-Module NetSecurity) { throw 'the real NetSecurity module is loaded' }
+# The gate names its module first. Here the cmdlets below are that module: the real one is never loaded.
+function Import-Module { param([Parameter(Mandatory)][string]$Name) if ($Name -ne 'NetSecurity') { throw "no module $Name here" } }
 
 function Read-Fake { @([IO.File]::ReadAllText('@FILE@') | ConvertFrom-Json | ForEach-Object { $_ }) }
 # Whether an enabled block rule for TCP 22 stands: with @GUARD@, no change may end that (r3 finding 4).
@@ -19,9 +21,10 @@ function Get-NetFirewallRule {
     [CmdletBinding()] param([string]$Name, [Parameter(ValueFromPipeline)]$InputObject)
     process {
         if ($InputObject) { return $InputObject }
-        $r = @(Read-Fake | Where-Object { -not $Name -or $_.Name -eq $Name })
-        if ('@FAIL@' -eq 'Get-NetFirewallRule') { Write-Error 'planted failure of Get-NetFirewallRule' }
-        elseif ($Name -and -not $r) { Write-Error "no rule named $Name" -Category ObjectNotFound } else { $r }
+        $r = @(Read-Fake | Where-Object { -not $Name -or $_.Name -like $Name })
+        # A real one: no rule for a Name is an error, no rule for a wildcard is not.
+        if ('@FAIL@' -in 'Get-NetFirewallRule', "Get-NetFirewallRule $Name") { Write-Error 'planted failure of Get-NetFirewallRule' }
+        elseif ($Name -and -not $r -and $Name -notmatch '\*') { Write-Error "no rule named $Name" -Category ObjectNotFound } else { $r }
     }
 }
 function Get-FakeFilter {

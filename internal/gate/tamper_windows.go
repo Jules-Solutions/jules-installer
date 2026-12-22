@@ -133,17 +133,22 @@ type ruleReading struct {
 	Others  []string `json:"others"`
 }
 
-// ruleScript reads the rule by its Name, and every other enabled inbound
-// allow rule for TCP 22, as JSON (locale-proof). A stand-in that an
-// interrupted Repair left is listed with them: it would keep the port shut
-// while the gate is open. Its output is parsed by parseRuleReading.
+// ruleScript reads the rule by its Name, whether a stand-in is left, and
+// every other enabled inbound allow rule for TCP 22, as JSON (locale-proof).
+// Its output is parsed by parseRuleReading.
 const ruleScript = `$ErrorActionPreference = 'Stop'
 $r = Get-NetFirewallRule -Name '%s'
 ` + ruleFiltersPS + `
+` + standInPS + `
 $o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
-  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and ($_.Action -eq 'Allow' -or $_.Name -eq '` + BlockRuleStandInName + `') -and $_.Name -ne '%s' } |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Name -ne '%s' } |
   ForEach-Object { $_.Name })
-[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ` + ruleShapePS + `; remote = @($a.RemoteAddress); others = $o } | ConvertTo-Json -Compress`
+[pscustomobject]@{ enabled = ([string]$r.Enabled -eq 'True'); shape = ` + ruleShapePS + `; remote = @($a.RemoteAddress); others = $o; standin = $left } | ConvertTo-Json -Compress`
+
+// standInPS looks for a stand-in. The wildcard is what makes the look honest:
+// a Name without one is an error when no rule has it, and hiding that error
+// would hide a firewall that cannot be read as well.
+const standInPS = `$left = [bool]@(Get-NetFirewallRule -Name '` + BlockRuleStandInName + `*')`
 
 // ruleFiltersPS reads the filters of the rule in $r, and ruleShapePS renders
 // its shape from them (BlockRuleShape). The tamper check, Repair's read-back
@@ -178,6 +183,7 @@ func parseRuleReading(s string) (ruleReading, error) {
 		Shape   string          `json:"shape"`
 		Remote  json.RawMessage `json:"remote"`
 		Others  json.RawMessage `json:"others"`
+		StandIn bool            `json:"standin"`
 	}
 	if err := json.Unmarshal([]byte(s), &raw); err != nil {
 		return ruleReading{}, fmt.Errorf("rule reading %q: %w", s, err)
@@ -189,6 +195,9 @@ func parseRuleReading(s string) (ruleReading, error) {
 	others, err := stringOrList(raw.Others)
 	if err != nil {
 		return ruleReading{}, err
+	}
+	if raw.StandIn {
+		raw.Shape += StandInLeft
 	}
 	return ruleReading{Enabled: raw.Enabled, Shape: raw.Shape, Remote: remote, Others: others}, nil
 }
@@ -410,7 +419,9 @@ func (w *winSystem) repairRule(want Fingerprint) error {
 // these stalled the whole machine. Such a rule blocks nothing for sshd, so it
 // is never written to: a stand-in goes up first, then the rule is removed and
 // made anew, and the stand-in goes last, once the new rule has read back. One
-// that an interrupted repair left goes the same way.
+// that an interrupted repair left goes too, and is never used again: it may be
+// disabled, or changed since. Whether one is there is read before anything
+// changes, and a look or a removal that fails is the repair's error.
 //
 // It changes no other rule (contracts §6, 8b807f8): another enabled allow
 // rule for TCP 22, such as OpenSSH-Server-In-TCP, is the tamper check's to
@@ -430,6 +441,7 @@ func repairRuleScript(want Fingerprint) (string, error) {
 		enabled = "True"
 	}
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+`+standInPS+`
 $old = Get-NetFirewallRule -Name '%[1]s' -ErrorAction SilentlyContinue
 $tagged = $old -and ($old.PolicyAppId -or ($old | Get-NetFirewallSecurityFilter).LocalUser -like '*POLICYAPPID:*')
 if ($old -and -not $tagged) {
@@ -438,9 +450,8 @@ if ($old -and -not $tagged) {
   if ($old.RemoteDynamicKeywordAddresses) { Set-NetFirewallRule -Name '%[1]s' -RemoteDynamicKeywordAddresses @() }
 } else {
   if ($tagged) {
-    if (-not (Get-NetFirewallRule -Name '%[6]s' -ErrorAction SilentlyContinue)) {
-      New-NetFirewallRule -Name '%[6]s' -DisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%[3]s) -Profile Any -Enabled %[4]s | Out-Null
-    }
+    if ($left) { Remove-NetFirewallRule -Name '%[6]s' }
+    New-NetFirewallRule -Name '%[6]s' -DisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%[3]s) -Profile Any -Enabled %[4]s | Out-Null
     Remove-NetFirewallRule -Name '%[1]s'
   }
   New-NetFirewallRule -Name '%[1]s' -DisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%[3]s) -Profile Any -Enabled %[4]s | Out-Null
@@ -449,7 +460,7 @@ $r = Get-NetFirewallRule -Name '%[1]s'
 `+ruleFiltersPS+`
 $shape = `+ruleShapePS+`
 if ($shape -ne '%[5]s') { throw "the block rule reads back as: $shape" }
-if (Get-NetFirewallRule -Name '%[6]s' -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -Name '%[6]s' }`,
+if ($left -or $tagged) { Remove-NetFirewallRule -Name '%[6]s' }`,
 		BlockRuleName, BlockRuleDisplayName, remote, enabled, BlockRuleShape, BlockRuleStandInName), nil
 }
 
