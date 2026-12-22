@@ -18,9 +18,9 @@
 // names; a stream is reported as path:stream. A file system without streams
 // (FAT, exFAT) has none to read.
 //
-// Links and junctions are not followed, only counted. Any other reparse point,
-// a OneDrive file for one, is listed as not read: it can hold content that
-// this scan has not seen.
+// Links, junctions and Windows' empty app aliases are not followed, only
+// counted. Any other reparse point, a OneDrive file for one, is listed as not
+// read: it can hold content that this scan has not seen.
 //
 // The control: before the scan it plants the prefix under -control (default:
 // the first root) in a text file, in a binary file, in a file's name and,

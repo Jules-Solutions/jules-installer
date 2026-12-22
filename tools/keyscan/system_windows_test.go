@@ -124,9 +124,11 @@ func linkFolder(t *testing.T, target, link string) {
 	}
 }
 
-// reparse makes the file p a reparse point that is no link, as OneDrive does,
-// with a tag that no driver on this PC knows.
-func reparse(t *testing.T, p string) {
+// noDriver is a tag that no driver on this PC knows.
+const noDriver = 0x1234
+
+// reparse makes the file p a reparse point that is no link, as OneDrive does.
+func reparse(t *testing.T, p string, tag uint32) {
 	t.Helper()
 	name, err := windows.UTF16PtrFromString(p)
 	if err != nil {
@@ -142,9 +144,13 @@ func reparse(t *testing.T, p string) {
 		Length, Unused uint16
 		GUID           windows.GUID
 		Data           [4]byte
-	}{Tag: 0x1234, Length: 4, GUID: windows.GUID{Data1: 0x6b657973, Data2: 0x6361}}
+	}{Tag: tag, Length: 4, GUID: windows.GUID{Data1: 0x6b657973, Data2: 0x6361}}
+	size := unsafe.Sizeof(data)
+	if tag&0x80000000 != 0 { // Microsoft's own tags carry no GUID: REPARSE_DATA_BUFFER
+		size = 8 + uintptr(data.Length)
+	}
 	var n uint32
-	if err := windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, (*byte)(unsafe.Pointer(&data)), uint32(unsafe.Sizeof(data)), nil, 0, &n, nil); err != nil {
+	if err := windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, (*byte)(unsafe.Pointer(&data)), uint32(size), nil, 0, &n, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -160,13 +166,30 @@ func TestScanReparsePoints(t *testing.T) {
 		t.Errorf("a junction: exit %d, want %d\n%s", code, ExitClean, out)
 	}
 	cloud := write(t, filepath.Join(root, "cloud.docx"), []byte("dck_test_example1234"))
-	reparse(t, cloud)
+	reparse(t, cloud, noDriver)
 	if fi, err := os.Lstat(cloud); err != nil || fi.Mode()&fs.ModeIrregular == 0 {
 		t.Fatalf("the test made no irregular file: %v, %v", fi.Mode(), err)
 	}
 	code, out = scan(t, []string{"-root", root}, "")
 	if code != ExitUnread || !strings.Contains(out, "not read: "+cloud+": a reparse point that is no link (tag 0x00001234)") || !strings.Contains(out, "; 1 links and devices not followed") {
 		t.Errorf("a reparse point that is no link: exit %d, want %d\n%s", code, ExitUnread, out)
+	}
+}
+
+// Windows' app aliases are counted like links, or no real profile would ever
+// read clean. A file with content under the same tag is not read, and listed.
+func TestScanAppAliases(t *testing.T) {
+	root := t.TempDir()
+	reparse(t, write(t, filepath.Join(root, "winget.exe"), nil), tagAppAlias)
+	code, out := scan(t, []string{"-root", root}, "")
+	if code != ExitClean || !strings.Contains(out, "; 1 links and devices not followed") {
+		t.Errorf("an app alias: exit %d, want %d\n%s", code, ExitClean, out)
+	}
+	full := write(t, filepath.Join(root, "full.exe"), []byte("dck_test_example1234"))
+	reparse(t, full, tagAppAlias)
+	code, out = scan(t, []string{"-root", root}, "")
+	if code != ExitUnread || !strings.Contains(out, "not read: "+full+": ") {
+		t.Errorf("content under an alias's tag: exit %d, want %d\n%s", code, ExitUnread, out)
 	}
 }
 

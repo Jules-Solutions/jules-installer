@@ -104,9 +104,15 @@ func plantStream(p, name string, data []byte) (bool, error) {
 	return true, os.WriteFile(verbatim(p)+":"+name, data, 0o600)
 }
 
+// tagAppAlias marks an app execution alias (IO_REPARSE_TAG_APPEXECLINK): the
+// empty files in WindowsApps with which Windows starts a Store app by name.
+// Every profile has dozens, and nothing but Windows writes them.
+const tagAppAlias = 0x8000001b
+
 // irregular says what an entry is that Go reports as irregular: a reparse
-// point that is no symlink. Only a junction (a mount point) is a link too. Any
-// other can hold content of its own, a OneDrive file for one.
+// point that is no symlink. A junction (a mount point) is a link too, and so
+// is an app alias with no content of its own. Any other can hold content, a
+// OneDrive file for one.
 func irregular(p string) (link bool, why string) {
 	name, err := windows.UTF16PtrFromString(verbatim(p))
 	if err != nil {
@@ -118,8 +124,11 @@ func irregular(p string) (link bool, why string) {
 		return false, "a reparse point of a kind that could not be read: " + err.Error()
 	}
 	defer windows.FindClose(h)
-	if d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && d.Reserved0 == windows.IO_REPARSE_TAG_MOUNT_POINT {
-		return true, ""
+	if d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		empty := d.FileSizeHigh == 0 && d.FileSizeLow == 0
+		if d.Reserved0 == windows.IO_REPARSE_TAG_MOUNT_POINT || d.Reserved0 == tagAppAlias && empty {
+			return true, ""
+		}
 	}
 	return false, fmt.Sprintf("a reparse point that is no link (tag 0x%08x), as OneDrive makes", d.Reserved0)
 }
