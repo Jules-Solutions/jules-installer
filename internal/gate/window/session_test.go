@@ -339,6 +339,9 @@ func TestNewHostWiring(t *testing.T) {
 	if h.Title != "Jules Fernwartung" || h.InstanceID != InstanceID || h.DataDir != dir {
 		t.Errorf("host %q %q %q", h.Title, h.InstanceID, h.DataDir)
 	}
+	if h.Text != s.Catalog.For(i18n.Sie) {
+		t.Errorf("the host's texts are %+v, want the catalog's Sie: the gate has not answered yet", h.Text)
+	}
 	if !strings.HasSuffix(dir, filepath.Join("JulesSolutions", "gate", "webview")) {
 		t.Errorf("data folder %s, want its own beside the installer's", dir)
 	}

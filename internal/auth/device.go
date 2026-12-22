@@ -124,7 +124,7 @@ func requestDeviceCode(authURL string) (*deviceCodeResponse, error) {
 
 	resp, err := nofollow.Client(nil, deviceRequestTimeout).Post(url, "application/json", nil) //nolint:noctx
 	if err != nil {
-		return nil, fmt.Errorf("POST device/code: %w", err)
+		return nil, fmt.Errorf("POST device/code: %w", nofollow.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -151,7 +151,7 @@ func pollDeviceToken(authURL, deviceCode string) (*deviceTokenResponse, error) {
 
 	resp, err := nofollow.Client(nil, deviceRequestTimeout).Get(url) //nolint:noctx
 	if err != nil {
-		return nil, fmt.Errorf("GET device/token: %w", err)
+		return nil, fmt.Errorf("GET device/token: %w", nofollow.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 

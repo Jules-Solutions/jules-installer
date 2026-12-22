@@ -253,7 +253,7 @@ func (c *Client) post(ctx context.Context, path string, body []byte, headers map
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("signin: %s: %w", path, err)
+		return nil, nil, fmt.Errorf("signin: %s: %w", path, nofollow.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))

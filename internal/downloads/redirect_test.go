@@ -2,9 +2,11 @@ package downloads
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +36,9 @@ func TestProfileRedirectsCarryNothing(t *testing.T) {
 			b, err := c.Profile(ctx(t), secret.New([]byte(key)))
 			if !errors.Is(err, nofollow.ErrRedirect) || b != nil {
 				t.Errorf("bundle %v, err %v; want ErrRedirect and no bundle", b, err)
+			}
+			if strings.Contains(fmt.Sprint(err), nofollowtest.Marker) {
+				t.Errorf("the error names the redirect's target: %v", err)
 			}
 			if n := len(el.Requests()); n != 0 || el.Carried(key) {
 				t.Errorf("%d requests reached Elsewhere, key carried %v", n, el.Carried(key))
