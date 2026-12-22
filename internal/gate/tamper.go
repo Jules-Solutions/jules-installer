@@ -106,4 +106,4 @@ func emptyAsNil(v any) any {
 // blocks less than it says, so each is in the text. The rule's state and its
 // remote addresses are the fingerprint's own fields.
 // Setup records the observed shape as the baseline; this is its expected text.
-const BlockRuleShape = "Inbound Block TCP 22 rport=Any profile=Any program=Any package=Any service=Any iftype=Any if=Any local=Any luser=Any ruser=Any rmachine=Any auth=NotRequired enc=NotRequired platform= owner= edge=Block"
+const BlockRuleShape = "Inbound Block TCP 22 rport=Any profile=Any program=Any package= service=Any iftype=Any if=Any local=Any luser=Any ruser=Any rmachine=Any auth=NotRequired enc=NotRequired platform= owner= edge=Block"

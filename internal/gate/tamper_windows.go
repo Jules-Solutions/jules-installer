@@ -370,7 +370,7 @@ func repairRuleScript(want Fingerprint) (string, error) {
 	}
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 if (Get-NetFirewallRule -Name '%[1]s' -ErrorAction SilentlyContinue) {
-  Set-NetFirewallRule -Name '%[1]s' -NewDisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemotePort Any -RemoteAddress @(%[3]s) -LocalAddress Any -Profile Any -Program Any -Package Any -Service Any -InterfaceAlias Any -InterfaceType Any -LocalUser Any -RemoteUser Any -RemoteMachine Any -Authentication NotRequired -Encryption NotRequired -Platform @() -Owner '' -EdgeTraversalPolicy Block -Enabled %[4]s
+  Set-NetFirewallRule -Name '%[1]s' -NewDisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemotePort Any -RemoteAddress @(%[3]s) -LocalAddress Any -Profile Any -Program Any -Package '' -Service Any -InterfaceAlias Any -InterfaceType Any -LocalUser Any -RemoteUser Any -RemoteMachine Any -Authentication NotRequired -Encryption NotRequired -Platform @() -Owner '' -EdgeTraversalPolicy Block -Enabled %[4]s
 } else {
   New-NetFirewallRule -Name '%[1]s' -DisplayName '%[2]s' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -RemoteAddress @(%[3]s) -Profile Any -Enabled %[4]s | Out-Null
 }

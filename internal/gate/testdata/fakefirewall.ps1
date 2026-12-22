@@ -59,7 +59,7 @@ function New-Fake($Given) {
     $r = [pscustomobject]@{
         Name = $Given['Name']; DisplayName = $Given['DisplayName']; Enabled = 'True'; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'
         Platform = @(); Owner = ''; EdgeTraversalPolicy = 'Block'; Protocol = 'Any'; LocalPort = 'Any'; RemotePort = 'Any'; LocalAddress = 'Any'
-        RemoteAddress = @('Any'); Program = 'Any'; Package = 'Any'; Service = 'Any'; InterfaceAlias = 'Any'; InterfaceType = 'Any'
+        RemoteAddress = @('Any'); Program = 'Any'; Package = ''; Service = 'Any'; InterfaceAlias = 'Any'; InterfaceType = 'Any'
         LocalUser = 'Any'; RemoteUser = 'Any'; RemoteMachine = 'Any'; Authentication = 'NotRequired'; Encryption = 'NotRequired'
     }
     Copy-Fake $r $Given

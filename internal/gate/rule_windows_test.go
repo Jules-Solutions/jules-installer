@@ -364,7 +364,7 @@ func plainRule(name, action string, port string) fakeRule {
 		"Name": name, "DisplayName": name, "Enabled": "True", "Direction": "Inbound", "Action": action, "Profile": "Any",
 		"Platform": []string{}, "Owner": "", "EdgeTraversalPolicy": "Block",
 		"Protocol": "TCP", "LocalPort": port, "RemotePort": "Any", "LocalAddress": "Any", "RemoteAddress": []string{"Any"},
-		"Program": "Any", "Package": "Any", "Service": "Any", "InterfaceAlias": "Any", "InterfaceType": "Any",
+		"Program": "Any", "Package": "", "Service": "Any", "InterfaceAlias": "Any", "InterfaceType": "Any",
 		"LocalUser": "Any", "RemoteUser": "Any", "RemoteMachine": "Any", "Authentication": "NotRequired", "Encryption": "NotRequired",
 	}
 }
@@ -594,13 +594,29 @@ func TestBlockRuleOnTheRunnersFirewall(t *testing.T) {
 		t.Error("Block(false) left the rule on")
 	}
 
-	// Narrowed in every way at once: each shows, and Repair takes the rule
-	// back to the recorded baseline in place.
-	run("Set-NetFirewallRule -Name '" + BlockRuleName + "' -Profile Domain -RemotePort 1 -RemoteAddress 192.0.2.1 -LocalAddress 192.0.2.2 -Program 'C:\\x.exe' -InterfaceType Wireless -LocalUser 'D:(A;;CC;;;S-1-5-19)' -Platform 6.0+")
-	drifted := observedRule(t, w)
-	t.Logf("narrowed: %+v", drifted)
-	if d := Compare(baseline, drifted); len(d) != 3 {
-		t.Errorf("narrowed: %d drifts, want block_enabled, rule_shape and rule_remote: %+v", len(d), d)
+	// Narrowed in one way after the other: each one Windows takes changes
+	// the reading, and Repair takes them all off again in place, back to the
+	// recorded baseline.
+	var steps []string
+	for _, n := range narrowings {
+		steps = append(steps, fmt.Sprintf("try { Set-NetFirewallRule -Name '%s' -%s '%s' -ErrorAction Stop; '%[2]s taken' } catch { '%[2]s refused: ' + ($_.Exception.Message -replace '\\s+', ' ') }\n", BlockRuleName, n.prop, n.value)+
+			fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
+	}
+	lines := strings.Split(strings.ReplaceAll(run(strings.Join(steps, "\n")), "\r", ""), "\n")
+	if len(lines) != 2*len(narrowings) {
+		t.Fatalf("%d lines, want two per narrowing:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for i, last := 0, baseline; i < len(narrowings); i++ {
+		r, err := parseRuleReading(lines[2*i+1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := Fingerprint{BlockEnabled: r.Enabled, RuleShape: r.Shape, RuleRemote: r.Remote, OtherPort22Rules: r.Others}
+		t.Logf("%s\n  %+v", lines[2*i], now)
+		if taken := strings.HasSuffix(lines[2*i], " taken"); taken != (len(Compare(last, now)) == 1) {
+			t.Errorf("%s: drift %+v", lines[2*i], Compare(last, now))
+		}
+		last = now
 	}
 	if err := w.repairRule(baseline); err != nil {
 		t.Fatalf("repair with the recorded baseline: %v", err)
