@@ -128,7 +128,7 @@ func TestNoKeyIntoATrackedFile(t *testing.T) {
 
 			for range 2 { // the second run is refused as well
 				_, err := WriteMCPConfigForTier(config.TierFull, vault, key, "")
-				if !errors.Is(err, ErrKeyInGit) || !strings.Contains(err.Error(), "git rm --cached .mcp.json") ||
+				if !errors.Is(err, ErrKeyInGit) || !strings.Contains(err.Error(), "git rm --cached .mcp.json") || !strings.Contains(err.Error(), "shared on purpose, leave it") ||
 					strings.Contains(err.Error(), "revoke the old one") != tc.hadKey || strings.Contains(err.Error(), "dck_") {
 					t.Fatalf("the user reads: %v", err)
 				}
@@ -162,8 +162,46 @@ func TestNoKeyIntoATrackedFile(t *testing.T) {
 	}
 }
 
+// He deleted the vault's folder to start again, and a bigger repository still holds its .mcp.json. The new vault gets no
+// repository of its own there: git would be asked in that one, and say that nothing holds the file.
+func TestNoKeyIntoABiggerRepository(t *testing.T) {
+	noGlobalGit(t)
+	const key = "dck_keep_me_out"
+	outer := t.TempDir()
+	vault := filepath.Join(outer, "V.Life")
+	if err := os.MkdirAll(vault, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vault, ".mcp.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, outer, "init", "-q")
+	gitIn(t, outer, "add", "-A")
+	gitIn(t, outer, "commit", "-qm", "first")
+	if err := os.RemoveAll(vault); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := scaffoldVault(vault, ScaffoldParams{VaultName: "V.Life", APIKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteMCPConfigForTier(config.TierFull, vault, key, ""); !errors.Is(err, ErrKeyInGit) {
+		t.Errorf("the bigger repository holds the file: %v", err)
+	}
+	gitIn(t, outer, "add", "-A")
+	gitIn(t, outer, "commit", "-qm", "an automatic backup")
+	if patch := gitIn(t, outer, "log", "-p", "--all"); strings.Contains(patch, key) || !strings.Contains(patch, "V.Life/CLAUDE.md") {
+		t.Errorf("the key is in a commit: %v; the vault's files are: %v", strings.Contains(patch, key), strings.Contains(patch, "V.Life/CLAUDE.md"))
+	}
+	for name, content := range tree(t, vault) {
+		if strings.Contains(content, key) {
+			t.Errorf("the key is in %s", name)
+		}
+	}
+}
+
 // git does not answer, for example because it is not installed, and the vault is a repository: a file that is there may
-// be in it. Without a repository, or without the file, there is nothing to be afraid of.
+// be in it, and one that is not there may be all the same. Without a repository there is nothing to be afraid of.
 func TestNoKeyWhenGitCannotSay(t *testing.T) {
 	noGlobalGit(t)
 	const file = "{\"mcpServers\": {}}"
@@ -172,8 +210,8 @@ func TestNoKeyWhenGitCannotSay(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner := filepath.Join(vault, "Inner.Life")
-	if _, err := WriteMCPConfigForTier(config.TierFull, inner, "dck_keep_me_out", ""); err != nil {
-		t.Errorf("a new file: %v", err)
+	if _, err := WriteMCPConfigForTier(config.TierFull, inner, "dck_keep_me_out", ""); !errors.Is(err, ErrKeyInGit) || isFile(filepath.Join(inner, ".mcp.json")) {
+		t.Errorf("a new file below it: %v", err)
 	}
 	path := filepath.Join(vault, ".mcp.json")
 	if err := os.WriteFile(path, []byte(file), 0o644); err != nil {

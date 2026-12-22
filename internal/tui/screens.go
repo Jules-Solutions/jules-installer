@@ -512,7 +512,7 @@ func renderDone(m Model) string {
 	for i, p := range problems {
 		limit := max(3, 6/len(problems))
 		if i == len(problems)-1 && errors.Is(m.mcpWriteErr, setup.ErrKeyInGit) {
-			limit = 6 // the steps to take, whole: this problem is the last one, and the vault's is not among the others
+			limit = 7 // the steps to take, whole: this problem is the last one, and the vault's is not among the others
 		}
 		sb.WriteString(wrapped("  "+errorStyle.Render("✗"), p, bodyStyle, m.width, limit))
 	}

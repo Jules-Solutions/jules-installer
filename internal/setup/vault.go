@@ -2,9 +2,7 @@
 package setup
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -475,22 +473,11 @@ node_modules/
 		return err
 	}
 
-	// Write .mcp.json — MCP server config, with the remote entry WriteMCPConfigForTier writes, from the same function:
-	// this scaffold write exists so a vault scaffolded without running WriteMCPConfigForTier (e.g. re-run after manual
-	// vault move) still has a usable MCP config.
-	//
-	// The file holds the key, so it is written only beside the .gitignore above, which names it. A .mcp.json or a
-	// .gitignore that was there is WriteMCPConfigForTier's to change: it merges, and asks git first.
-	mcpPath := filepath.Join(vaultPath, ".mcp.json")
-	if _, serr := os.Lstat(mcpPath); vault.has(".gitignore") && errors.Is(serr, fs.ErrNotExist) {
-		if err := mergeServers(mcpPath, map[string]any{remoteServerName: remoteEntry(p.MCPURL, p.APIKey)}, nil); err != nil {
-			return err
-		}
-		vault.made = append(vault.made, mcpPath)
-	}
+	// No .mcp.json: it holds the key, and WriteMCPConfigForTier, the one writer, asks git first.
 
-	// Init git repo.
-	if hasGit() {
+	// Init git repo, unless the vault lies in one: a bigger repository may hold files of a vault that was here before, and
+	// with a new one in the vault nobody would ask it (refuseTracked).
+	if hasGit() && !inRepository(filepath.Dir(vaultPath)) {
 		cmd := exec.Command("git", "init", vaultPath)
 		_ = cmd.Run() // best-effort
 	}

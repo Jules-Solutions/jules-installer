@@ -59,9 +59,6 @@ func (n *newFiles) file(name, content string) error {
 	return err
 }
 
-// has reports whether root/name was created here.
-func (n *newFiles) has(name string) bool { return slices.Contains(n.made, filepath.Join(n.root, name)) }
-
 // undo removes what was created, the last first. A folder somebody else has put something into stays.
 func (n *newFiles) undo() {
 	for _, path := range slices.Backward(n.made) {

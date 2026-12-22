@@ -177,16 +177,20 @@ func TestTheVaultGoesInAroundHisFiles(t *testing.T) {
 	}
 }
 
-// Beside a .gitignore of his, which does not name it, the scaffold writes no file with the key.
-func TestNoKeyBesideHisGitignore(t *testing.T) {
+// The scaffold writes the key nowhere: the MCP step does, after it has asked git, and only when the user wants it.
+func TestTheScaffoldWritesNoKey(t *testing.T) {
 	t.Setenv("PATH", "")
-	dir := hisFolder(t, map[string]string{".gitignore": his[".gitignore"]})
-	if _, err := DownloadVaultWithParams(dir, ScaffoldParams{APIKey: "dck_newfiles"}); err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range tree(t, dir) {
-		if strings.Contains(content, "dck_newfiles") {
-			t.Errorf("%s holds the key, and git does not ignore it", name)
+	for name, dir := range map[string]string{
+		"a new vault":    filepath.Join(t.TempDir(), "New.Life"),
+		"his .gitignore": hisFolder(t, map[string]string{".gitignore": his[".gitignore"]}),
+	} {
+		if _, err := DownloadVaultWithParams(dir, ScaffoldParams{APIKey: "dck_newfiles"}); err != nil {
+			t.Fatal(err)
+		}
+		for file, content := range tree(t, dir) {
+			if strings.Contains(content, "dck_newfiles") || file == ".mcp.json" {
+				t.Errorf("%s: the scaffold wrote %s: %q", name, file, content)
+			}
 		}
 	}
 }

@@ -65,26 +65,24 @@ var ErrKeyInGit = errors.New("your API key must not go into the vault's git repo
 
 // refuseTracked is an ErrKeyInGit that says what to do when git would commit the vault's .mcp.json although .gitignore
 // names it: the file is in the repository already, on purpose or from v0.4.0. A vault with an automatic backup would
-// have the key in its history before anybody read a warning. A git that cannot answer for a file that is in a
-// repository counts as a yes. The history is the user's: nothing is changed there.
+// have the key in its history before anybody read a warning. A git that cannot answer inside a repository counts as a
+// yes, also when the file is not on the disk: git may hold it all the same. The history is the user's: nothing is
+// changed there.
 func refuseTracked(vault string) error {
 	path := filepath.Join(vault, ".mcp.json")
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		path = p // the file mergeServers writes
 	}
-	old, err := os.ReadFile(path)
-	missing := errors.Is(err, fs.ErrNotExist)
 	switch code := checkIgnore(path); {
-	case code == 0:
-		return nil
-	case code != 1 && (missing || !inRepository(filepath.Dir(path))):
+	case code == 0, code != 1 && !inRepository(filepath.Dir(path)):
 		return nil
 	case code != 1:
 		return fmt.Errorf("%w, and git cannot say whether it holds .mcp.json. Check that \"git status\" works in the vault's "+
 			"folder, and run the installer again", ErrKeyInGit)
 	}
-	msg := "it holds .mcp.json. In the vault's folder run \"git rm --cached .mcp.json\", commit, and run the installer again"
-	if bytes.Contains(old, []byte("dck_")) {
+	msg := "it holds .mcp.json. If the file is shared on purpose, leave it. If not, run \"git rm --cached .mcp.json\" in the " +
+		"vault's folder, commit, and run the installer again"
+	if old, _ := os.ReadFile(path); bytes.Contains(old, []byte("dck_")) {
 		msg += ". There is an API key in the file already: create a new one and revoke the old one"
 	}
 	return fmt.Errorf("%w: %s", ErrKeyInGit, msg)
@@ -92,6 +90,9 @@ func refuseTracked(vault string) error {
 
 // inRepository looks for a .git in dir and above it, for the case that git itself does not answer.
 func inRepository(dir string) bool {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
 	for {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 			return true
