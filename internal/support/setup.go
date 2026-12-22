@@ -582,7 +582,10 @@ func (r *setupRun) hostKeys() (bool, error) {
 	if err := r.m.PrepareSSHDir(); err != nil {
 		return false, err
 	}
-	changed := false
+	changed, err := r.clearHalfWritten()
+	if err != nil {
+		return changed, err
+	}
 	if _, exists, err := r.m.SSHFile(SshdConfigFile); err != nil {
 		return false, err
 	} else if !exists {
@@ -613,6 +616,24 @@ func (r *setupRun) hostKeys() (bool, error) {
 		}
 	}
 	return changed, r.sshdStopped()
+}
+
+// clearHalfWritten takes away what a setup or a removal before this one was still writing in %ProgramData%\ssh.
+func (r *setupRun) clearHalfWritten() (changed bool, err error) {
+	names, _, err := r.m.SSHDir()
+	if err != nil {
+		return false, err
+	}
+	for _, n := range names {
+		if r.rec.SSHDirBefore == nil || !r.rec.SSHDirBefore.halfWritten(n) {
+			continue
+		}
+		if err := r.m.RemoveFromSSHDir(n); err != nil {
+			return changed, fmt.Errorf("%s: %w", n, err)
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 func (r *setupRun) sshdStopped() error {

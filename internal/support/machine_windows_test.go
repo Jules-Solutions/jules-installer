@@ -289,6 +289,39 @@ func TestFirewallScripts(t *testing.T) {
 	}
 }
 
+// Every firewall command names its module first, and nothing else does: without it the first command after a start
+// searches all of PowerShell's module folders.
+func TestFirewallCommandsNameTheirModule(t *testing.T) {
+	block, err := createBlockRuleScript()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := gate.RuleReadScript(gate.BlockRuleName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	others, err := gate.OtherPort22Script(gate.BlockRuleName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{block, read, others, gate.FirewallOffScript, ruleEnabledScript(OpenSSHRule, true)} {
+		if got := withModule(s); got != "Import-Module NetSecurity\n"+s {
+			t.Errorf("the module is not named first:\n%s", got)
+		}
+	}
+	for _, s := range []string{"Get-WindowsCapability -Online", "Get-ScheduledTask"} {
+		if got := withModule(s); got != s {
+			t.Errorf("%s became %s", s, got)
+		}
+	}
+	// no command here loads the module by itself: it is there because ps named it, or it is not there
+	for text, want := range map[string]string{"# Get-NetFirewallRule\n": "loaded: NetSecurity", "": "loaded:"} {
+		if out, err := ps(psRead, text+`"loaded: $((Get-Module NetSecurity).Name)"`); err != nil || lastLine(out) != want {
+			t.Errorf("%q: %q %v, want %q", text, out, err, want)
+		}
+	}
+}
+
 // Windows' answers, read as Windows gives them.
 func TestParseFirewallAnswers(t *testing.T) {
 	r, err := parseRule(`{"exists":true,"enabled":true,"shape":"x","remote":["100.64.0.0/255.192.0.0","fd7a:115c:a1e0::/48"]}`)

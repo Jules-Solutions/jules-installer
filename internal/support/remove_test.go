@@ -553,3 +553,61 @@ func TestALeftStandInOfTheBlockRuleGoes(t *testing.T) {
 		t.Errorf("removal %v\nbefore:\n%s\nafter:\n%s", reps, before, f.state())
 	}
 }
+
+// A setup that is ended while it writes in %ProgramData%\ssh leaves the half-written file: seen on a real machine, where
+// the kill fell between the write and the rename. The next setup takes it away, and so does the removal; what lay there
+// before setup, and what is not setup's, stays.
+func TestHalfWrittenSSHFilesGo(t *testing.T) {
+	ours := []string{SshdConfigFile + ".jules-new", SupportKeysFile + ".jules-new"}
+	keygen := []string{"ssh_host_rsa_key.Ab12Cd34Ef", "ssh_host_rsa_key.pub.Zz98Yy76Xx"}
+	for name, pc := range pcs {
+		t.Run(name, func(t *testing.T) {
+			f := pc(t)
+			hadDir := f.sshDir
+			_, herKeys := f.sshFiles[HostKeyFile]
+			left, hers := append(slices.Clone(ours), keygen...), []string{"sshd_config.bak", "sshd_config.jules-new2"}
+			if herKeys { // ssh-keygen never ran for setup here: such a name is a copy of hers
+				left, hers = ours, append(hers, keygen...)
+			}
+			plant := func(names []string) {
+				for _, n := range names {
+					f.sshFiles[n] = []byte("half")
+				}
+			}
+			there := func(names []string) (n int) {
+				for _, x := range names {
+					if _, ok := f.sshFiles[x]; ok {
+						n++
+					}
+				}
+				return n
+			}
+			if hadDir {
+				f.sshFiles["ssh_host_rsa_key.backup2025"] = []byte("hers, from before")
+			}
+			before := f.state()
+			if _, err := runSetup(t, f, setupArgs()); err != nil {
+				t.Fatal(err)
+			}
+			plant(left)
+			plant(hers)
+			if _, err := runSetup(t, f, setupArgs()); err != nil {
+				t.Fatalf("setup again: %v", err)
+			}
+			if there(left) != 0 || there(hers) != len(hers) {
+				t.Errorf("after the setup: %d of %v, %d of her %v", there(left), left, there(hers), hers)
+			}
+			plant(left)
+			if reps, _ := runRemoval(t, f); anyFailed(reps) || there(left) != 0 || there(hers) != len(hers) {
+				t.Errorf("removal %v: %d of %v, %d of her %v", reps, there(left), left, there(hers), hers)
+			}
+			for _, n := range hers {
+				delete(f.sshFiles, n)
+			}
+			f.sshDir = hadDir // her files kept the folder
+			if after := f.state(); after != before {
+				t.Errorf("not as before\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}

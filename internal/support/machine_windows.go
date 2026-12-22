@@ -88,6 +88,15 @@ const drainWait = 15 * time.Second
 // console's OEM code page (850 on a German Windows), and a name such as «Jules Fernwartung Wächter» comes back garbled.
 const psHead = "$ProgressPreference = 'SilentlyContinue'\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\n"
 
+// withModule names the firewall's module before the first of its commands. Without it, the first such command after a
+// start makes PowerShell search all its module folders: 25 to 27 s on a fresh Windows 11, against 3 s with it.
+func withModule(script string) string {
+	if !strings.Contains(script, "-NetFirewall") {
+		return script
+	}
+	return "Import-Module NetSecurity\n" + script
+}
+
 // ps runs one inline command and returns its output.
 func ps(timeout time.Duration, script string) (string, error) {
 	exe, err := winMachine{}.PowerShell()
@@ -99,7 +108,7 @@ func ps(timeout time.Duration, script string) (string, error) {
 	// Progress records off: without a console, PowerShell writes them to stderr as CLIXML ("Preparing modules for
 	// first use" on a fresh machine).
 	cmd := exec.CommandContext(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
-		EncodeCommand(psHead+script))
+		EncodeCommand(psHead+withModule(script)))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = drainWait
 	// The answer is stdout alone; stderr (errors, warnings, any CLIXML) only explains a failure.
@@ -614,7 +623,7 @@ func (winMachine) SSHFile(name string) ([]byte, bool, error) {
 // never exists at p with another DACL. Both the bytes and the rename are on the disk when it returns: setup's record
 // must survive a power cut in the step it announces.
 func writeAtomic(p string, b []byte, sddl string) error {
-	tmp := p + ".jules-new"
+	tmp := p + newSuffix
 	if err := writeSynced(tmp, b); err != nil {
 		os.Remove(tmp)
 		return err
@@ -757,7 +766,7 @@ func (winMachine) HostKeysExist() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = os.Stat(filepath.Join(filepath.Dir(p), "ssh_host_ed25519_key"))
+	_, err = os.Stat(filepath.Join(filepath.Dir(p), HostKeyFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}

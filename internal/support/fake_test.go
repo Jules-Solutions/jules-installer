@@ -93,6 +93,7 @@ type fake struct {
 	key          string // the support key blob setup runs with, generated once per fake
 	asked        int    // how often the running gate was asked since its start: its watch is healthy from the second time
 	granted      bool   // the running gate has opened
+	keygens      int    // how often ssh-keygen ran: each run has temporary names of its own
 
 	herFiles map[string][]string // profile -> files in her gate folder
 	herInUse map[string]bool     // profiles whose window is open
@@ -101,7 +102,7 @@ type fake struct {
 
 const (
 	notInstalled = "NotPresent"
-	hostKeyFile1 = "ssh_host_ed25519_key"
+	hostKeyFile1 = HostKeyFile
 )
 
 func newFake(t *testing.T) *fake {
@@ -395,7 +396,12 @@ func (f *fake) SSHFile(name string) ([]byte, bool, error) {
 }
 
 func (f *fake) WriteSSHFile(name string, b []byte, adminOnly bool) error {
-	if err := f.hit("WriteSSHFile " + name); err != nil || f.lies("WriteSSHFile "+name) {
+	if f.sshDir {
+		f.sshFiles[name+newSuffix] = b[:len(b)/2] // there until it is renamed: a power cut leaves it
+	}
+	err := f.hit("WriteSSHFile " + name)
+	delete(f.sshFiles, name+newSuffix)
+	if err != nil || f.lies("WriteSSHFile "+name) {
 		return err
 	}
 	if !f.sshDir {
@@ -495,7 +501,12 @@ func (f *fake) HostKeysExist() (bool, error) {
 }
 
 func (f *fake) MakeHostKeys() error {
-	if err := f.hit("MakeHostKeys"); err != nil || f.lies("MakeHostKeys") {
+	f.keygens++
+	writing := fmt.Sprintf("%s.Ab%08d", hostKeyFile1, f.keygens) // as WriteSSHFile: a power cut leaves it
+	f.sshFiles[writing] = nil
+	err := f.hit("MakeHostKeys")
+	delete(f.sshFiles, writing)
+	if err != nil || f.lies("MakeHostKeys") {
 		return err
 	}
 	f.sshFiles[hostKeyFile1] = []byte("a host key")

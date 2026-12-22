@@ -199,6 +199,13 @@ $p.WaitForExit()
 $mid = Get-State
 Check 'the account was there when the setup was killed' $there $null
 Check 'sshd is stopped and cannot start' ($mid.sshd -match '^Stopped, Disabled') $mid.sshd
+# The kill can also fall into a write (it did, in run 51066265782) or into ssh-keygen's. What that leaves is put there
+# now, so that the removal meets it whatever the moment of the kill was. Where she had host keys, ssh-keygen never runs.
+$half = @('sshd_config.jules-new', 'jules_support_authorized_keys.jules-new')
+if ($before.sshFiles -notmatch 'ssh_host_ed25519_key') { $half += 'ssh_host_rsa_key.Ab12Cd34Ef', 'ssh_host_rsa_key.pub.Zz98Yy76Xx' }
+$null = New-Item -ItemType Directory -Force $sshDir
+foreach ($n in $half) { [IO.File]::WriteAllText((Join-Path $sshDir $n), 'half') }
+Write-Host "       in ${sshDir}: $((Get-State).sshFiles)"
 $r = Invoke-Plan support-entfernen
 $diff = Compare-State $before (Get-State)
 Check 'the removal finishes, and the PC is as before' ($r.Code -eq 0 -and $diff.Count -eq 0) $diff

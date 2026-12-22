@@ -697,7 +697,9 @@ func (r *removeRun) sshFiles() (changed bool, err error) {
 		}
 		for _, n := range all {
 			ours := false
-			if !containsFold(before.Names, n) {
+			if before.halfWritten(n) {
+				ours = true
+			} else if !containsFold(before.Names, n) {
 				if ours, err = r.broughtSSHFile(n); err != nil {
 					return nil, 0, false, fmt.Errorf("%s: %w", n, err)
 				}
