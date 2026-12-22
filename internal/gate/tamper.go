@@ -21,7 +21,7 @@ type Fingerprint struct {
 	BlockEnabled        bool     `json:"block_enabled"`         // the block rule; expected: enabled exactly while the gate is zu
 	RuleShape           string   `json:"rule_shape"`            // the block rule's whole shape; expected BlockRuleShape
 	RuleRemote          []string `json:"rule_remote"`           // the block rule's remote addresses: 100.64.0.0/10 and fd7a:115c:a1e0::/48 (until P16)
-	OtherPort22Rules    []string `json:"other_port22_rules"`    // other enabled inbound ALLOW rules for TCP 22, Tailscale-In never counted, and a stand-in that Repair left behind; expected none
+	OtherPort22Rules    []string `json:"other_port22_rules"`    // other enabled inbound ALLOW rules for TCP 22, Tailscale-In never counted; expected none
 	DefaultShell        string   `json:"default_shell"`         // HKLM\SOFTWARE\OpenSSH DefaultShell
 	EventChannelEnabled bool     `json:"event_channel_enabled"` // OpenSSH/Operational logs (the session witness); expected true
 	GuardTaskSHA256     string   `json:"guard_task_sha256"`     // the guard task's XML; "" when absent
@@ -109,3 +109,9 @@ func emptyAsNil(v any) any {
 // addresses are the fingerprint's own fields.
 // Setup records the observed shape as the baseline; this is its expected text.
 const BlockRuleShape = "Inbound Block TCP 22 rport=Any profile=Any program=Any package= service=Any iftype=Any if=Any local=Any luser=Any ruser=Any rmachine=Any auth=NotRequired enc=NotRequired platform= owner= edge=Block dyn=Any appid= pfn= keywords="
+
+// StandInLeft follows the shape while the stand-in of an interrupted Repair
+// is still there. It keeps the port shut while the gate is open, and only
+// Repair takes it away, so it is a drift of the block rule and not one of her
+// own rules, which Repair never changes.
+const StandInLeft = " stand-in=left"
