@@ -207,6 +207,8 @@ foreach ($u in 'jules-support', $her) {
 }
 $sddl = (Get-Acl "$sshDir\jules_support_authorized_keys").Sddl
 Check 'the key file belongs to the Administrators, and only they and SYSTEM are in it' ($sddl -match '^O:BA' -and $sddl -match 'D:P' -and @([regex]::Matches($sddl, ';;;([^)]+)\)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notin 'SY', 'BA' }).Count -eq 0) $sddl
+$strangers = @(Get-ChildItem $sshDir, $gateDir -Recurse -Force -File | Where-Object { $_.Name -ne 'ssh_known_hosts' } | ForEach-Object { [pscustomobject]@{ File = $_.FullName; Owner = (Get-Acl $_.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value } } | Where-Object { $_.Owner -notin 'S-1-5-18', 'S-1-5-32-544' })
+Check 'every file in both folders belongs to the Administrators or SYSTEM' ($strangers.Count -eq 0) $strangers
 $folder = Get-TaskFolder $guardFolder
 Check 'the guard lies in a folder for administrators only' ($folder.GetSecurityDescriptor(4) -notmatch ';;;(AU|BU|WD|IU)\)') $folder.GetSecurityDescriptor(4)
 Start-ScheduledTask -TaskPath "$guardFolder\" -TaskName $guardName

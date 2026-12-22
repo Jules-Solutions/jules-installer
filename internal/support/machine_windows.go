@@ -66,6 +66,7 @@ const (
 	userListKey      = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList`
 	openSSHKey       = `SOFTWARE\OpenSSH`
 	adminOnlySDDL    = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	publicKeySDDL    = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;AU)" // every signed-in user may read it
 	gateDirSDDL      = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 	// sshDirSDDL is the DACL Windows' own OpenSSH gives %ProgramData%\ssh: every user may read, only SYSTEM and the
 	// Administrators may write.
@@ -771,12 +772,12 @@ func (winMachine) StockSshdConfig() ([]byte, error) {
 	return os.ReadFile(filepath.Join(filepath.Dir(exe), "sshd_config_default"))
 }
 
-// hostKeyFile: a private host key as ssh-keygen -A names it.
-var hostKeyFile = regexp.MustCompile(`^ssh_host_[a-z0-9]+_key$`)
+// hostKeyFile: a host key as ssh-keygen -A names it, or its public half.
+var hostKeyFile = regexp.MustCompile(`^ssh_host_[a-z0-9]+_key(\.pub)?$`)
 
 // MakeHostKeys runs ssh-keygen -A, which is what sshd's own first start runs, without the service and so without a
-// port. The keys then get the owner and the DACL sshd asks of a private key: made by an elevated administrator, they
-// would belong to that person.
+// port. Each file then gets the Administrators as its owner: ssh-keygen gives it to the person who runs it, and sshd
+// refuses such a private key, as setup's own check of the folder refuses either half.
 func (winMachine) MakeHostKeys() error {
 	exe, err := sshdExe()
 	if err != nil {
@@ -794,10 +795,15 @@ func (winMachine) MakeHostKeys() error {
 		return err
 	}
 	for _, e := range entries {
-		if hostKeyFile.MatchString(e.Name()) {
-			if err := setSDDL(filepath.Join(dir, e.Name()), adminOnlySDDL); err != nil {
-				return err
-			}
+		if !hostKeyFile.MatchString(e.Name()) {
+			continue
+		}
+		sddl := adminOnlySDDL
+		if strings.HasSuffix(e.Name(), ".pub") {
+			sddl = publicKeySDDL
+		}
+		if err := setSDDL(filepath.Join(dir, e.Name()), sddl); err != nil {
+			return err
 		}
 	}
 	return nil
