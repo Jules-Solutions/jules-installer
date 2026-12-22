@@ -7,7 +7,15 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/nofollow"
 )
+
+// The device code is redeemed for her key, and an answer from another host
+// could hand the installer a key or a code that is not hers: neither request
+// follows a redirect (internal/nofollow), and each is bounded like the paste
+// path's.
+const deviceRequestTimeout = 10 * time.Second
 
 // deviceCodeResponse is returned by POST /api/auth/device/code.
 type deviceCodeResponse struct {
@@ -114,7 +122,7 @@ func deviceFlow(authURL string, progressFn DeviceFlowProgressFunc) (string, erro
 func requestDeviceCode(authURL string) (*deviceCodeResponse, error) {
 	url := strings.TrimRight(authURL, "/") + "/api/auth/device/code"
 
-	resp, err := http.Post(url, "application/json", nil) //nolint:noctx
+	resp, err := nofollow.Client(nil, deviceRequestTimeout).Post(url, "application/json", nil) //nolint:noctx
 	if err != nil {
 		return nil, fmt.Errorf("POST device/code: %w", err)
 	}
@@ -141,7 +149,7 @@ func pollDeviceToken(authURL, deviceCode string) (*deviceTokenResponse, error) {
 	url := fmt.Sprintf("%s/api/auth/device/token?device_code=%s",
 		strings.TrimRight(authURL, "/"), deviceCode)
 
-	resp, err := http.Get(url) //nolint:noctx
+	resp, err := nofollow.Client(nil, deviceRequestTimeout).Get(url) //nolint:noctx
 	if err != nil {
 		return nil, fmt.Errorf("GET device/token: %w", err)
 	}
