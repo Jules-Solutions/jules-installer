@@ -32,6 +32,22 @@ func runCmd(args ...string) (string, error) {
 	return string(b), err
 }
 
+// longName spells out the short (8.3) names in p: the CI runner's temp folder is C:\Users\RUNNER~1\..., and Windows
+// answers with the long one.
+func longName(t *testing.T, p string) string {
+	t.Helper()
+	in, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil {
+		t.Fatalf("the long name of %s: %v", p, err)
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
 // The real removal of her gate folder: everything in it goes, and a link inside it is removed without touching what
 // it points to (a program running as her could point it at a folder only an administrator may change).
 func TestRemoveTreeNeverFollowsALink(t *testing.T) {
@@ -112,7 +128,7 @@ func TestShortcutStartsMinimized(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := readShortcut(p)
-	if err != nil || !st.Exists || !strings.EqualFold(st.Target, target) || st.Args != shortcutArgs || st.ShowCmd != ShortcutShowCmd {
+	if err != nil || !st.Exists || !strings.EqualFold(longName(t, st.Target), longName(t, target)) || st.Args != shortcutArgs || st.ShowCmd != ShortcutShowCmd {
 		t.Fatalf("read back %+v (%v)", st, err)
 	}
 	b, err := os.ReadFile(p)
