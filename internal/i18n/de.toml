@@ -1475,6 +1475,10 @@ sie = "Auf diesem PC ist schon ein eigener SSH-Dienst in Betrieb. Darum ist die 
 du = "Der Ordner für die Einstellungen des SSH-Diensts lässt sich von anderen Programmen verändern. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
 sie = "Der Ordner für die Einstellungen des SSH-Diensts lässt sich von anderen Programmen verändern. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
 
+[engine.support.abgelehnt.ssh_einstellung]
+du = "Der SSH-Dienst auf diesem PC hat eine eigene Einstellung, die sich mit der Fernwartung nicht verträgt: {zeile}. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
+sie = "Der SSH-Dienst auf diesem PC hat eine eigene Einstellung, die sich mit der Fernwartung nicht verträgt: {zeile}. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."
+
 [engine.support.abgelehnt.firewall_aus]
 du = "Die Firewall von Windows ist ausgeschaltet. Ohne sie bliebe der Zugang nicht sicher zu. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Ruf Jules an."
 sie = "Die Firewall von Windows ist ausgeschaltet. Ohne sie bliebe der Zugang nicht sicher zu. Darum ist die Fernwartung nicht eingerichtet und nichts verändert. Rufen Sie Jules an."

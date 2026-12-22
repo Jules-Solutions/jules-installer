@@ -111,7 +111,7 @@ func TestApplyHeadWithoutAMatchBlock(t *testing.T) {
 func TestCheckSupportEffective(t *testing.T) {
 	good := "port 22\nallowusers jules-support\npubkeyauthentication yes\npasswordauthentication no\n" +
 		"kbdinteractiveauthentication no\ndisableforwarding yes\nauthorizedkeysfile __PROGRAMDATA__/ssh/jules_support_authorized_keys\n"
-	if err := CheckSupportEffective(ParseEffective(good)); err != nil {
+	if err := CheckSupportEffective(ParseEffective(good), "administratoren"); err != nil {
 		t.Fatalf("permit: %v", err)
 	}
 	for name, bad := range map[string]string{
@@ -122,9 +122,26 @@ func TestCheckSupportEffective(t *testing.T) {
 		"a second key file":        strings.Replace(good, "jules_support_authorized_keys", "jules_support_authorized_keys .ssh/authorized_keys", 1),
 		"another user allowed":     strings.Replace(good, "allowusers jules-support", "allowusers jules-support anna", 1),
 		"AllowUsers missing":       strings.Replace(good, "allowusers jules-support\n", "", 1),
+		"another port":             strings.Replace(good, "port 22", "port 2222", 1),
+		"a second port":            good + "port 2222\n",
+		"an address on a port":     good + "listenaddress 0.0.0.0:2222\n",
+		"a certificate authority":  good + "trustedusercakeys C:/ca.pub\n",
+		"a key command":            good + "authorizedkeyscommand C:/keys.exe\n",
+		"a forced command":         good + "forcecommand C:/x.exe\n",
+		"jules-support denied":     good + "denyusers jules-support\n",
+		"empty passwords":          good + "permitemptypasswords yes\n",
+		"groups without his":       good + "allowgroups helpdesk\n",
 	} {
-		if err := CheckSupportEffective(ParseEffective(bad)); err == nil {
+		if err := CheckSupportEffective(ParseEffective(bad), "administratoren"); err == nil {
 			t.Errorf("%s is accepted", name)
+		}
+	}
+	// what Windows Server 2025 answers with its own settings (read on GitHub's machine), and a German group name
+	stock := "listenaddress 0.0.0.0:22\nlistenaddress [::]:22\nhostbasedauthentication no\ngssapiauthentication no\npermitemptypasswords no\n" +
+		"forcecommand none\nchrootdirectory none\ntrustedusercakeys none\nauthorizedprincipalsfile none\nauthorizedkeyscommand none\nauthorizedprincipalscommand none\n"
+	for _, groups := range []string{"", "allowgroups administrators\nallowgroups openssh users\n", "allowgroups Administratoren\n"} {
+		if err := CheckSupportEffective(ParseEffective(good+stock+groups), "administratoren"); err != nil {
+			t.Errorf("permit with %q: %v", groups, err)
 		}
 	}
 	her := ParseEffective("allowusers jules-support\npasswordauthentication no\n")
@@ -203,17 +220,32 @@ func TestEmittedKeysAreInTheCatalog(t *testing.T) {
 		}
 	}
 	for _, k := range RefusedKeys {
-		l := (&Refused{Key: k, Args: map[string]string{"regel": "My SSH"}}).Line()
-		if k != "firewall_regel" {
-			l.Args = nil // no other refusal names anything
+		l := (&Refused{Key: k}).Line()
+		if arg := map[string]string{"firewall_regel": "regel", "ssh_einstellung": "zeile"}[k]; arg != "" {
+			l.Args = map[string]string{arg: "My SSH"} // the two that name something
 		}
 		for _, a := range []i18n.Address{i18n.Du, i18n.Sie} {
-			if text, err := c.For(a).EngineText(l.ID, i18n.Key(l.TextKey), l.Args); err != nil || strings.Contains(fmt.Sprint(text), "My SSH") != (k == "firewall_regel") {
+			if text, err := c.For(a).EngineText(l.ID, i18n.Key(l.TextKey), l.Args); err != nil || strings.Contains(fmt.Sprint(text), "My SSH") != (l.Args != nil) {
 				t.Errorf("%s (%s): %q %v", k, a, text, err)
 			}
 		}
 	}
 	if c.EngineKeyKnown(i18n.Key("engine.support.nicht_da.eingerichtet")) {
 		t.Error("control: an unknown key is known")
+	}
+}
+
+// A setting of the PC's own that does not go with the support is found in the file, before anything changes.
+func TestForeignSetting(t *testing.T) {
+	for _, ok := range []string{stockSshdConfig, "", "Port 22\nListenAddress 0.0.0.0\nListenAddress ::\nListenAddress [::]:22\n", "#Port 2222\nTrustedUserCAKeys none\nAllowGroups administrators \"openssh users\"\n"} {
+		if got := ForeignSetting([]byte(ok)); got != "" {
+			t.Errorf("%q is refused for %q", ok, got)
+		}
+	}
+	for _, bad := range []string{"Port 2222", "port=2222", "Port \"2222\"", "ListenAddress 0.0.0.0:2222", "ListenAddress [::]:2222", "TrustedUserCAKeys C:/ca.pub",
+		"  AuthorizedKeysCommand C:/keys.exe", "ForceCommand x", "DenyUsers anna", "ChrootDirectory C:/x"} {
+		if got := ForeignSetting([]byte(stockSshdConfig + bad + "\r\n")); got != strings.TrimSpace(bad) {
+			t.Errorf("%q: %q", bad, got)
+		}
 	}
 }

@@ -157,7 +157,7 @@ type Refused struct {
 }
 
 // RefusedKeys are every Refused.Key there is; a test holds each against the catalog.
-var RefusedKeys = []string{"konto", "kontoname", "ssh_laeuft", "ssh_ordner", "firewall_aus", "firewall_regel"}
+var RefusedKeys = []string{"konto", "kontoname", "ssh_laeuft", "ssh_ordner", "ssh_einstellung", "firewall_aus", "firewall_regel"}
 
 func (r *Refused) Error() string {
 	return "support is not set up on this PC, nothing was changed: " + r.Why
@@ -196,6 +196,13 @@ func preflight(m Machine, c elevate.Context) error {
 	}
 	if err := m.CheckSSHDir(); err != nil {
 		return &Refused{Key: "ssh_ordner", Why: `%ProgramData%\ssh cannot be trusted: ` + err.Error()}
+	}
+	cfg, _, err := m.SSHFile(SshdConfigFile)
+	if err != nil {
+		return err
+	}
+	if line := ForeignSetting(cfg); line != "" {
+		return &Refused{Key: "ssh_einstellung", Args: map[string]string{"zeile": line}, Why: "this PC's own sshd_config has a setting that does not go with the support: " + line}
 	}
 	off, err := m.FirewallOff()
 	if err != nil {
@@ -732,12 +739,16 @@ func (r *setupRun) effective() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	group, err := r.m.AdminGroupName()
+	if err != nil {
+		return false, err
+	}
 	for _, addr := range ConnectionAddrs {
 		e, err := r.m.SshdEffective(SupportUser, addr)
 		if err != nil {
 			return false, err
 		}
-		if err := CheckSupportEffective(e); err != nil {
+		if err := CheckSupportEffective(e, group); err != nil {
 			return false, fmt.Errorf("from %s: %w", addr, err)
 		}
 		if e, err = r.m.SshdEffective(her, addr); err != nil {

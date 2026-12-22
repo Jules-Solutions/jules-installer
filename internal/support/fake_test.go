@@ -505,7 +505,7 @@ func (f *fake) SshdEffective(user, addr string) (Effective, error) {
 	if user == SupportUser {
 		akf = "__PROGRAMDATA__/ssh/" + SupportKeysFile
 	}
-	e := ParseEffective("port 22\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\nallowusers " + SupportUser + "\npubkeyauthentication yes\npasswordauthentication no\n" +
+	e := ParseEffective("port 22\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\nallowgroups administrators\nallowgroups openssh users\nallowusers " + SupportUser + "\npubkeyauthentication yes\npasswordauthentication no\n" +
 		"kbdinteractiveauthentication no\ndisableforwarding yes\ntrustedusercakeys none\nauthorizedkeyscommand none\nauthorizedkeysfile " + akf + "\n")
 	if f.effective != nil {
 		f.effective(user, addr, e)

@@ -3,7 +3,9 @@ package support
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -151,11 +153,46 @@ func CheckSSHUserName(name string) error {
 	return nil
 }
 
+// foreignKeywords are settings of a PC's own sshd_config that do not go with the support: a certificate authority or a
+// key command would be a second key to the account, the others would change who gets in or what runs.
+var foreignKeywords = []string{"trustedusercakeys", "authorizedkeyscommand", "authorizedprincipalsfile",
+	"authorizedprincipalscommand", "forcecommand", "chrootdirectory", "denyusers", "denygroups"}
+
+// ForeignSetting returns the first line of a PC's own sshd_config that does not go with the support: another port, or
+// one of foreignKeywords. It reads the file, so a PC can be refused before anything on it changes; what sshd makes of
+// the whole, included files among it, is CheckSupportEffective's.
+func ForeignSetting(cfg []byte) string {
+	for _, l := range strings.Split(strings.ReplaceAll(string(cfg), "\r\n", "\n"), "\n") {
+		f := strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' || r == '=' || r == '"' })
+		if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		k, v := strings.ToLower(f[0]), strings.ToLower(f[1])
+		switch {
+		case k == "port" && v != "22",
+			k == "listenaddress" && listenPort(v) != "22",
+			slices.Contains(foreignKeywords, k) && v != "none":
+			return strings.TrimSpace(l)
+		}
+	}
+	return ""
+}
+
+// listenPort is the port of a ListenAddress value ("host", "host:port", "[host]:port", or a bare IPv6 address); 22
+// when it names none.
+func listenPort(v string) string {
+	if _, port, err := net.SplitHostPort(v); err == nil {
+		return port
+	}
+	return "22"
+}
+
 // CheckSupportEffective is the read-back of the head for jules-support (the definition of done of t32: sshd -T -C
 // user=jules-support shows the ProgramData key file and disableforwarding yes): port 22 alone, only jules-support is
 // allowed, keys only, no forwarding, the key file is jules_support_authorized_keys in %ProgramData%\ssh, and nothing
-// beside that file opens the account. The block rule, the gate's watch and her banner know port 22 only.
-func CheckSupportEffective(e Effective) error {
+// beside that file opens the account. The block rule, the gate's watch and her banner know port 22 only. adminGroup is
+// the local name of the Administrators.
+func CheckSupportEffective(e Effective, adminGroup string) error {
 	var bad []string
 	want := map[string]string{
 		"port":                         "22",
@@ -170,9 +207,7 @@ func CheckSupportEffective(e Effective) error {
 			bad = append(bad, fmt.Sprintf("%s %q, want %q", k, strings.Join(e[k], " | "), want[k]))
 		}
 	}
-	// a certificate authority or a key command would be a second key; the rest would change who gets in or what runs
-	for _, k := range []string{"trustedusercakeys", "authorizedkeyscommand", "authorizedprincipalsfile",
-		"authorizedprincipalscommand", "forcecommand", "chrootdirectory", "denyusers", "denygroups", "allowgroups"} {
+	for _, k := range foreignKeywords {
 		if v := strings.Join(e[k], " | "); v != "" && !strings.EqualFold(v, "none") {
 			bad = append(bad, fmt.Sprintf("%s %q, want none", k, v))
 		}
@@ -186,6 +221,11 @@ func CheckSupportEffective(e Effective) error {
 		if !strings.HasSuffix(a, ":22") {
 			bad = append(bad, fmt.Sprintf("listenaddress %q, want port 22", a))
 		}
+	}
+	// AllowGroups narrows AllowUsers further. Windows Server 2025 ships it with the Administrators in it, and he is one.
+	if groups := strings.ToLower(strings.Join(e["allowgroups"], " ")); groups != "" &&
+		!strings.Contains(groups, "administrators") && !strings.Contains(groups, strings.ToLower(adminGroup)) {
+		bad = append(bad, fmt.Sprintf("allowgroups %q leaves the Administrators out", groups))
 	}
 	akf := e.one("authorizedkeysfile")
 	if !strings.HasSuffix(strings.ReplaceAll(strings.ToLower(akf), `\`, "/"), "/ssh/"+SupportKeysFile) || strings.Contains(akf, " ") {
