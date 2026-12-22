@@ -22,7 +22,7 @@
 # entry in .mcp.json and the entries step 50 merged into .claude\settings.json (the file comes back as it was when it
 # is unchanged since; JS-MCP and every other entry stay); the configuration file only when this step wrote it and it
 # is unchanged since; uv tool uninstall jules-local, only when this step installed it, then its bin folder when empty;
-# glow only when this step installed it; the folder -Channel unpacked the download into (named in the state).
+# glow only when this step installed it; every folder -Channel unpacked a download into (named in the state).
 # -VendorDir, -BinDir, -ToolDir, -VaultParent and -ConfigPath point the step at test folders (UV_TOOL_DIR for -ToolDir).
 #
 # -Channel <url> fetches the wheel set from the logged-in download instead (lib\JulesLocal.ps1, Save-JulesLocalFromChannel:
@@ -53,7 +53,7 @@ param(
 Set-StepContext -Step '45' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
 $start = $global:JulesSetupReport.Count
 if (Test-MachineScope) { Add-Report 'SKIP' 'jules-local wird pro Benutzer installiert: im Bereich Machine nichts zu tun' -TextKey 'engine.45.nur_benutzer'; exit 0 }
-$p = Import-ClientProfile $Client
+$p = Read-StepClientProfile $Client
 if ($VaultParent) { $p.VaultParent = $VaultParent; $p.VaultPath = Join-Path $VaultParent $p.VaultName }
 if (-not $ConfigPath) { $ConfigPath = Get-JulesLocalConfigPath }
 $state = Get-SetupState
@@ -71,7 +71,7 @@ if ($Uninstall) {
         elseif ($haveSha -ne $cfgRec.sha256) { Add-Report 'NOTE' "jules-local-Konfiguration seit der Einrichtung geändert, sie bleibt: $($cfgRec.path)" }
         elseif ($PSCmdlet.ShouldProcess($cfgRec.path, 'remove the configuration step 45 wrote')) {
             Remove-Item -LiteralPath $cfgRec.path -Force
-            Add-Report 'OK' "jules-local-Konfiguration entfernt ($($cfgRec.path))" -Id 'jules-local-konfiguration'
+            Add-Report 'OK' "jules-local-Konfiguration entfernt ($($cfgRec.path))" -Kind 'change' -Id 'jules-local-konfiguration'
             Set-StateValue $state 'julesLocalConfig' $null; Save-SetupState $state
         }
         else { Add-Report 'PLAN' "$($cfgRec.path) entfernen" -Id 'jules-local-konfiguration' }
@@ -89,7 +89,7 @@ if ($Uninstall) {
             else {
                 if (Test-Path -LiteralPath $layout.Build) { Remove-Item -LiteralPath $layout.Build -Force }
                 if ((Test-Path -LiteralPath $layout.BinDir) -and -not @(Get-ChildItem -LiteralPath $layout.BinDir -Force).Count) { Remove-Item -LiteralPath $layout.BinDir -Force }
-                Add-Report 'OK' "jules-local entfernt ($($layout.BinDir))" -Id 'jules-local'
+                Add-Report 'OK' "jules-local entfernt ($($layout.BinDir))" -Kind 'change' -Id 'jules-local'
                 Set-StateValue $state 'julesLocal' $null; Save-SetupState $state
             }
         }
@@ -102,23 +102,30 @@ if ($Uninstall) {
         elseif (-not $PSCmdlet.ShouldProcess($glowRec.id, 'winget uninstall')) { Add-Report 'PLAN' "glow deinstallieren ($($glowRec.id), von Schritt 45 installiert)" -Id 'glow' }
         else {
             $r = Uninstall-ToolchainPackage $glowRec.id $wg.Source
-            if ($r.Code -eq 0) { Add-Report 'OK' "glow deinstalliert ($($glowRec.id), von Schritt 45 installiert)" -Id 'glow'; Set-StateValue $state 'julesLocalGlow' $null; Save-SetupState $state }
+            if ($r.Code -eq 0) { Add-Report 'OK' "glow deinstalliert ($($glowRec.id), von Schritt 45 installiert)" -Kind 'change' -Id 'glow'; Set-StateValue $state 'julesLocalGlow' $null; Save-SetupState $state }
             else { Add-Report 'MISS' "glow nicht deinstalliert, Code $($r.Code): $($r.Last)" }
         }
     }
-    # the folder -Channel unpacked the download into: removed only when it is the one the state names and its name is
-    # the one Save-JulesLocalFromChannel gives (jules-local-<12 hex>), so a changed state file removes nothing else
-    $dlRec = Get-StateValue $state 'julesLocalDownload'
-    if ($dlRec) {
-        $dl = "$($dlRec.path)"
-        if ((Split-Path $dl -Leaf) -notmatch '^jules-local-[0-9a-f]{12}$') { Add-Report 'NOTE' "der Download-Ordner im Zustand sieht anders aus als der, den -Channel anlegt; bleibt: $dl" -Id 'jules-local-download' }
-        elseif (-not (Test-Path -LiteralPath $dl)) { Add-Report 'OK' "jules-local-Download schon weg ($dl)" -Id 'jules-local-download'; Set-StateValue $state 'julesLocalDownload' $null; Save-SetupState $state }
-        elseif (-not $PSCmdlet.ShouldProcess($dl, 'remove the download step 45 unpacked')) { Add-Report 'PLAN' "jules-local-Download entfernen ($dl)" -Id 'jules-local-download' }
+    # the folders -Channel unpacked its downloads into, one per version: each is removed only when the state names it and
+    # its name is the one Save-JulesLocalFromChannel gives (jules-local-<12 hex>), so a changed state file removes nothing
+    # else. What stays keeps its record. Each folder has its own row: the newest jules-local-download, an earlier one
+    # with its hex behind it.
+    $dls = @(Get-JulesLocalDownloads (Get-StateValue $state 'julesLocalDownload'))
+    $dlLeft = @()
+    foreach ($dl in $dls) {
+        $dlId = 'jules-local-download'; if ($dl -ne $dls[0]) { $dlId = ConvertTo-RowId "jules-local-download-$((Split-Path $dl -Leaf) -replace '^jules-local-', '')" }
+        if ((Split-Path $dl -Leaf) -notmatch '\Ajules-local-[0-9a-f]{12}\z') { Add-Report 'NOTE' "der Download-Ordner im Zustand sieht anders aus als der, den -Channel anlegt; bleibt: $dl" -Id $dlId; $dlLeft += $dl }
+        elseif (-not (Test-Path -LiteralPath $dl)) { Add-Report 'OK' "jules-local-Download schon weg ($dl)" -Id $dlId }
+        elseif (-not $PSCmdlet.ShouldProcess($dl, 'remove the download step 45 unpacked')) { Add-Report 'PLAN' "jules-local-Download entfernen ($dl)" -Id $dlId; $dlLeft += $dl }
         else {
             Remove-Item -LiteralPath $dl -Recurse -Force -ErrorAction SilentlyContinue
-            if (Test-Path -LiteralPath $dl) { Add-Report 'NOTE' "jules-local-Download nicht ganz entfernt: $dl" -Id 'jules-local-download' }
-            else { Add-Report 'OK' "jules-local-Download entfernt ($dl)" -Id 'jules-local-download'; Set-StateValue $state 'julesLocalDownload' $null; Save-SetupState $state }
+            if (Test-Path -LiteralPath $dl) { Add-Report 'NOTE' "jules-local-Download nicht ganz entfernt: $dl" -Id $dlId; $dlLeft += $dl }
+            else { Add-Report 'OK' "jules-local-Download entfernt ($dl)" -Kind 'change' -Id $dlId }
         }
+    }
+    if ($dls.Count) {
+        $dlRec = $null; if ($dlLeft.Count) { $dlRec = [pscustomobject]@{ path = $dlLeft[0]; earlier = @($dlLeft | Select-Object -Skip 1) } }
+        Set-StateValue $state 'julesLocalDownload' $dlRec; Save-SetupState $state
     }
     Write-Summary 'jules-local: Zusammenfassung' $start
     exit (Get-StepExitCode $start)
@@ -139,7 +146,9 @@ if ($Channel) {
     }
     try {
         $fetched = Save-JulesLocalFromChannel -Url $Channel -KeyEnv $KeyEnv -Dest $DownloadDir
-        Set-StateValue $state 'julesLocalDownload' ([pscustomobject]@{ path = $fetched }); Save-SetupState $state   # -Uninstall removes it
+        # -Uninstall removes it, and the folders of earlier versions with it, so the record keeps naming those
+        $earlier = @(Get-JulesLocalDownloads (Get-StateValue $state 'julesLocalDownload') | Where-Object { $_ -ne $fetched })
+        Set-StateValue $state 'julesLocalDownload' ([pscustomobject]@{ path = $fetched; earlier = $earlier }); Save-SetupState $state
         Add-Report 'OK' "jules-local geladen, sha256 stimmt: $fetched" -Kind 'change' -Id 'jules-local-download' -TextKey 'engine.45.geladen' -Values @{ dir = $fetched } -Undo '45-Install-JulesLocal.ps1 -Uninstall'
         $layout = Get-JulesLocalLayout $p $fetched $BinDir $ToolDir
     } catch { Add-Report 'MISS' "$($_.Exception.Message)" -Id 'jules-local' -TextKey 'engine.45.laden_fehlgeschlagen' -Values @{ channel = $Channel }; Write-Summary 'jules-local: Zusammenfassung' $start; exit 1 }

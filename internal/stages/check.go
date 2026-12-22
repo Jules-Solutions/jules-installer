@@ -205,10 +205,11 @@ func remoteAccess(evs []gui.EngineEvent) []gui.Text {
 	return out
 }
 
-// recordPath is the record step 00 wrote, from its own line (row bestandesaufnahme, args.path).
+// recordPath is the record step 00 wrote, from its own line (row bestandesaufnahme, args.path): a change line, because
+// the file is written; under -WhatIf the row is a plan and names no file that exists.
 func recordPath(evs []gui.EngineEvent) string {
 	for _, ev := range evs {
-		if ev.ID == "bestandesaufnahme" && ev.Kind == gui.KindCheck {
+		if ev.ID == "bestandesaufnahme" && ev.Kind == gui.KindChange {
 			return ev.Args["path"]
 		}
 	}

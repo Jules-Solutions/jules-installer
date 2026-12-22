@@ -40,7 +40,9 @@ function Invoke-KeyedWebRequest {
     # answer with no error at all (303, 307, 308; an -OutFile then holds the redirect's body, which the caller removes).
     # Each of them ends here as one refusal, "Weiterleitung abgelehnt", that names the status. Any other answer is
     # returned, any other failure thrown as Invoke-WebRequest threw it (the caller reads the HTTP status from it).
+    # A URL that is not https is refused before anything is sent (Test-KeyedUrl).
     param([Parameter(Mandatory)][hashtable]$Request)
+    if (-not (Test-KeyedUrl "$($Request.Uri)")) { throw "Adresse nicht zulässig (nur https), der Plattform-Schlüssel wurde nicht gesendet: $($Request.Uri)" }
     $refusal = { param($code) "Weiterleitung abgelehnt (HTTP $code): der Plattform-Schlüssel folgt keiner Weiterleitung, nichts wurde dorthin gesendet ($($Request.Uri))" }
     try { $r = Invoke-WebRequest @Request -MaximumRedirection 0 -ErrorAction Stop }
     catch {
@@ -54,9 +56,20 @@ function Invoke-KeyedWebRequest {
     return $r
 }
 
-function Test-ChannelUrl([string]$Url) {
-    # https only; plain http only to this machine (the test stub on 127.0.0.1).
-    return [bool]("$Url" -match '^https://[^/\s]+/' -or "$Url" -match '^http://127\.0\.0\.1(:\d{1,5})?/')
+function Test-KeyedUrl([string]$Url) {
+    # The URLs her platform key may go to: https only. Plain http reaches only a stand-in on 127.0.0.1, and only where a
+    # test says so with JULES_SETUP_TEST_HTTP=1: any program on her PC can listen on 127.0.0.1.
+    if ("$Url" -match '\Ahttps://[^/\s]+/') { return $true }
+    return [bool]($env:JULES_SETUP_TEST_HTTP -eq '1' -and "$Url" -match '\Ahttp://127\.0\.0\.1(:\d{1,5})?/')
+}
+
+function Get-JulesLocalDownloads($Rec) {
+    # Every folder step 45 -Channel has unpacked a download into, the newest first, from its record in the state: path is
+    # the newest, earlier the ones before it (each version has its own folder). A record without earlier names one folder.
+    if (-not $Rec) { return @() }
+    $all = @("$($Rec.path)")
+    if ($Rec.PSObject.Properties['earlier']) { $all += @($Rec.earlier | ForEach-Object { "$_" }) }
+    return @($all | Where-Object { $_ } | Select-Object -Unique)
 }
 
 function Save-JulesLocalFromChannel {
@@ -67,7 +80,7 @@ function Save-JulesLocalFromChannel {
     # step 45's VendorDir, whose files step 45 checks against manifest.json as before. Any failure throws with the
     # reason (German, for the step's MISS line) and leaves no zip behind.
     param([string]$Url, [string]$KeyEnv, [string]$Dest)
-    if (-not (Test-ChannelUrl $Url)) { throw "Download-Adresse nicht zulässig (nur https): $Url" }
+    if (-not (Test-KeyedUrl $Url)) { throw "Download-Adresse nicht zulässig (nur https): $Url" }
     $key = [Environment]::GetEnvironmentVariable("$KeyEnv")
     if (-not $key) { throw "kein Plattform-Schlüssel für den Download: die Umgebungsvariable $KeyEnv ist leer" }
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
@@ -287,7 +300,7 @@ function Undo-JulesLocalSettings {
     if (-not $PSCmdlet.ShouldProcess($j.file, 'remove the jules-local entries')) { Add-Report 'PLAN' 'settings.json: die jules-local-Einträge entfernen' -Id 'jules-local-einstellungen'; return }
     if ((Get-FileSha $j.file) -eq $j.after -and (Test-Path $j.backup)) {
         Copy-Item $j.backup $j.file -Force; Remove-Item $j.backup -Force
-        Add-Report 'OK' 'settings.json wieder wie vor jules-local (die Datei von vorher)' -Id 'jules-local-einstellungen'
+        Add-Report 'OK' 'settings.json wieder wie vor jules-local (die Datei von vorher)' -Kind 'change' -Id 'jules-local-einstellungen'
     }
     else {
         $s = Read-Utf8 $j.file | ConvertFrom-Json
@@ -301,7 +314,7 @@ function Undo-JulesLocalSettings {
             if ($c -eq 'permissions' -and $s.PSObject.Properties['permissions'] -and -not @($s.permissions.PSObject.Properties).Count) { $s.PSObject.Properties.Remove('permissions') }
         }
         Write-TextFile $j.file (($s | ConvertTo-Json -Depth 16) + "`n")
-        Add-Report 'NOTE' "settings.json wurde geändert, seit jules-local dazukam: nur die jules-local-Einträge entfernt (frühere Datei bleibt: $($j.backup))"
+        Add-Report 'NOTE' "settings.json wurde geändert, seit jules-local dazukam: nur die jules-local-Einträge entfernt (frühere Datei bleibt: $($j.backup))" -Kind 'change' -Id 'jules-local-einstellungen'
     }
     Set-StateValue $state 'julesLocalSettings' $null; Save-SetupState $state
 }
