@@ -231,7 +231,7 @@ func renderAuth(m Model) string {
 		sb.WriteString("  " + SpinnerWithMessage(m.spinnerFrame, "Opening browser…"))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("Waiting for you to log in at:"))
-		sb.WriteString("\n  " + highlightStyle.Render("  https://auth.jules.solutions"))
+		sb.WriteString("\n  " + highlightStyle.Render("  "+m.authURL))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("If the browser didn't open, press ") +
 			highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))

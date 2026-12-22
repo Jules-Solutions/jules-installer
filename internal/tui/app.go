@@ -281,6 +281,8 @@ func NewModelWithOptions(opts ModelOptions) Model {
 	if opts.LocalToolsMCP != nil {
 		m.setupLocalToolsMCP = *opts.LocalToolsMCP
 		m.setupLocalToolsMCPFromFlag = true
+	} else if cfg, err := config.LoadConfig(); err == nil {
+		m.setupLocalToolsMCP = cfg.Local.LocalToolsMCP // a second run keeps the first one's answer
 	}
 	return m
 }
