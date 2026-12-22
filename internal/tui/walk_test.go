@@ -485,10 +485,10 @@ func TestWalkAFailureAndTheSecondRun(t *testing.T) {
 }
 
 // Who runs the installer again keeps the local tools he chose, unless he or a flag says otherwise. v0.4.0 asked with
-// "No" preselected, and --resume took them out without a word.
-func TestWalkTheSecondRunKeepsTheLocalTools(t *testing.T) {
+// "No" preselected, and --resume took them out without a word. The stored vault path can be edited: Ctrl+U clears it.
+func TestWalkTheSecondRun(t *testing.T) {
 	home := newHome(t)
-	vault := filepath.Join(home, "Mine")
+	vault := filepath.Join(home, "A folder with a longer name than the default one has, by far")
 	if err := os.MkdirAll(filepath.Join(vault, "Notes"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,11 @@ func TestWalkTheSecondRunKeepsTheLocalTools(t *testing.T) {
 	w.send("n")
 	w.see("Press Enter to continue")
 	w.send(enter)
-	w.see("Where should we put your vault?")
+	w.see("Where should we put your vault?", "by far")
+	w.send(clearLine)
+	w.see("/{Name}.Life") // the empty field
+	w.typed(vault)
+	w.see("by far")
 	w.send(enter)
 	w.see("Configure Claude Code MCP connection?")
 	w.send(enter)

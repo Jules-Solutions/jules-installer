@@ -825,6 +825,7 @@ func (m Model) postWelcome() (tea.Model, tea.Cmd) {
 		m.tier = cfg.Local.Tier
 		if cfg.Local.VaultPath != "" && m.setupVaultInput != nil {
 			m.setupVaultInput.SetValue(cfg.Local.VaultPath)
+			m.setupVaultInput.CursorEnd() // else it stays where the default path ended
 		}
 		m.state = stateRerun
 		m.rerunCursor = rerunReAudit // safe default — non-destructive action
@@ -1298,6 +1299,7 @@ func (m Model) applyResume(rs resumeState) (tea.Model, tea.Cmd) {
 		}
 		if cfg.Local.VaultPath != "" && m.setupVaultInput != nil {
 			m.setupVaultInput.SetValue(cfg.Local.VaultPath)
+			m.setupVaultInput.CursorEnd() // else it stays where the default path ended
 		}
 		// Recover tier from config so resume behaves tier-appropriately.
 		// If a --tier flag was passed, the caller's value wins over the
