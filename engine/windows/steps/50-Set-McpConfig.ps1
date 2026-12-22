@@ -44,7 +44,7 @@ param(
 Set-StepContext -Step '50' -Report $Report -Scope $Scope -TargetUserSid $TargetUserSid -TargetProfile $TargetProfile
 $start = $global:JulesSetupReport.Count
 if (Test-MachineScope) { Add-Report 'SKIP' '.mcp.json gehört zum Arbeitsraum des Benutzers: im Bereich Machine nichts zu tun' -TextKey 'engine.50.nur_benutzer'; exit 0 }
-$p = Import-ClientProfile $Client
+$p = Read-StepClientProfile $Client
 
 if ($KeyItem -and -not $Uninstall) {
     Write-Step "Plattform-Schlüssel in 1Password: '$KeyItem'"
@@ -64,15 +64,16 @@ if ($KeyItem -and -not $Uninstall) {
         if (-not $ok) { Add-Report 'MISS' "1Password-Eintrag '$KeyItem' nicht gefunden (App entsperrt? Einstellungen > Entwickler > 'Mit 1Password CLI integrieren' eingeschaltet? Titel des Eintrags richtig?)" }
         elseif (-not $ref) { Add-Report 'MISS' "1Password-Eintrag '$KeyItem' hat kein verborgenes Feld (den Schlüssel als Eintrag vom Typ 'API-Zugangsdaten' speichern)" }
         else {
-            Add-Report 'OK' "Plattform-Schlüssel gefunden: $ref (Wert nicht angezeigt)" -Id 'plattform-schluessel'
+            # the reference (op://...) is written into the profile and never into a line: it holds the ids of her vault and item
+            Add-Report 'OK' 'Plattform-Schlüssel in 1Password gefunden (Wert nicht angezeigt)' -Id 'plattform-schluessel'
             if ($p.PlatformKeyRef -eq $ref) { Add-Report 'OK' 'das Kundenprofil verweist schon darauf' -Id 'plattform-schluessel' }
-            elseif ($PSCmdlet.ShouldProcess($p.ProfileFile, "PlatformKeyRef = $ref")) {
+            elseif ($PSCmdlet.ShouldProcess($p.ProfileFile, 'set PlatformKeyRef to the item found')) {
                 $rf = Read-TextFile $p.ProfileFile   # keeps its encoding: the profile is UTF-8 with BOM for 5.1
                 $txt = [regex]::Replace($rf.Text, "(?m)^(\s*PlatformKeyRef\s*=\s*)'[^']*'", { param($m) $m.Groups[1].Value + "'$ref'" })
                 Write-TextFile $p.ProfileFile $txt $rf.Encoding
                 $p.PlatformKeyRef = $ref
                 Add-Report 'OK' "Kundenprofil aktualisiert: PlatformKeyRef (Schritt 70 baut den Launcher damit)" -Kind 'change' -Id 'plattform-schluessel'   # kept: -Uninstall leaves the profile's reference (contracts s1: no undo)
-            } else { Add-Report 'PLAN' "Kundenprofil: PlatformKeyRef = $ref" -Id 'plattform-schluessel' }
+            } else { Add-Report 'PLAN' 'Kundenprofil: PlatformKeyRef auf diesen Eintrag setzen' -Id 'plattform-schluessel' }
             if ($TestKey -and -not [Environment]::GetEnvironmentVariable($p.PlatformKeyEnv) -and -not $WhatIfPreference) {
                 $val = & $op.Source read $ref 2>$null
                 if ($LASTEXITCODE -eq 0 -and $val) { Set-Item -Path "Env:$($p.PlatformKeyEnv)" -Value ("$val".Trim()) }
@@ -175,7 +176,7 @@ function Remove-M365Install {
     if (-not $PSCmdlet.ShouldProcess($dir, 'remove the ms365 server this step installed')) { Add-Report 'PLAN' "den ms365-Server entfernen ($dir)" -Id 'ms365-server'; return }
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path $dir) { Add-Report 'NOTE' "Ordner des ms365-Servers nicht ganz entfernt: $dir" }
-    else { Add-Report 'OK' "ms365-Server entfernt ($dir)" -Id 'ms365-server'; Set-StateValue $state 'm365InstallDir' $null; Save-SetupState $state }
+    else { Add-Report 'OK' "ms365-Server entfernt ($dir)" -Kind 'change' -Id 'ms365-server'; Set-StateValue $state 'm365InstallDir' $null; Save-SetupState $state }
 }
 
 function Set-WebFetchAsk {
@@ -208,14 +209,14 @@ function Undo-WebFetchAsk {
     if (-not $PSCmdlet.ShouldProcess($w.file, 'WebFetch back to allow')) { Add-Report 'PLAN' 'settings.json: WebFetch wieder erlaubt' -Id 'ms365-webfetch'; return }
     if ((Get-FileSha $w.file) -eq $w.after -and (Test-Path $w.backup)) {
         Copy-Item $w.backup $w.file -Force; Remove-Item $w.backup -Force
-        Add-Report 'OK' 'settings.json wieder wie vor ms365 (WebFetch wieder erlaubt)' -Id 'ms365-webfetch'
+        Add-Report 'OK' 'settings.json wieder wie vor ms365 (WebFetch wieder erlaubt)' -Kind 'change' -Id 'ms365-webfetch'
     }
     else {
         $s = Read-Utf8 $w.file | ConvertFrom-Json
         $s.permissions.ask = @(@($s.permissions.ask) | Where-Object { $_ -and $_ -ne 'WebFetch' })
         if (@($s.permissions.allow) -notcontains 'WebFetch') { $s.permissions.allow = @(@($s.permissions.allow) | Where-Object { $_ }) + 'WebFetch' }
         Write-TextFile $w.file (($s | ConvertTo-Json -Depth 16) + "`n")
-        Add-Report 'NOTE' "settings.json wurde geändert, seit ms365 dazukam: WebFetch per Bearbeitung wieder erlaubt (frühere Datei bleibt: $($w.backup))"
+        Add-Report 'NOTE' "settings.json wurde geändert, seit ms365 dazukam: WebFetch per Bearbeitung wieder erlaubt (frühere Datei bleibt: $($w.backup))" -Kind 'change' -Id 'ms365-webfetch'
     }
     Set-StateValue $state 'webFetchAsk' $null; Save-SetupState $state
 }
@@ -374,7 +375,7 @@ if ($TestKey) {
     else {
         $body = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"jules-setup","version":"0.1"}}}'
         try {
-            # lib\JulesLocal.ps1: the key goes to PlatformMcpUrl and never follows a redirect
+            # lib\JulesLocal.ps1: the key goes to PlatformMcpUrl, over https only, and never follows a redirect
             $r = Invoke-KeyedWebRequest @{ Uri = $p.PlatformMcpUrl; Method = 'Post'; Body = $body; ContentType = 'application/json'; Headers = @{ 'X-API-Key' = $key; 'Accept' = 'application/json, text/event-stream' }; UseBasicParsing = $true; TimeoutSec = 20 }
             $server = ''; if ($r.Content -match '"serverInfo"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"') { $server = $Matches[1] }
             Add-Report 'OK' "MCP-Initialisierung mit dem Schlüssel: HTTP $([int]$r.StatusCode), Server '$server' (Schlüssel vorhanden, Wert nicht angezeigt)" -Id 'js-mcp' -TextKey 'engine.50.mcp_mit_schluessel' -Values @{ code = "$([int]$r.StatusCode)"; server = "$server" }
@@ -402,21 +403,28 @@ if ($claude -and (Test-Path $mcpFile) -and -not $WhatIfPreference) {
 # The files this step writes into her vault are committed to its git: a change she keeps (-Uninstall takes the entries
 # out again but leaves the commit in the history), so its change line carries no undo (contracts s1). -WhatIf plans it
 # on the same row when this run plans to write them (rows js-mcp, jules-local, ms365) into a vault that is a git
-# repository, or that step 30 has not cloned yet (its clone is one).
+# repository, or that step 30 has not cloned yet (its clone is one); and when one of them is changed and not committed
+# already (an earlier commit that failed, an edit of hers), because the real run commits that too.
 $vaultRows = @('js-mcp', 'jules-local', 'jules-local-einstellungen', 'ms365', 'ms365-webfetch')
 $git = Get-Command git -ErrorAction SilentlyContinue
 $vaultIsRepo = Test-Path (Join-Path $vault '.git')
+$vaultFiles = @('.mcp.json'); if (Test-Path $claudeSettings) { $vaultFiles += '.claude/settings.json' }   # WebFetch moves with ms365; jules-local's entries
+function Get-VaultOpenFiles {
+    # git's status lines of these files: '' when each is committed as it is. A read: without its optional locks git does
+    # not even refresh the index.
+    if (-not ($git -and (Test-Path $mcpFile) -and $vaultIsRepo)) { return '' }
+    return (Invoke-Native $git.Source (@('--no-optional-locks', '-C', $vault, 'status', '--porcelain', '--') + $vaultFiles)).Out
+}
 if ($WhatIfPreference) {
     $writes = @(Get-ReportRows $start | Where-Object { $_.Kind -eq 'plan' -and $vaultRows -contains $_.Id })
-    if ($writes.Count -and ($vaultIsRepo -or -not (Test-Path $vault))) { Add-Report 'PLAN' '.mcp.json und .claude\settings.json im Arbeitsraum sichern (Commit, kein Schlüssel darin)' -Id 'vault-git' }
+    if (($writes.Count -and ($vaultIsRepo -or -not (Test-Path $vault))) -or (Get-VaultOpenFiles)) { Add-Report 'PLAN' '.mcp.json und .claude\settings.json im Arbeitsraum sichern (Commit, kein Schlüssel darin)' -Id 'vault-git' }
 }
-elseif ($git -and (Test-Path $mcpFile) -and $vaultIsRepo) {
-    $files = @('.mcp.json'); if (Test-Path $claudeSettings) { $files += '.claude/settings.json' }   # WebFetch moves with ms365; jules-local's entries
-    $st = (Invoke-Native $git.Source (@('-C', $vault, 'status', '--porcelain', '--') + $files)).Out
+else {
+    $st = Get-VaultOpenFiles
     if ($st) {
-        Invoke-Native $git.Source (@('-C', $vault, 'add', '--') + $files) | Out-Null
-        $c = Invoke-Native $git.Source (@('-C', $vault, 'commit', '-m', 'Plattform-Verbindung (MCP) eingerichtet (jules-setup)', '--') + $files)
-        $changed = @($files | Where-Object { $st -match [regex]::Escape($_) })
+        Invoke-Native $git.Source (@('-C', $vault, 'add', '--') + $vaultFiles) | Out-Null
+        $c = Invoke-Native $git.Source (@('-C', $vault, 'commit', '-m', 'Plattform-Verbindung (MCP) eingerichtet (jules-setup)', '--') + $vaultFiles)
+        $changed = @($vaultFiles | Where-Object { $st -match [regex]::Escape($_) })
         if ($c.Code -eq 0) { Add-Report 'OK' "$($changed -join ' und ') gesichert (Commit, kein Schlüssel darin)" -Kind 'change' -Id 'vault-git' }
         else { Add-Report 'NOTE' "$($changed -join ' und ') nicht gesichert: git commit meldet Code $($c.Code)" -Id 'vault-git' }
     }

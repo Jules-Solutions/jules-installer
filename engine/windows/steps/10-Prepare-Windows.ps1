@@ -41,7 +41,7 @@ if ($Uninstall) {
     if ($machine) { }   # the execution policy is hers (HKCU): user scope reverts it
     elseif ($ep) {
         if ($PSCmdlet.ShouldProcess('CurrentUser execution policy', "restore $ep")) {
-            try { Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy $ep -Force -ErrorAction Stop; Add-Report 'OK' "Ausführungsrichtlinie CurrentUser zurückgestellt auf $ep" -Id 'skriptrichtlinie' }
+            try { Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy $ep -Force -ErrorAction Stop; Add-Report 'OK' "Ausführungsrichtlinie CurrentUser zurückgestellt auf $ep" -Kind 'change' -Id 'skriptrichtlinie' }
             catch { Add-Report 'MISS' "Ausführungsrichtlinie nicht zurückgestellt: $($_.Exception.Message)" }
         } else { Add-Report 'PLAN' "Ausführungsrichtlinie CurrentUser zurückstellen auf $ep" -Id 'skriptrichtlinie' }
     } elseif (-not $machine) { Add-Report 'OK' 'Ausführungsrichtlinie wurde von jules-setup nicht geändert' -Id 'skriptrichtlinie' }
@@ -50,7 +50,7 @@ if ($Uninstall) {
         if (-not (Test-IsElevated)) { Add-Report 'MISS' 'lange Pfade: das Zurückstellen braucht eine Shell mit Administratorrechten' }
         elseif ($PSCmdlet.ShouldProcess('HKLM LongPathsEnabled', "restore $lp")) {
             Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value ([int]$lp) -Type DWord
-            Add-Report 'OK' "lange Pfade zurückgestellt auf $lp" -Id 'langpfade'
+            Add-Report 'OK' "lange Pfade zurückgestellt auf $lp" -Kind 'change' -Id 'langpfade'
         } else { Add-Report 'PLAN' "LongPathsEnabled zurückstellen auf $lp" -Id 'langpfade' }
     } else { Add-Report 'OK' 'lange Pfade wurden von jules-setup nicht geändert' -Id 'langpfade' }
     # The per-machine signing certificate goes last, with everything it signed (RUNBOOK, 'Wenn Skripte blockiert

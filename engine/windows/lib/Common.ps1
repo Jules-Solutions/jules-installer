@@ -59,8 +59,9 @@ function Get-ReportLabel([string]$Status) {
 # With -Report json every report line is also written to stdout as one machine line, beside the labelled line:
 #   ##JS {"v":1,"step":"20","kind":"change","id":"git","text_key":"engine.20.installiert","args":{...},"undo":"...",
 #         "label":"OK","text":"..."}
-# kind: change (something was changed; undo says how to revert it), check (found in place), plan (what -WhatIf would
-# change), note, miss (a failure: the step exits 1). text_key points into the program's catalog (du and Sie); text is
+# kind: change (something was changed; undo says how to revert it; a change she keeps, and every line of an -Uninstall
+# run, carries none; what -Uninstall removes or restores is a change too), check (found in place), plan (what -WhatIf
+# would change), note, miss (a failure: the step exits 1). text_key points into the program's catalog (du and Sie); text is
 # the step's own German line, for the log and for a key the catalog does not have yet. The line is ASCII: anything
 # beyond is escaped (\uXXXX), so no console code page can mangle it. Exit codes stay: 0 done, 1 failed.
 # Scope: a step run with -Scope Machine (only from the elevated phase) never writes HKCU or the user's profile; it
@@ -405,8 +406,8 @@ function Remove-McpEntry {
     if (-not $PSCmdlet.ShouldProcess($McpFile, "remove $Entry")) { Add-Report 'PLAN' "$Entry aus .mcp.json entfernen" -Id $rowId; return }
     $bak = Backup-Once $McpFile "bak-jules-setup-$($script:Today)"
     $cfg.mcpServers.PSObject.Properties.Remove($Entry)
-    if (@($cfg.mcpServers.PSObject.Properties).Count -eq 0 -and @($cfg.PSObject.Properties).Count -eq 1) { Remove-Item $McpFile; Add-Report 'OK' ".mcp.json entfernt (es stand nur $Entry darin; Sicherungskopie $bak)" -Id $rowId }
-    else { Write-TextFile $McpFile (($cfg | ConvertTo-Json -Depth 16) + "`n"); Add-Report 'OK' "$Entry aus .mcp.json entfernt (Sicherungskopie $bak)" -Id $rowId }
+    if (@($cfg.mcpServers.PSObject.Properties).Count -eq 0 -and @($cfg.PSObject.Properties).Count -eq 1) { Remove-Item $McpFile; Add-Report 'OK' ".mcp.json entfernt (es stand nur $Entry darin; Sicherungskopie $bak)" -Kind 'change' -Id $rowId }
+    else { Write-TextFile $McpFile (($cfg | ConvertTo-Json -Depth 16) + "`n"); Add-Report 'OK' "$Entry aus .mcp.json entfernt (Sicherungskopie $bak)" -Kind 'change' -Id $rowId }
     Set-StateValue $State $StateKey $false; Save-SetupState $State
 }
 
@@ -426,21 +427,31 @@ function Get-FileSha([string]$Path) {
 
 # ------------------------------------------------------------------ client profile and templates
 function Import-ClientProfile([string]$Client) {
-    # A full path to the .psd1, or a bare client id (contracts.md r4.2, "t21 resolves a bare client id"): an id is
-    # looked up in the unpacked profile bundle the program names in JULES_PROFILE_BUNDLE, else beside the steps as in
-    # jules-setup. An id is letters, digits, - and _ only, so it never names a folder elsewhere.
+    # A full path to the .psd1, or a bare client id (contracts.md section 1, "-Client"): an id is looked up in the
+    # unpacked profile bundle the program names in JULES_PROFILE_BUNDLE, else beside the steps as in jules-setup. An id
+    # is letters, digits, - and _ only, so it never names a folder elsewhere, and it is judged before the disk is asked:
+    # a file or folder of that name in the current folder never stands in for the client. A path counts only from its
+    # root on. Both are taken literally, so a bundle under a folder such as "profile [1]" is found.
     if (-not $Client) { throw 'Kundenprofil fehlt: -Client mit dem Kürzel oder dem Pfad der .psd1 angeben' }
-    $file = $Client
-    if (-not (Test-Path $file) -and $Client -match '^[A-Za-z0-9][A-Za-z0-9_-]*$') {
-        $file = Join-Path $script:BundleRoot "clients\$Client.psd1"
-        if ($env:JULES_PROFILE_BUNDLE) { $file = Join-Path $env:JULES_PROFILE_BUNDLE "clients\$Client.psd1" }
+    if ($Client -match '\A[A-Za-z0-9_-]+\z') {
+        $root = $script:BundleRoot; if ($env:JULES_PROFILE_BUNDLE) { $root = $env:JULES_PROFILE_BUNDLE }
+        $file = [IO.Path]::Combine("$root", "clients\$Client.psd1")
     }
-    if (-not (Test-Path $file)) { throw "Kundenprofil nicht gefunden: $Client (gesucht: $file)" }
-    $p = Import-PowerShellDataFile -Path $file
+    elseif ($Client -match '\A([A-Za-z]:[\\/]|\\\\)') { $file = $Client }
+    else { throw "Kundenprofil: '$Client' ist weder ein Kürzel (Buchstaben, Ziffern, - und _) noch ein voller Pfad" }
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Kundenprofil nicht gefunden: $Client (gesucht: $file)" }
+    $p = Import-PowerShellDataFile -LiteralPath $file
     $p.VaultParent = [Environment]::ExpandEnvironmentVariables($p.VaultParent)
     if (-not $p.VaultPath) { $p.VaultPath = Join-Path $p.VaultParent $p.VaultName }
-    $p.ProfileFile = (Resolve-Path $file).Path
+    $p.ProfileFile = (Resolve-Path -LiteralPath $file).Path
     return $p
+}
+
+function Read-StepClientProfile([string]$Client) {
+    # The client profile of an engine step. One that is missing or refused is the step's FEHLT line, with a key for the
+    # window, and exit 1 (contracts.md section 1: the FEHLT lines say what failed), never only an error on stderr.
+    try { return (Import-ClientProfile $Client) }
+    catch { Add-Report 'MISS' "$($_.Exception.Message)" -Id 'kundenprofil' -TextKey 'engine.schritt.kundenprofil_fehlt'; exit 1 }
 }
 
 function Expand-Template([string]$Text, [hashtable]$Values) {
@@ -575,7 +586,7 @@ function Remove-OwnFile {
     if ((Get-FileSha $Path) -ne $Sha) { Add-Report 'NOTE' "seit der Einrichtung geändert, bleibt: $Label"; return }
     if (-not $PSCmdlet.ShouldProcess($Path, 'remove (unchanged since setup)')) { Add-Report 'PLAN' "entfernen: $Label" -Id $(ConvertTo-RowId $Label); return }
     Remove-Item -LiteralPath $Path -Force
-    Add-Report 'OK' "entfernt: $Label" -Id $(ConvertTo-RowId $Label)
+    Add-Report 'OK' "entfernt: $Label" -Kind 'change' -Id $(ConvertTo-RowId $Label)
 }
 
 function Add-UserPath {
@@ -597,7 +608,7 @@ function Remove-UserPath {
     if ($parts -notcontains $Dir) { Add-Report 'OK' "Benutzer-PATH enthält kein $Dir" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return }
     if (-not $PSCmdlet.ShouldProcess('user PATH', "remove $Dir")) { Add-Report 'PLAN' "$Dir aus dem Benutzer-PATH entfernen" -Id $('pfad-' + (ConvertTo-RowId $Dir)); return }
     [Environment]::SetEnvironmentVariable('Path', (($parts | Where-Object { $_ -ne $Dir }) -join ';'), 'User')
-    Add-Report 'OK' "Benutzer-PATH: $Dir entfernt" -Id $('pfad-' + (ConvertTo-RowId $Dir))
+    Add-Report 'OK' "Benutzer-PATH: $Dir entfernt" -Kind 'change' -Id $('pfad-' + (ConvertTo-RowId $Dir))
 }
 
 # ------------------------------------------------------------------ external commands

@@ -18,11 +18,11 @@
 $script:JulesSigningName = 'Jules Solutions Setup'
 if ($env:JULES_SIGNING_NAME) { $script:JulesSigningName = $env:JULES_SIGNING_NAME }
 
-function Write-SigningReport([string]$Status, [string]$Text, [string]$Id, [string]$TextKey, [hashtable]$Values) {
+function Write-SigningReport([string]$Status, [string]$Text, [string]$Id, [string]$TextKey, [hashtable]$Values, [string]$Kind) {
     # In a setup step: Add-Report (OK, NOTE, MISS, PLAN), with the protocol line's row, key and fill-ins when given; the row
     # is normalized there (ConvertTo-RowId, Common.ps1), so a caller passes a plain string and the launcher needs nothing else.
     # In the launcher: Say (OK, HINWEIS, FEHLT, INFO).
-    if (Get-Command Add-Report -ErrorAction SilentlyContinue) { Add-Report $Status $Text -Id $(if ($Id) { ConvertTo-RowId $Id }) -TextKey $TextKey -Values $Values; return }
+    if (Get-Command Add-Report -ErrorAction SilentlyContinue) { Add-Report $Status $Text -Id $(if ($Id) { ConvertTo-RowId $Id }) -TextKey $TextKey -Values $Values -Kind $Kind; return }
     $word = @{ OK = 'OK'; NOTE = 'HINWEIS'; MISS = 'FEHLT'; PLAN = 'INFO'; SKIP = 'INFO' }[$Status]
     if (Get-Command Say -ErrorAction SilentlyContinue) { Say $word $Text; return }
     Write-Host ('  {0,-8} {1}' -f $word, $Text)
@@ -133,7 +133,7 @@ function Remove-JulesSigningCert {
             $st = New-Object Security.Cryptography.X509Certificates.X509Store($name, $loc)
             try {
                 $st.Open('ReadWrite')
-                foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c); Write-SigningReport 'OK' "entfernt aus $loc\${name}: $t" -Id "signatur-$loc-$name" }
+                foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c); Write-SigningReport 'OK' "entfernt aus $loc\${name}: $t" -Kind 'change' -Id "signatur-$loc-$name" }
             } catch {
                 if ($loc -eq 'CurrentUser' -and (Test-CertInStore $name 'LocalMachine' $t)) { Write-SigningReport 'MISS' "noch in LocalMachine\${name}: $t (Fall B: nur in einem Fenster als Administrator zu entfernen)" }
                 else { Write-SigningReport 'MISS' "nicht entfernt aus $loc\${name}: $($_.Exception.Message)" }
@@ -147,7 +147,7 @@ function Remove-JulesSigningCert {
         elseif ($rsa -is [Security.Cryptography.RSACryptoServiceProvider]) { $rsa.PersistKeyInCsp = $false; $rsa.Clear() }
     } catch { Write-SigningReport 'NOTE' "privater Schlüssel nicht gelöscht: $($_.Exception.Message)" }
     $st = New-Object Security.Cryptography.X509Certificates.X509Store('My', 'CurrentUser')
-    try { $st.Open('ReadWrite'); foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c) }; Write-SigningReport 'OK' "Signatur-Zertifikat und Schlüssel entfernt: $t" -Id 'signatur' }
+    try { $st.Open('ReadWrite'); foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $t })) { $st.Remove($c) }; Write-SigningReport 'OK' "Signatur-Zertifikat und Schlüssel entfernt: $t" -Kind 'change' -Id 'signatur' }
     catch { Write-SigningReport 'MISS' "Zertifikat nicht aus CurrentUser\My entfernt: $($_.Exception.Message)" }
     finally { $st.Close() }
 }
@@ -222,7 +222,8 @@ function Remove-MicrosoftPublisherTrust {
         $st.Open('ReadWrite')
         $n = 0
         foreach ($c in @($st.Certificates | Where-Object { $Thumbprint -contains $_.Thumbprint })) { $st.Remove($c); $n++ }
-        Write-SigningReport 'OK' "Microsoft-Einträge von jules-setup entfernt ($n)" -Id 'signatur-microsoft'
+        if ($n) { Write-SigningReport 'OK' "Microsoft-Einträge von jules-setup entfernt ($n)" -Kind 'change' -Id 'signatur-microsoft' }
+        else { Write-SigningReport 'OK' 'Microsoft-Einträge von jules-setup schon weg' -Id 'signatur-microsoft' }
     } catch { Write-SigningReport 'MISS' "Microsoft-Einträge nicht entfernt: $($_.Exception.Message)" }
     finally { $st.Close() }
 }
