@@ -42,11 +42,12 @@ func authServer(t *testing.T) *httptest.Server {
 			Key string `json:"key"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		// Word for word what the live service answers.
 		if in.Key != goodKey {
-			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"valid":false,"error":{"message":"Invalid API key","code":"KEY_NOT_FOUND"},"key":null}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"valid":true,"user_id":"u"}`)
+		_, _ = io.WriteString(w, `{"valid":true,"error":null,"key":{"id":"k","userId":"u"}}`)
 	})
 	mux.HandleFunc("/installer/authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -239,7 +240,7 @@ func has(t *testing.T, path, text string) {
 func (w *walk) toKeyField(tier string) {
 	w.t.Helper()
 	w.send(enter)
-	w.see("Choose Your Install", "No vault, no jules-local.", "to confirm") // its line is wider than the window
+	w.see("Choose Your Install", "No vault, no jules-", "to confirm") // the line is wider than the window
 	w.send(tier + enter)
 	w.see("Waiting for you to log in", "k to paste a key")
 	w.send("k")
@@ -373,7 +374,7 @@ func TestWalkAWrongKey(t *testing.T) {
 	w := start(t, home, authServer(t).URL)
 	w.toKeyField("2")
 	w.typed(badKey + enter)
-	w.see("key rejected by server", "Press Enter to validate")
+	w.see("refused this key", "Invalid API key", "Press Enter to validate")
 	w.typed("my password" + enter)
 	w.see("API keys start with dck_")
 	if got := w.screen(); strings.Contains(got, "my pass") {
@@ -390,7 +391,7 @@ func TestWalkWithoutANetwork(t *testing.T) {
 	w := start(t, home, gone.URL)
 	w.toKeyField("1")
 	w.typed(goodKey + enter)
-	w.see("key validation failed", "refused", "Press Enter to validate")
+	w.see("Jules.Solutions cannot be reached. Check your internet connection", "Press Enter to validate")
 }
 
 // The vault the user has stays as it is.
