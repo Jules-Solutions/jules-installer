@@ -148,7 +148,8 @@ func (in *localInstaller) install(ctx context.Context, apiKey string) (LocalInst
 	// No --force: a `jules` in uv's folder that uv did not put there is someone's own program, and uv says so.
 	ictx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
-	if _, err := in.run.Run(ictx, uv, []string{"tool", "install", set.wheel, "--constraints", set.constraints, "--python", set.Python}, nil); err != nil {
+	// --quiet: what stays on stderr is the reason, not the list of the packages it unpacked before.
+	if _, err := in.run.Run(ictx, uv, []string{"tool", "install", "--quiet", set.wheel, "--constraints", set.constraints, "--python", set.Python}, nil); err != nil {
 		if in.version(ctx, bin) == "" && isDir(old[0]) {
 			// It was started after the look above.
 			return LocalInstall{}, fmt.Errorf("uv tool install: %w. %s", err, closeAndRetry)
@@ -254,7 +255,7 @@ func (in *localInstaller) download(ctx context.Context, apiKey string) ([]byte, 
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, fmt.Errorf("jules-local download: the platform refused the API key (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("jules-local download: the platform refused the API key (HTTP %d). Sign in again to get a new one", resp.StatusCode)
 	default:
 		return nil, fmt.Errorf("jules-local download: HTTP %d", resp.StatusCode)
 	}

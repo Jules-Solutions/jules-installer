@@ -112,7 +112,7 @@ func (f *fakeUV) Run(_ context.Context, bin string, args []string, _ []byte) ([]
 	case slices.Equal(args, []string{"tool", "update-shell"}):
 		return nil, f.shellErr
 	case len(args) > 3 && args[1] == "install":
-		for _, p := range []string{args[2], args[4]} {
+		for _, p := range []string{args[3], args[5]} {
 			b, err := os.ReadFile(p)
 			if err != nil {
 				f.t.Errorf("uv got a path it cannot read: %v", err)
@@ -169,7 +169,7 @@ func TestInstallJulesLocal(t *testing.T) {
 		t.Fatalf("uv tool install ran %d times: %v", len(runs), uv.calls)
 	}
 	a := runs[0]
-	want := []string{"tool", "install", a[2], "--constraints", a[4], "--python", "3.12"}
+	want := []string{"tool", "install", "--quiet", a[3], "--constraints", a[5], "--python", "3.12"}
 	if !slices.Equal(a, want) || filepath.Base(a[2]) != wheelName || filepath.Base(a[4]) != "constraints.txt" {
 		t.Errorf("uv %v, want %v", a, want)
 	}

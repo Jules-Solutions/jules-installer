@@ -183,6 +183,10 @@ func runTier1(w io.Writer, cfg *config.Config) error {
 	cfg.Local.MCPPath = mcpPath
 	_ = config.SaveConfig(*cfg)
 	fmt.Fprintf(w, "✓ MCP: %s (local_tools_mcp=%v)\n", mcpPath, cfg.Local.LocalToolsMCP)
+	noteForeignAddress(w, cfg)
+	if setup.MCPFileInGit(cfg.Local.VaultPath) {
+		fmt.Fprintf(w, "! %s\n", setup.MCPInGitHint)
+	}
 
 	if localErr != nil {
 		return fmt.Errorf("jules-local is not installed (run the installer again to retry): %w", localErr)
@@ -201,7 +205,14 @@ func runTier2(w io.Writer, cfg *config.Config) error {
 	cfg.Local.MCPPath = mcpPath
 	_ = config.SaveConfig(*cfg)
 	fmt.Fprintf(w, "✓ MCP: %s\n", mcpPath)
+	noteForeignAddress(w, cfg)
 	return nil
+}
+
+func noteForeignAddress(w io.Writer, cfg *config.Config) {
+	if note := setup.ForeignMCPAddress(cfg.Auth.MCPURL); note != "" {
+		fmt.Fprintf(w, "! %s\n", note)
+	}
 }
 
 // fillConfigDefaults populates sensible defaults for any fields the caller

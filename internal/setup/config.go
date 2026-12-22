@@ -53,6 +53,15 @@ func localEntry(command, vaultPath string) map[string]any {
 	}
 }
 
+// ForeignMCPAddress is what the user reads when his config.toml sends Claude Code, and his API key, to an address of its
+// own; "" for the platform's.
+func ForeignMCPAddress(mcpURL string) string {
+	if u := config.EffectiveMCPURL(mcpURL); u != config.MCPURL {
+		return "Claude Code sends your API key to " + u + " (mcp_url in config.toml), not to Jules.Solutions"
+	}
+	return ""
+}
+
 // WriteMCPConfigForTier writes the Claude Code MCP server config for the given tier.
 //
 // Both tiers write the same remote entry: the platform's MCP endpoint over HTTP, with the API key as an X-API-Key
@@ -70,7 +79,8 @@ func localEntry(command, vaultPath string) map[string]any {
 //
 // The servers are merged into the file: every other server and every other key in it stays (mergeServers).
 //
-// The file is written with mode 0600 because it contains the API key.
+// The file is written with mode 0600 because it contains the API key, and in a vault it goes into .gitignore first
+// (keepOutOfGit); MCPFileInGit says when git would commit it all the same.
 // Returns the absolute path of the written file.
 func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, opts ...MCPWriteOptions) (string, error) {
 	if apiKey == "" {
@@ -109,6 +119,9 @@ func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, o
 			servers[localServerName] = localEntry(command, vaultPath)
 		} else {
 			remove = append(remove, localServerName) // switched off in the re-run menu
+		}
+		if err := keepOutOfGit(vaultPath); err != nil {
+			return "", err
 		}
 
 	case config.TierRemote:
