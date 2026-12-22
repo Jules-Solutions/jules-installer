@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 )
 
 func runSetup(t *testing.T, f *fake, args map[string]string) (lines, error) {
@@ -167,6 +170,39 @@ func TestSetupRecordsTheOpenSSHRuleAsFoundBefore(t *testing.T) {
 	}
 }
 
+// Setup writes her form of address into the gate's config, and the gate's own loader reads it back. A plan without one
+// writes none, which the loader takes too. A later setup with another address replaces it.
+func TestSetupWritesHerAddress(t *testing.T) {
+	f := newFake(t)
+	load := func() gate.Config {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), GateConfigFile)
+		if err := os.WriteFile(p, f.gateFiles[GateConfigFile], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := gate.LoadConfig(p)
+		if err != nil {
+			t.Fatalf("the gate refuses the config setup wrote: %v\n%s", err, f.gateFiles[GateConfigFile])
+		}
+		return c
+	}
+	for _, a := range append([]i18n.Address{""}, i18n.Addresses...) {
+		args := setupArgs()
+		if a != "" {
+			args[ArgAddress] = string(a)
+		}
+		if _, err := runSetup(t, f, args); err != nil {
+			t.Fatalf("address %q: %v", a, err)
+		}
+		if c := load(); c.Address != a {
+			t.Errorf("address %q: the gate reads %q", a, c.Address)
+		}
+		if has := strings.Contains(string(f.gateFiles[GateConfigFile]), `"address"`); has != (a != "") {
+			t.Errorf("address %q: the config names one: %t", a, has)
+		}
+	}
+}
+
 func TestSetupWithoutAKeyChangesNothing(t *testing.T) {
 	if PublicKeyED25519 != "" {
 		t.Skip("this build carries a support key")
@@ -284,6 +320,8 @@ func TestSetupValidate(t *testing.T) {
 		"no mode":                        {ArgPC: PCPrivate},
 		"no pc":                          {ArgMode: string(gate.ModeAufAnfrage)},
 		"another pc":                     {ArgMode: string(gate.ModeAufAnfrage), ArgPC: "firma"},
+		"an unknown address":             {ArgMode: string(gate.ModeAufAnfrage), ArgPC: PCPrivate, ArgAddress: "ihr"},
+		"an empty address":               {ArgMode: string(gate.ModeAufAnfrage), ArgPC: PCPrivate, ArgAddress: ""},
 		"a key":                          {ArgMode: string(gate.ModeAufAnfrage), ArgPC: PCPrivate, "key": "ssh-ed25519 AAAA"},
 	} {
 		var r *elevate.Refusal

@@ -13,6 +13,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/engine"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 )
 
 // SetupStep is the plan's step id of the support setup (args: mode, pc). RemoveStep is the removal's ("Fernwartung
@@ -27,6 +28,9 @@ const (
 const (
 	ArgMode = "mode" // the mode she chose on page 4
 	ArgPC   = "pc"   // PCPrivate: jules-support is hidden from the sign-in screen; PCManaged: it stays visible
+	// ArgAddress is her form of address (du or sie) for the gate's window and helper. It is optional: the user phase
+	// leaves it out when her profile has none, and the gate's config then names none (the gate's texts use Sie).
+	ArgAddress = "address"
 )
 
 // PCPrivate and PCManaged are the values of ArgPC (support-gate.md, setup 2; support study section 3).
@@ -59,7 +63,7 @@ func (Setup) Step() string { return SetupStep }
 // Validate is the allow-list of the setup's arguments; it reads nothing from the machine.
 func (Setup) Validate(args map[string]string, c elevate.Context) error {
 	for _, k := range sortedKeys(args) {
-		if k != ArgMode && k != ArgPC {
+		if k != ArgMode && k != ArgPC && k != ArgAddress {
 			return &elevate.Refusal{Arg: k, Reason: "not an argument of the support setup"}
 		}
 	}
@@ -77,10 +81,23 @@ func (Setup) Validate(args map[string]string, c elevate.Context) error {
 	default:
 		return &elevate.Refusal{Arg: ArgPC, Reason: fmt.Sprintf("%q is not %s or %s", args[ArgPC], PCPrivate, PCManaged)}
 	}
+	if _, err := argAddress(args); err != nil {
+		return &elevate.Refusal{Arg: ArgAddress, Reason: err.Error()}
+	}
 	if !accountSID.MatchString(c.UserSID) {
 		return &elevate.Refusal{Reason: fmt.Sprintf("her SID %q is not an account SID", c.UserSID)}
 	}
 	return nil
+}
+
+// argAddress is her form of address from the plan, "" when the plan names none. The gate refuses its whole config for
+// a value that is neither du nor sie, so such a value is refused here, before anything changes.
+func argAddress(args map[string]string) (i18n.Address, error) {
+	v, ok := args[ArgAddress]
+	if !ok {
+		return "", nil
+	}
+	return i18n.ParseAddress(v)
 }
 
 func joinModes(ms []gate.Mode) string {
@@ -137,6 +154,7 @@ type setupRun struct {
 	rec     Record
 	c       elevate.Context
 	mode    gate.Mode
+	address i18n.Address // "": the plan names none
 	private bool
 	keyLine string
 	now     func() time.Time
@@ -181,10 +199,14 @@ func (s Setup) Run(_ context.Context, args map[string]string, c elevate.Context,
 	if err := s.Validate(args, c); err != nil {
 		return err
 	}
+	address, err := argAddress(args)
+	if err != nil {
+		return err
+	}
 	if s.machine() == nil {
 		return ErrNoMachine
 	}
-	r := &setupRun{m: s.machine(), c: c, mode: gate.Mode(args[ArgMode]), private: args[ArgPC] == PCPrivate,
+	r := &setupRun{m: s.machine(), c: c, mode: gate.Mode(args[ArgMode]), address: address, private: args[ArgPC] == PCPrivate,
 		keyLine: keyLine, now: s.Now, sleep: s.Sleep}
 	if r.now == nil {
 		r.now = time.Now
@@ -718,7 +740,8 @@ func (r *setupRun) gate() (bool, error) {
 			return changed, errors.New("OpenSSH/Operational is still disabled after enabling it")
 		}
 	}
-	cfg := gate.Config{Identity: gate.Identity{OwnerSID: r.c.UserSID, SupportSID: r.rec.SupportSID}, Offered: Offered, Baseline: fp}
+	cfg := gate.Config{Identity: gate.Identity{OwnerSID: r.c.UserSID, SupportSID: r.rec.SupportSID}, Offered: Offered, Baseline: fp,
+		Address: r.address}
 	if err := cfg.Validate(); err != nil {
 		return false, err
 	}
