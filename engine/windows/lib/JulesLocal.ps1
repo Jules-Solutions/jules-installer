@@ -1,5 +1,6 @@
 ﻿# JulesLocal.ps1 - what steps 45 and 50 share about jules-local, the Jules Solutions local runtime: where the bundle
-# carries it, where it is installed, its version, and a check of its MCP server. Dot-sourced after Common.ps1.
+# carries it, where it is installed, its version, and a check of its MCP server; and the one way both send her
+# platform key over HTTP (Invoke-KeyedWebRequest). Dot-sourced after Common.ps1.
 #
 # The bundle carries jules-local as vendor\jules-local\ (tools\New-JulesLocalVendor.ps1 builds it from one jules-local
 # commit): the wheel, constraints.txt (every dependency pinned as that commit's uv.lock has it) and manifest.json
@@ -29,6 +30,30 @@ function Get-JulesLocalLayout {
     }
 }
 
+function Invoke-KeyedWebRequest {
+    # Every HTTP request of the engine that carries her platform key (step 45's download, step 50's key check) is sent
+    # here and nowhere else (tools\Test-Parse.ps1 checks it): it never follows a redirect, so the key reaches only the
+    # URL the step named. Invoke-WebRequest follows up to 5 redirects by default, in both editions, and sends the custom
+    # header X-API-Key (on 307 and 308 also the body) along to any host and any scheme. The platform's routes never
+    # redirect. With -MaximumRedirection 0 nothing follows, and a redirect comes back in one of three ways: 7 throws it
+    # with its status; 5.1 throws MaximumRedirectExceeded without a status (301, 302), or hands the 3xx back as the
+    # answer with no error at all (303, 307, 308; an -OutFile then holds the redirect's body, which the caller removes).
+    # Each of them ends here as one refusal, "Weiterleitung abgelehnt", that names the status. Any other answer is
+    # returned, any other failure thrown as Invoke-WebRequest threw it (the caller reads the HTTP status from it).
+    param([Parameter(Mandatory)][hashtable]$Request)
+    $refusal = { param($code) "Weiterleitung abgelehnt (HTTP $code): der Plattform-Schlüssel folgt keiner Weiterleitung, nichts wurde dorthin gesendet ($($Request.Uri))" }
+    try { $r = Invoke-WebRequest @Request -MaximumRedirection 0 -ErrorAction Stop }
+    catch {
+        $code = $null; if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+        if ($code -ge 300 -and $code -lt 400) { throw (& $refusal $code) }
+        if ("$($_.FullyQualifiedErrorId)" -like 'MaximumRedirectExceeded*') { throw (& $refusal '3xx') }
+        throw
+    }
+    $code = [int]$r.StatusCode
+    if ($code -ge 300 -and $code -lt 400) { throw (& $refusal $code) }
+    return $r
+}
+
 function Test-ChannelUrl([string]$Url) {
     # https only; plain http only to this machine (the test stub on 127.0.0.1).
     return [bool]("$Url" -match '^https://[^/\s]+/' -or "$Url" -match '^http://127\.0\.0\.1(:\d{1,5})?/')
@@ -48,7 +73,7 @@ function Save-JulesLocalFromChannel {
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
     $zip = Join-Path $Dest ('download-{0}.zip' -f [guid]::NewGuid().ToString('N'))
     try {
-        try { $r = Invoke-WebRequest -Uri $Url -Headers @{ 'X-API-Key' = $key; 'Accept' = 'application/zip' } -UseBasicParsing -OutFile $zip -PassThru -TimeoutSec 600 -ErrorAction Stop }
+        try { $r = Invoke-KeyedWebRequest @{ Uri = $Url; Headers = @{ 'X-API-Key' = $key; 'Accept' = 'application/zip' }; UseBasicParsing = $true; OutFile = $zip; PassThru = $true; TimeoutSec = 600 } }
         catch {
             $code = $null; if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
             throw "Download von jules-local fehlgeschlagen$(if ($code) { " (HTTP $code)" }): $($_.Exception.Message)"
