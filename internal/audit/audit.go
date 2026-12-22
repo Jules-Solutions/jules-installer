@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -281,7 +282,11 @@ func installPython() error {
 
 // InstallUV installs uv for the current user with its own installer (docs.astral.sh/uv).
 func InstallUV() error {
-	name, args := uvInstallCommand(runtime.GOOS)
+	name, args := webInstallCommand(runtime.GOOS, "https://astral.sh/uv/install.ps1", "sh", "https://astral.sh/uv/install.sh")
+	return runWebInstaller(name, args)
+}
+
+func runWebInstaller(name string, args []string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Env = withoutPSModulePath(os.Environ())
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -300,13 +305,14 @@ func withoutPSModulePath(env []string) []string {
 	})
 }
 
-// uvInstallCommand: on Windows the installer refuses to run under the execution policy a new PC has (Restricted), so
-// this one process bypasses it, as uv's documentation does. The PC's policy does not change.
-func uvInstallCommand(goos string) (string, []string) {
+// webInstallCommand runs a tool's own installer from its address. On Windows uv's refuses to run under the execution
+// policy a new PC has (Restricted), so this one process bypasses it, as uv's documentation does. The PC's policy does
+// not change. Elsewhere shell runs the script at url.
+func webInstallCommand(goos, ps1, shell, url string) (string, []string) {
 	if goos == "windows" {
-		return "powershell", []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://astral.sh/uv/install.ps1 | iex"}
+		return "powershell", []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm " + ps1 + " | iex"}
 	}
-	return "sh", []string{"-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"}
+	return shell, []string{"-c", "curl -LsSf " + url + " | " + shell}
 }
 
 func installNode() error {
@@ -336,12 +342,11 @@ func installNode() error {
 	}
 }
 
+// installClaude installs Claude Code with its own installer (code.claude.com/docs/en/setup), for the current user. It
+// needs neither Node.js nor npm, which a new PC does not have.
 func installClaude() error {
-	// Claude Code is installed via npm globally.
-	if !hasCommand("npm") {
-		return fmt.Errorf("npm required — install Node.js first, then: npm install -g @anthropic-ai/claude-code")
-	}
-	return runInstallCmd("npm", "install", "-g", "@anthropic-ai/claude-code")
+	name, args := webInstallCommand(runtime.GOOS, "https://claude.ai/install.ps1", "bash", "https://claude.ai/install.sh")
+	return runWebInstaller(name, args)
 }
 
 func installEditors() error {
@@ -375,27 +380,16 @@ func installEditors() error {
 
 func installSSHKeys() error {
 	// Generate an ed25519 key with no passphrase (user can add one later).
-	if hasCommand("ssh-keygen") {
-		home, _ := exec.Command("sh", "-c", "echo $HOME").Output()
-		if runtime.GOOS == "windows" {
-			// Windows ssh-keygen
-			return runInstallCmd("ssh-keygen", "-t", "ed25519", "-N", "", "-f",
-				fmt.Sprintf("%s\\.ssh\\id_ed25519", getHomeDir()))
-		}
-		_ = home
-		return runInstallCmd("ssh-keygen", "-t", "ed25519", "-N", "", "-f",
-			fmt.Sprintf("%s/.ssh/id_ed25519", getHomeDir()))
+	if !hasCommand("ssh-keygen") {
+		return fmt.Errorf("ssh-keygen not found — install OpenSSH")
 	}
-	return fmt.Errorf("ssh-keygen not found — install OpenSSH")
-}
-
-func getHomeDir() string {
-	if h, err := exec.Command("sh", "-c", "echo $HOME").Output(); err == nil {
-		s := string(h)
-		if len(s) > 0 && s[len(s)-1] == '\n' {
-			s = s[:len(s)-1]
-		}
-		return s
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
 	}
-	return "~"
+	dir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return runInstallCmd("ssh-keygen", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, "id_ed25519"))
 }

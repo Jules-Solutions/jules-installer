@@ -2,14 +2,43 @@
 package audit
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
+
+	"github.com/Jules-Solutions/jules-installer/internal/proc"
 )
+
+// FindClaude is the path of Claude Code: in the PATH as it is now, or where its own installer puts it. The PATH of this
+// process, and of the terminal that started it, is older than a Claude Code installed a minute ago.
+func FindClaude() (string, error) {
+	if p, err := proc.LookPath("claude"); err == nil {
+		return p, nil
+	}
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name = "claude.exe"
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		p := filepath.Join(home, ".local", "bin", name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("Claude Code is not installed (https://claude.ai/download): %w", exec.ErrNotFound)
+}
 
 // CheckClaude verifies Claude Code is installed. This is a critical
 // dependency — the entire platform is operated through Claude Code.
 func CheckClaude() Check {
-	out, err := exec.Command("claude", "--version").Output()
+	claude, err := FindClaude()
+	var out []byte
+	if err == nil {
+		out, err = exec.Command(claude, "--version").Output()
+	}
 	if err != nil {
 		return Check{
 			Name:   "Claude Code",

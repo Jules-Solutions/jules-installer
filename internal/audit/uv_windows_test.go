@@ -30,4 +30,9 @@ func TestWindowsPowerShellFindsItsModules(t *testing.T) {
 	if out, err := run(withoutPSModulePath(env)); err != nil || out != "Bypass" {
 		t.Errorf("Get-ExecutionPolicy = %q, %v; want Bypass", out, err)
 	}
+	// The installers' own way: uv's and Claude Code's.
+	t.Setenv("PSMODULEPATH", ps7)
+	if err := runWebInstaller("powershell", []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Get-ExecutionPolicy"}); err != nil {
+		t.Errorf("runWebInstaller hands PowerShell 7's modules on: %v", err)
+	}
 }

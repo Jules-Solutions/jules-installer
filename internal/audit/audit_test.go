@@ -93,12 +93,15 @@ func TestCountInstallableForTier(t *testing.T) {
 
 // uv's installer throws under the execution policy of a new Windows PC (Restricted) unless its process bypasses it.
 func TestUVInstallCommand(t *testing.T) {
-	name, args := uvInstallCommand("windows")
+	command := func(goos string) (string, []string) {
+		return webInstallCommand(goos, "https://astral.sh/uv/install.ps1", "sh", "https://astral.sh/uv/install.sh")
+	}
+	name, args := command("windows")
 	line := strings.Join(args, " ")
 	if name != "powershell" || !strings.Contains(line, "-ExecutionPolicy Bypass") || !strings.Contains(line, "https://astral.sh/uv/install.ps1") {
 		t.Errorf("windows: %s %s", name, line)
 	}
-	if name, args := uvInstallCommand("linux"); name != "sh" || !strings.Contains(strings.Join(args, " "), "https://astral.sh/uv/install.sh") {
+	if name, args := command("linux"); name != "sh" || !strings.Contains(strings.Join(args, " "), "https://astral.sh/uv/install.sh") {
 		t.Errorf("linux: %s %v", name, args)
 	}
 }
