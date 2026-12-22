@@ -90,12 +90,45 @@ func hasGit() bool {
 	return err == nil
 }
 
-// gitClone runs git clone with depth=1.
+// gitClone runs git clone with depth=1, and never asks anything: most users have no such repository, and the scaffold
+// takes over when the clone fails. Without this a PC that has git stops at ssh's host-key question or at Git Credential
+// Manager's GitHub sign-in window, for a repository the user has never heard of. git's own messages would land in the
+// middle of the terminal screen, so they are not shown.
 func gitClone(repoURL, targetDir string) error {
 	cmd := exec.Command("git", "clone", "--depth=1", repoURL, targetDir)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Env = quietGitEnv(os.Environ(), sshCommand())
 	return cmd.Run()
+}
+
+// sshCommand is the ssh the user's git uses: the environment's, his configuration's, or plain ssh.
+func sshCommand() string {
+	if c := os.Getenv("GIT_SSH_COMMAND"); c != "" {
+		return c
+	}
+	if out, err := exec.Command("git", "config", "--get", "core.sshCommand").Output(); err == nil {
+		if c := strings.TrimSpace(string(out)); c != "" {
+			return c
+		}
+	}
+	return "ssh"
+}
+
+// quietGitEnv is env for a git that fails where it would ask. A key or a token the user has set up works as before.
+func quietGitEnv(env []string, ssh string) []string {
+	var out []string
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH_COMMAND":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out,
+		"GIT_TERMINAL_PROMPT=0", // no user name or password in the terminal
+		"GCM_INTERACTIVE=never", // no sign-in window
+		"GIT_SSH_COMMAND="+ssh+" -o BatchMode=yes -o ConnectTimeout=10", // no host-key or passphrase question
+	)
 }
 
 // scaffoldVault creates a comprehensive vault directory structure aligned with
