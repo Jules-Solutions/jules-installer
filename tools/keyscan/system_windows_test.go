@@ -115,8 +115,9 @@ func TestNoStreams(t *testing.T) {
 	}
 }
 
-// junction makes link a junction to target.
-func junction(t *testing.T, target, link string) {
+// linkFolder makes link a junction to target: unlike a symlink it needs no
+// right that a normal account does not have.
+func linkFolder(t *testing.T, target, link string) {
 	t.Helper()
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
 		t.Fatalf("mklink: %v\n%s", err, out)
@@ -153,7 +154,7 @@ func reparse(t *testing.T, p string) {
 func TestScanReparsePoints(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	write(t, filepath.Join(outside, "secret.txt"), []byte("dck_outside"))
-	junction(t, outside, filepath.Join(root, "junction"))
+	linkFolder(t, outside, filepath.Join(root, "junction"))
 	code, out := scan(t, []string{"-root", root}, "")
 	if code != ExitClean || !strings.Contains(out, "; 1 links and devices not followed") {
 		t.Errorf("a junction: exit %d, want %d\n%s", code, ExitClean, out)
@@ -188,6 +189,44 @@ func TestScanPathInAnotherCase(t *testing.T) {
 		}
 		if strings.Contains(strings.ToLower(out), "test_example1234") {
 			t.Errorf("the output holds her key\n%s", out)
+		}
+	}
+}
+
+// The disk can hold names that Windows rewrites in a normal path ("foo." is
+// "foo", "nul" the device; WSL and archive tools make them). Each is read as
+// itself, and a folder too.
+func TestScanNamesWindowsRewrites(t *testing.T) {
+	root := t.TempDir()
+	t.Cleanup(func() { _ = os.RemoveAll(verbatim(root)) }) // TempDir's own might not find them
+	write(t, filepath.Join(root, "foo"), []byte("clean"))
+	write(t, filepath.Join(root, "sub", "b.txt"), []byte("clean"))
+	if err := os.Mkdir(verbatim(root)+`\sub.`, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{`foo.`, `nul`, `space `, `sub.\a.txt`}
+	for _, n := range names {
+		if err := os.WriteFile(verbatim(root)+`\`+n, []byte("dck_test_example"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := scan(t, []string{"-root", root}, "")
+	for _, n := range names {
+		if !strings.Contains(out, "FOUND: "+root+`\`+n+": prefix dck_ (utf-8) x1") {
+			t.Errorf("%q was not found: exit %d\n%s", n, code, out)
+		}
+	}
+}
+
+// verbatim and plain undo each other for a drive and for a network path.
+func TestVerbatim(t *testing.T) {
+	for p, want := range map[string]string{
+		`C:\`:              `\\?\C:\`,
+		`C:\a\foo.`:        `\\?\C:\a\foo.`,
+		`\\server\share\a`: `\\?\UNC\server\share\a`,
+	} {
+		if got := verbatim(p); got != want || verbatim(got) != want || plain(got) != p {
+			t.Errorf("%s: %s, and back %s", p, got, plain(got))
 		}
 	}
 }

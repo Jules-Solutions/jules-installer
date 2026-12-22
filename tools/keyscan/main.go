@@ -1,13 +1,14 @@
 // Command keyscan is REQ-GI-006's scan: after a run of the installer, no
 // file on her PC holds her platform key or the key prefix dck_.
 //
-//	keyscan [-root dir]... [-vault dir] [-exclude path=sha256]... [-key-stdin] [-control dir]
+//	keyscan [-root dir]... [-vault dir]... [-exclude path=sha256]... [-key-stdin] [-control dir]
 //
 // Without -root it scans what the requirement names: her profile
 // (%USERPROFILE%), %LOCALAPPDATA%, %PROGRAMDATA%, %ProgramFiles%\Jules
 // Solutions and the vault (-vault). A folder named on the command line
-// (-root, -vault) must be there, or the verdict is could-not-check; a default
-// folder this PC does not have is listed and left. Text and binary files
+// (-root, -vault) must be there, or the verdict is could-not-check; one that is
+// itself a link is followed. A default folder this PC does not have is listed
+// and left. Text and binary files
 // alike, for the prefix and, with -key-stdin, her key's value (one line on
 // stdin, never on the command line), each in UTF-8 and in UTF-16, as Windows
 // writes text.
@@ -59,7 +60,7 @@ import (
 	"time"
 )
 
-const usage = `usage: keyscan [-root dir]... [-vault dir] [-exclude path=sha256]... [-key-stdin] [-control dir]
+const usage = `usage: keyscan [-root dir]... [-vault dir]... [-exclude path=sha256]... [-key-stdin] [-control dir]
 
 Looks for the key prefix dck_ and her platform key in the files under the
 roots, in their names and in their alternate data streams.
@@ -95,21 +96,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		fs.PrintDefaults()
 	}
-	var roots, excludes multi
+	var roots, vaults, excludes multi
 	fs.Var(&roots, "root", "a folder to scan (repeatable); default: the folders REQ-GI-006 names")
-	vault := fs.String("vault", "", "her vault, scanned with the default folders")
+	fs.Var(&vaults, "vault", "her vault, scanned with the default folders (repeatable)")
 	fs.Var(&excludes, "exclude", "one of the program's own files, path=sha256 (repeatable)")
 	keyStdin := fs.Bool("key-stdin", false, "read her key's value from the first line of stdin")
 	control := fs.String("control", "", "where the control files are planted; default: the first root")
 	if err := fs.Parse(args); err != nil {
 		return ExitCouldNotScan
 	}
-	s.Roots = roots
+	if fs.NArg() > 0 {
+		// The flags after it would be dropped, a -vault among them.
+		fmt.Fprintf(stderr, "keyscan: %q belongs to no flag: a path with a space in it needs quotes\n", fs.Arg(0))
+		return ExitCouldNotScan
+	}
+	s.Roots = append(roots, vaults...) // an empty one too: it is no folder, so it is missing
 	if len(roots) == 0 {
 		s.Optional = defaultRoots()
-	}
-	if *vault != "" {
-		s.Roots = append(s.Roots, *vault)
 	}
 	for _, e := range excludes {
 		p, sum, ok := strings.Cut(e, "=")

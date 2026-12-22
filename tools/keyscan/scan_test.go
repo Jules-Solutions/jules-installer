@@ -453,3 +453,69 @@ func TestInterrupt(t *testing.T) {
 		}
 	}
 }
+
+// A root that is itself a link is followed: the caller named it. Counted as a
+// link like any other, a vault behind one would read as clean.
+func TestScanRootThatIsALink(t *testing.T) {
+	root, target := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(target, "sub", "config.toml"), []byte("dck_test_example"))
+	link := filepath.Join(t.TempDir(), "vault")
+	linkFolder(t, target, link)
+	code, out := scan(t, []string{"-root", root, "-vault", link}, "")
+	if code != ExitFound || !strings.Contains(out, "FOUND: "+filepath.Join(link, "sub", "config.toml")+": ") {
+		t.Errorf("exit %d, want %d\n%s", code, ExitFound, out)
+	}
+}
+
+// What the command line says is all taken: a stray word (a path with a space
+// and no quotes) would drop the flags after it, a second -vault the first, and
+// an empty -vault (a variable that is not set) itself.
+func TestScanDropsNoFolderNamed(t *testing.T) {
+	clean, dirty := t.TempDir(), t.TempDir()
+	found := write(t, filepath.Join(dirty, "config.toml"), []byte("dck_test_example"))
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"-root", clean, "Muster", "-vault", dirty}, ExitCouldNotScan, "keyscan: \"Muster\" belongs to no flag"},
+		{[]string{"-root", clean, "-vault", dirty, "-vault", clean}, ExitFound, "FOUND: " + found + ": "},
+		{[]string{"-root", clean, "-vault", ""}, ExitCouldNotScan, "a named folder is missing"},
+	} {
+		if code, out := scan(t, c.args, ""); code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%v: exit %d, want %d\n%s", c.args, code, c.code, out)
+		}
+	}
+}
+
+// failing gives its text, then an error, as a file does that another program
+// has locked in part.
+type failing struct{ io.Reader }
+
+func (f failing) Read(p []byte) (int, error) {
+	n, err := f.Reader.Read(p)
+	if err == io.EOF {
+		err = errors.New("another process has locked a portion of the file")
+	}
+	return n, err
+}
+func (failing) Close() error { return nil }
+
+// What was found in a file before a read error is found, and the file is
+// listed as not read too.
+func TestScanFindsBeforeAReadError(t *testing.T) {
+	root := t.TempDir()
+	p := write(t, filepath.Join(root, "state.db"), []byte("x"))
+	old := openFile
+	defer func() { openFile = old }()
+	openFile = func(q string) (io.ReadCloser, error) {
+		if q == p {
+			return failing{strings.NewReader("dck_test_example")}, nil
+		}
+		return old(q)
+	}
+	code, out := scan(t, []string{"-root", root}, "")
+	if code != ExitFound || !strings.Contains(out, "FOUND: "+p+": ") || !strings.Contains(out, "not read: "+p+": another process") {
+		t.Errorf("exit %d, want %d\n%s", code, ExitFound, out)
+	}
+}

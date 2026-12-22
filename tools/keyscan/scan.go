@@ -36,7 +36,7 @@ const Prefix = "dck_"
 var chunkSize = 1 << 20
 
 // openFile opens a file to read (a variable for tests).
-var openFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
+var openFile = func(path string) (io.ReadCloser, error) { return os.Open(verbatim(path)) }
 
 // listStreams lists a file's or a folder's alternate data streams (a variable
 // for tests).
@@ -124,6 +124,8 @@ type Scanner struct {
 	controls map[string]bool
 }
 
+const sep = string(filepath.Separator)
+
 // samePath compares two cleaned absolute paths as the file system does.
 func samePath(a, b string) bool {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
@@ -137,9 +139,14 @@ func within(p, root string) bool {
 	if samePath(p, root) {
 		return true
 	}
-	sep := string(filepath.Separator)
 	r := strings.TrimSuffix(root, sep) + sep
 	return len(p) > len(r) && samePath(p[:len(r)], r)
+}
+
+// absPath is p from the top of its volume, as a person writes it.
+func absPath(p string) (string, error) {
+	a, err := filepath.Abs(p)
+	return plain(a), err
 }
 
 // dedupe keeps each root once, and no root inside another: a file is scanned once.
@@ -149,11 +156,11 @@ func dedupe(roots []string) ([]string, error) {
 		if r == "" {
 			continue
 		}
-		a, err := filepath.Abs(r)
+		a, err := absPath(r)
 		if err != nil {
 			return nil, err
 		}
-		abs = append(abs, filepath.Clean(a))
+		abs = append(abs, a)
 	}
 	sort.Slice(abs, func(i, j int) bool { return len(abs[i]) < len(abs[j]) })
 	var out []string
@@ -179,15 +186,15 @@ func (s *Scanner) PlantControls(dir string) (func() error, error) {
 		return nil, err
 	}
 	token := Prefix + "keyscan_control_" + hex.EncodeToString(r[:])
-	abs, err := filepath.Abs(dir)
+	abs, err := absPath(dir)
 	if err != nil {
 		return nil, err
 	}
 	sub := filepath.Join(abs, "keyscan-control-"+hex.EncodeToString(r[:4]))
-	if err := os.MkdirAll(sub, 0o700); err != nil {
+	if err := os.MkdirAll(verbatim(sub), 0o700); err != nil {
 		return nil, err
 	}
-	remove := func() error { return os.RemoveAll(sub) }
+	remove := func() error { return os.RemoveAll(verbatim(sub)) }
 	if err := s.plant(sub, token); err != nil {
 		_ = remove()
 		return nil, err
@@ -215,7 +222,7 @@ func (s *Scanner) plant(sub, token string) error {
 		bin:  slices.Concat(noise[:2048], utf16le(token), noise[2048:]),
 		name: nil,
 	} {
-		if err := os.WriteFile(p, data, 0o600); err != nil {
+		if err := os.WriteFile(verbatim(p), data, 0o600); err != nil {
 			return err
 		}
 		s.controls[p] = false
@@ -261,14 +268,19 @@ func (s *Scanner) Scan(ctx context.Context) (*Result, error) {
 	w := &pass{Scanner: s, ctx: ctx, ps: patterns(s.Key), res: res, matched: make([]bool, len(s.Exclude))}
 	defer w.wipe()
 	for _, root := range roots {
-		if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		if fi, err := os.Stat(verbatim(root)); err != nil || !fi.IsDir() {
 			return nil, fmt.Errorf("root %s is not a folder this scan can read: %v", root, err)
 		}
 		w.rootNames(root)
-		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		// The separator at its end makes the walk follow a root that is a link,
+		// which it would only count. Verbatim, Windows opens each name as the disk
+		// has it: "a." would be "a" otherwise, and "nul" the device.
+		top := strings.TrimSuffix(verbatim(root), sep) + sep
+		err := filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			p = plain(filepath.Clean(p))
 			if err != nil {
 				w.unread(p, err)
 				if d != nil && d.IsDir() {
@@ -346,12 +358,12 @@ func (w *pass) visit(p string, d fs.DirEntry) error {
 // names it. It reports whether all of it was read.
 func (w *pass) content(path, at string) bool {
 	hits, n, err := searchFile(w.ctx, path, w.ps)
+	w.add(hits, at)
 	if err != nil {
 		w.unread(at, err)
 		return false
 	}
 	w.res.Bytes += n
-	w.add(hits, at)
 	return true
 }
 
@@ -439,7 +451,7 @@ func isDir(p string) bool {
 
 func (s *Scanner) excluded(p string) int {
 	for i, e := range s.Exclude {
-		if a, err := filepath.Abs(e.Path); err == nil && samePath(filepath.Clean(a), p) {
+		if a, err := absPath(e.Path); err == nil && samePath(a, p) {
 			return i
 		}
 	}
@@ -496,6 +508,7 @@ func fileSum(p string) (string, error) {
 // searchFile reads p in chunks, until ctx ends. Each chunk is searched after
 // the last longest-1 bytes of the one before (the carry), so a match across two
 // chunks is found; a match that lies wholly in the carry was counted before.
+// With an error it returns what it found until then.
 func searchFile(ctx context.Context, p string, ps []pattern) ([]Hit, int64, error) {
 	f, err := openFile(p)
 	if err != nil {
@@ -513,8 +526,8 @@ func searchFile(ctx context.Context, p string, ps []pattern) ([]Hit, int64, erro
 	var base int64 // the file offset of buf[0]
 	var total int64
 	for {
-		if ctx.Err() != nil {
-			return nil, total, ctx.Err()
+		if err = ctx.Err(); err != nil {
+			break
 		}
 		n, rerr := io.ReadFull(f, chunk)
 		total += int64(n)
@@ -537,7 +550,7 @@ func searchFile(ctx context.Context, p string, ps []pattern) ([]Hit, int64, erro
 		}
 		if rerr != nil {
 			if !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
-				return nil, total, rerr
+				err = rerr
 			}
 			break
 		}
@@ -552,7 +565,7 @@ func searchFile(ctx context.Context, p string, ps []pattern) ([]Hit, int64, erro
 			out = append(out, h)
 		}
 	}
-	return out, total, nil
+	return out, total, err
 }
 
 // Verdict is the exit code of a result: could not check when the pass was

@@ -13,3 +13,7 @@ func plantStream(string, string, []byte) (bool, error) { return false, nil }
 func irregular(string) (link bool, why string) { return false, "an irregular file" }
 
 func longName(p string) (string, error) { return p, nil }
+
+func verbatim(p string) string { return p }
+
+func plain(p string) string { return p }
