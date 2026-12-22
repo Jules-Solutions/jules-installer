@@ -115,7 +115,6 @@ type tier1DoneMsg struct {
 	localErr error
 	mcpPath  string
 	mcpErr   error
-	inGit    bool // the vault's repository holds .mcp.json already
 }
 
 // launchDoneMsg is sent after the Claude Code launch attempt completes.
@@ -210,7 +209,6 @@ type Model struct {
 
 	// Why the Tier 1 MCP config was not written, nil when it was.
 	mcpWriteErr error
-	mcpInGit    bool // git would commit the .mcp.json with the key (setup.MCPFileInGit)
 
 	// Claude Code launch state (Done screen).
 	launchAttempted bool
@@ -415,7 +413,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tier1DoneMsg:
 		m.installedLocal, m.installLocalErr = msg.local, msg.localErr
-		m.mcpPathWritten, m.mcpWriteErr, m.mcpInGit = msg.mcpPath, msg.mcpErr, msg.inGit
+		m.mcpPathWritten, m.mcpWriteErr = msg.mcpPath, msg.mcpErr
 		m.state = stateDone
 		return m, nil
 
@@ -914,9 +912,6 @@ func (m Model) confirmRerun() (tea.Model, tea.Cmd) {
 		} else {
 			m.rerunMessage = "MCP config rewritten successfully."
 			m.rerunMessageErr = false
-			if cfg, err := config.LoadConfig(); err == nil && cfg.Local.Tier == config.TierFull && setup.MCPFileInGit(cfg.Local.VaultPath) {
-				m.rerunMessage += " " + setup.MCPInGitHint
-			}
 		}
 		// Stay on the re-run screen so the user sees the confirmation line.
 		return m, nil
@@ -1191,7 +1186,6 @@ func (m Model) writeConfigAndFinish() (tea.Model, tea.Cmd) {
 				setup.MCPWriteOptions{LocalToolsMCP: localTools, LocalMCPCommand: msg.local.MCPCommand},
 			)
 			if msg.mcpErr == nil {
-				msg.inGit = setup.MCPFileInGit(vaultPath)
 				_ = persistMCPPathAndLocalTools(msg.mcpPath, localTools)
 			}
 		}

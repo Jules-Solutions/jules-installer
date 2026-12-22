@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,6 +16,8 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/audit"
 	"github.com/Jules-Solutions/jules-installer/internal/auth"
+	"github.com/Jules-Solutions/jules-installer/internal/config"
+	"github.com/Jules-Solutions/jules-installer/internal/setup"
 )
 
 // still shows one screen through Bubbletea's own renderer: nothing before the window's size is known, then the screen.
@@ -59,7 +64,50 @@ const uvError = "uv tool install: uv.exe: exit status 2: error: Failed to instal
 	"  Caused by: failed to remove file `C:\\Users\\a-long-user-name\\AppData\\Roaming\\uv\\tools\\jules-local\\Scripts\\jules.exe`: " +
 	"Access is denied. (os error 5). Close Claude Code and run the installer again"
 
+// trackedVault is a vault whose repository holds .mcp.json with a key in it, and what the installer says about it: the
+// longest of its reasons, and the one with steps to take.
+func trackedVault(t *testing.T) (string, error) {
+	t.Helper()
+	vault := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, ".mcp.json"), []byte(`{"mcpServers":{"jules":{"headers":{"X-API-Key":"dck_old"}}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} { // in the index is enough
+		if out, err := exec.Command("git", append([]string{"-C", vault}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	_, err := setup.WriteMCPConfigForTier(config.TierFull, vault, "dck_new", "")
+	if !errors.Is(err, setup.ErrKeyInGit) {
+		t.Fatalf("the tracked file: %v", err)
+	}
+	return vault, err
+}
+
+// The re-run menu's own way to write the file: refused too, and read whole in the smallest window.
+func TestTheMenuWritesNoKeyIntoATrackedFile(t *testing.T) {
+	vault, inGit := trackedVault(t)
+	m, _ := tier1Model(t, nil)
+	cfg := config.DefaultConfig()
+	cfg.Auth.APIKey, cfg.Local.Tier, cfg.Local.VaultPath, cfg.Local.MCPPath = "dck_new", config.TierFull, vault, filepath.Join(vault, ".mcp.json")
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.state, m.rerunCursor = stateRerun, rerunRewriteMCP
+	m, _ = step(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	got := onScreen(t, m, 80, 24)
+	for _, w := range []string{"Setup Already Configured", inGit.Error(), "to confirm."} {
+		if !strings.Contains(got, w) {
+			t.Errorf("not on the screen: %q\n%s", w, got)
+		}
+	}
+	if b, err := os.ReadFile(cfg.Local.MCPPath); err != nil || strings.Contains(string(b), "dck_new") {
+		t.Errorf("the file holds the new key (%v)", err)
+	}
+}
+
 func TestTheLastScreenFitsTheWindow(t *testing.T) {
+	_, inGit := trackedVault(t)
 	long := "uv tool install: uv.exe: exit status 2:"
 	for i := range 48 {
 		long += fmt.Sprintf("\n + package-%d==1.%d.0", i, i)
@@ -69,23 +117,24 @@ func TestTheLastScreenFitsTheWindow(t *testing.T) {
 		for _, tc := range []struct {
 			name                 string
 			vault, local, config error
-			inGit                bool
 			want                 []string
 		}{
-			{"uv's reason", nil, errors.New(uvError), nil, false,
+			{"uv's reason", nil, errors.New(uvError), nil,
 				[]string{"jules-local not installed: uv tool install", "Access is denied", "Close Claude Code and run the installer again"}},
-			{"a reason of 50 lines", nil, errors.New(long), nil, false,
+			{"a reason of 50 lines", nil, errors.New(long), nil,
 				[]string{"jules-local not installed: uv tool install", "no such host", "Close Claude Code and run the installer again"}},
-			{"all three failed", errors.New("scaffold failed: denied"), errors.New(uvError), errors.New("writing .mcp.json: denied"), false,
+			{"all three failed", errors.New("scaffold failed: denied"), errors.New(uvError), errors.New("writing .mcp.json: denied"),
 				[]string{"Vault not set up: scaffold failed", "jules-local not installed", "MCP config not written: writing .mcp.json: denied"}},
-			{"the key's file is in git", nil, errors.New(uvError), nil, true,
-				[]string{"jules-local not installed", "git rm --cached .mcp.json"}},
+			{"the key's file is in git", nil, errors.New(uvError), inGit,
+				[]string{"jules-local not installed", "MCP config not written: " + inGit.Error()}},
+			{"the key's file is in git, nothing else", nil, nil, inGit,
+				[]string{"MCP config not written: " + inGit.Error()}},
 		} {
 			t.Run(fmt.Sprintf("%s, %dx%d", tc.name, size[0], size[1]), func(t *testing.T) {
 				m, _ := tier1Model(t, nil)
 				m.auditResults = []audit.Check{{}}
 				m.vaultDownloadMethod, m.setupConfigMCP, m.mcpPathWritten = "scaffold", true, `C:\Users\sacuser\Sacuser.Life\.mcp.json`
-				m.vaultDownloadErr, m.installLocalErr, m.mcpWriteErr, m.mcpInGit = tc.vault, tc.local, tc.config, tc.inGit
+				m.vaultDownloadErr, m.installLocalErr, m.mcpWriteErr = tc.vault, tc.local, tc.config
 				m.state = stateDone
 				got := onScreen(t, m, size[0], size[1])
 				for _, w := range append(tc.want, "Setup incomplete", "Run the installer again to retry", "to exit.") {
@@ -152,4 +201,3 @@ func TestASignInHeHasLeftSaysNothing(t *testing.T) {
 		t.Errorf("a wrong key: state %d\n%s", bad.state, got)
 	}
 }
-

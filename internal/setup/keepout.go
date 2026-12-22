@@ -20,7 +20,7 @@ const mcpIgnore = "/.mcp.json"
 // keepOutOfGit adds the vault's .mcp.json to its .gitignore, unless git ignores it already. It runs before the key is
 // written, and every other line of the file stays. A vault that is no git repository gets the line too: it may become one.
 func keepOutOfGit(vault string) error {
-	if checkIgnore(vault) == 0 {
+	if checkIgnore(filepath.Join(vault, ".mcp.json")) == 0 {
 		return nil
 	}
 	path := filepath.Join(vault, ".gitignore")
@@ -60,18 +60,54 @@ func keepOutOfGit(vault string) error {
 	return nil
 }
 
-// MCPFileInGit reports whether git would take the vault's .mcp.json into a commit although .gitignore names it: it is
-// in the repository already, from before. Its history is the user's: the installer says so and changes nothing.
-func MCPFileInGit(vault string) bool { return checkIgnore(vault) == 1 }
+// ErrKeyInGit: git would take the vault's .mcp.json into a commit, so the API key is not written into it.
+var ErrKeyInGit = errors.New("your API key must not go into the vault's git repository")
 
-// MCPInGitHint is what the user reads when MCPFileInGit.
-const MCPInGitHint = "This vault's git repository already holds .mcp.json, and the file now has your API key in it. " +
-	"Before your next commit, run: git rm --cached .mcp.json"
+// refuseTracked is an ErrKeyInGit that says what to do when git would commit the vault's .mcp.json although .gitignore
+// names it: the file is in the repository already, on purpose or from v0.4.0. A vault with an automatic backup would
+// have the key in its history before anybody read a warning. A git that cannot answer for a file that is in a
+// repository counts as a yes. The history is the user's: nothing is changed there.
+func refuseTracked(vault string) error {
+	path := filepath.Join(vault, ".mcp.json")
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		path = p // the file mergeServers writes
+	}
+	old, err := os.ReadFile(path)
+	missing := errors.Is(err, fs.ErrNotExist)
+	switch code := checkIgnore(path); {
+	case code == 0:
+		return nil
+	case code != 1 && (missing || !inRepository(filepath.Dir(path))):
+		return nil
+	case code != 1:
+		return fmt.Errorf("%w, and git cannot say whether it holds .mcp.json. Check that \"git status\" works in the vault's "+
+			"folder, and run the installer again", ErrKeyInGit)
+	}
+	msg := "it holds .mcp.json. In the vault's folder run \"git rm --cached .mcp.json\", commit, and run the installer again"
+	if bytes.Contains(old, []byte("dck_")) {
+		msg += ". There is an API key in the file already: create a new one and revoke the old one"
+	}
+	return fmt.Errorf("%w: %s", ErrKeyInGit, msg)
+}
 
-// checkIgnore is the exit code of `git check-ignore` for the vault's .mcp.json: 0 when git ignores it, 1 when it does
-// not (a file in the repository counts as not ignored), anything else when git cannot say: no git, no repository.
-func checkIgnore(vault string) int {
-	cmd := proc.Command(context.Background(), "git", "-C", vault, "check-ignore", "-q", "--", ".mcp.json")
+// inRepository looks for a .git in dir and above it, for the case that git itself does not answer.
+func inRepository(dir string) bool {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return false
+		}
+		dir = up
+	}
+}
+
+// checkIgnore is the exit code of `git check-ignore` for the file at path: 0 when git ignores it, 1 when it does not (a
+// file in the repository counts as not ignored), anything else when git cannot say: no git, no repository.
+func checkIgnore(path string) int {
+	cmd := proc.Command(context.Background(), "git", "-C", filepath.Dir(path), "check-ignore", "-q", "--", filepath.Base(path))
 	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {

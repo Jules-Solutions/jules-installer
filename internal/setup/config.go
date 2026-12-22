@@ -80,7 +80,7 @@ func ForeignMCPAddress(mcpURL string) string {
 // The servers are merged into the file: every other server and every other key in it stays (mergeServers).
 //
 // The file is written with mode 0600 because it contains the API key, and in a vault it goes into .gitignore first
-// (keepOutOfGit); MCPFileInGit says when git would commit it all the same.
+// (keepOutOfGit). When git would commit it all the same, nothing is written: ErrKeyInGit.
 // Returns the absolute path of the written file.
 func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, opts ...MCPWriteOptions) (string, error) {
 	if apiKey == "" {
@@ -121,6 +121,9 @@ func WriteMCPConfigForTier(tier config.Tier, vaultPath, apiKey, mcpURL string, o
 			remove = append(remove, localServerName) // switched off in the re-run menu
 		}
 		if err := keepOutOfGit(vaultPath); err != nil {
+			return "", err
+		}
+		if err := refuseTracked(vaultPath); err != nil {
 			return "", err
 		}
 
