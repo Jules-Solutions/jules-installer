@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/nofollow"
 )
 
 // apiKeyVerifyResponse is returned by /api/auth/api-key/verify.
@@ -47,8 +49,9 @@ func verifyAPIKey(authURL, key string) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "jules-installer")
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	// The body carries the key: never follow a redirect (net/http sends a body
+	// again on 307 and 308, and the headers on every redirect).
+	resp, err := nofollow.Client(nil, 10*time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("calling verify endpoint: %w", err)
 	}
