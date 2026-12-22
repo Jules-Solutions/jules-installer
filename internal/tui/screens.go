@@ -51,7 +51,7 @@ func renderTier(m Model) string {
 	tier2Desc := []string{
 		"Just wire Claude Code up to jules.solutions over MCP. No vault, no jules-local.",
 		"Best for: trying it out, headless servers, users who don't want a local install.",
-		"Writes ~/.claude/.mcp.json — Claude Code picks it up on next restart.",
+		"Adds the server to ~/.claude.json — Claude Code picks it up on next restart.",
 	}
 	if m.tierCursor == tierChoiceRemote {
 		sb.WriteString("  " + highlightStyle.Render("> 2. "+tier2Label))
@@ -125,7 +125,8 @@ func renderRerun(m Model) string {
 	opts := []rerunOpt{
 		{"Change tier", "Switch between Full install and Remote-only, re-run setup.", rerunChangeTier},
 		{"Re-run audit", "Re-check the environment (git, docker, python, CC, etc.).", rerunReAudit},
-		{"Re-write MCP config", "Regenerate .mcp.json at the recorded path. Use after an API key rotation.", rerunRewriteMCP},
+		{"Re-write MCP config", "Regenerate .mcp.json at the recorded path from the current settings.", rerunRewriteMCP},
+		{"Sign in again", "Get a new API key, for example when the stored one is refused.", rerunSignIn},
 	}
 	if m.tier == config.TierFull {
 		// Show current state inline so the user knows what "toggle" will do.
@@ -151,21 +152,21 @@ func renderRerun(m Model) string {
 			sb.WriteString("  " + highlightStyle.Render(fmt.Sprintf("> %d. %s", i+1, o.label)))
 			sb.WriteString("\n     " + bodyStyle.Render(o.desc) + "\n")
 		} else {
-			sb.WriteString("    " + bodyStyle.Render(fmt.Sprintf("%d. %s", i+1, o.label)))
-			sb.WriteString("\n     " + mutedStyle.Render(o.desc) + "\n")
+			// Only the chosen entry is explained: the whole menu fits a window of 24 lines.
+			sb.WriteString("    " + bodyStyle.Render(fmt.Sprintf("%d. %s", i+1, o.label)) + "\n")
 		}
 	}
 	sb.WriteString("\n")
 
 	if m.rerunMessage != "" {
 		if m.rerunMessageErr {
-			sb.WriteString("  " + errorStyle.Render(m.rerunMessage) + "\n\n")
+			sb.WriteString(wrapped(" ", m.rerunMessage, errorStyle, m.width, 6) + "\n")
 		} else {
-			sb.WriteString("  " + successStyle.Render(m.rerunMessage) + "\n\n")
+			sb.WriteString(wrapped(" ", m.rerunMessage, successStyle, m.width, 6) + "\n")
 		}
 	}
 
-	sb.WriteString("  " + mutedStyle.Render("↑/↓ or 1-4 to choose, ") +
+	sb.WriteString("  " + mutedStyle.Render(fmt.Sprintf("↑/↓ or 1-%d to choose, ", len(opts))) +
 		highlightStyle.Render("Enter") + mutedStyle.Render(" to confirm."))
 	sb.WriteString("\n")
 
@@ -221,18 +222,28 @@ func renderAuth(m Model) string {
 
 	switch m.authState {
 	case authStateBrowser:
+		if m.authErrMsg != "" {
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.authErrMsg, bodyStyle, m.width, 6))
+			sb.WriteString("\n  " + mutedStyle.Render("Press ") + highlightStyle.Render("b") + mutedStyle.Render(" to open the browser again, or ") +
+				highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
+			break
+		}
 		sb.WriteString("  " + SpinnerWithMessage(m.spinnerFrame, "Opening browser…"))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("Waiting for you to log in at:"))
 		sb.WriteString("\n  " + highlightStyle.Render("  https://auth.jules.solutions"))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("If the browser didn't open, press ") +
-			highlightStyle.Render("d") + mutedStyle.Render(" for device code or ") +
 			highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
 
 	case authStateDevice:
 		sb.WriteString("  " + subtitleStyle.Render("Device Code"))
 		sb.WriteString("\n\n")
+		if m.authErrMsg != "" {
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.authErrMsg, bodyStyle, m.width, 6))
+			sb.WriteString("\n  " + mutedStyle.Render("Press ") + highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
+			break
+		}
 		if m.deviceCode != "" {
 			sb.WriteString("  " + bodyStyle.Render("Go to:"))
 			sb.WriteString("\n  " + codeStyle.Render("  "+m.deviceVerifyURI+"  "))
@@ -256,7 +267,7 @@ func renderAuth(m Model) string {
 		}
 		sb.WriteString("\n\n")
 		if m.authErrMsg != "" {
-			sb.WriteString("  " + errorStyle.Render(m.authErrMsg))
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.authErrMsg, bodyStyle, m.width, 6))
 			sb.WriteString("\n")
 		}
 		sb.WriteString("  " + mutedStyle.Render("Press Enter to validate · Esc to go back"))
@@ -347,7 +358,7 @@ func renderAudit(m Model) string {
 			if r.Success {
 				sb.WriteString("  " + successStyle.Render("✓") + " " + bodyStyle.Render(r.Name) + " " + mutedStyle.Render(r.Detail) + "\n")
 			} else {
-				sb.WriteString("  " + errorStyle.Render("✗") + " " + bodyStyle.Render(r.Name) + " " + mutedStyle.Render(r.Detail) + "\n")
+				sb.WriteString(wrapped("  "+errorStyle.Render("✗"), r.Name+" "+r.Detail, bodyStyle, m.width, 3))
 			}
 		}
 		sb.WriteString("\n")
@@ -402,6 +413,10 @@ func renderSetup(m Model) string {
 			sb.WriteString("  " + m.setupVaultInput.View())
 		}
 		sb.WriteString("\n\n")
+		if m.setupErrMsg != "" {
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.setupErrMsg, bodyStyle, m.width, 4))
+			sb.WriteString("\n")
+		}
 		sb.WriteString("  " + mutedStyle.Render("Press ") + highlightStyle.Render("Enter") + mutedStyle.Render(" to confirm"))
 
 	case setupConfirmMCP:
@@ -425,7 +440,7 @@ func renderSetup(m Model) string {
 		sb.WriteString("  " + mutedStyle.Render("Adds a second MCP server (stdio bridge to jules-local) so Claude Code can"))
 		sb.WriteString("\n  " + mutedStyle.Render("run exec, file, terminal_spawn, and git operations against your machine."))
 		sb.WriteString("\n\n")
-		sb.WriteString("  " + mutedStyle.Render("Default: No. Most users don't need this and remote SSE covers the common case."))
+		sb.WriteString("  " + mutedStyle.Render("Default: No. Most users don't need this and the remote server covers the common case."))
 		sb.WriteString("\n  " + mutedStyle.Render("Power users who want a CC → local-machine bridge should pick Yes."))
 		sb.WriteString("\n\n")
 		if m.setupLocalToolsMCP {
@@ -478,17 +493,28 @@ func renderDownload(m Model) string {
 
 // renderConfig renders the config writing screen.
 func renderConfig(m Model) string {
-	_ = m
 	return "\n" + titleStyle.Render("  Writing Configuration") + "\n\n" +
-		SpinnerWithMessage(0, "Writing config files…") + "\n"
+		"  " + SpinnerWithMessage(m.spinnerFrame, "Installing jules-local and writing config files. This can take a few minutes…") + "\n"
 }
 
 // renderDone renders the completion screen with an honest, tier-aware summary.
 func renderDone(m Model) string {
 	var sb strings.Builder
 	sb.WriteString("\n")
-	sb.WriteString(successStyle.Render("  ✓ Setup Complete"))
+	problems := m.problems()
+	if len(problems) == 0 {
+		sb.WriteString(successStyle.Render("  ✓ Setup Complete"))
+	} else {
+		sb.WriteString(errorStyle.Render("  ✗ Setup incomplete"))
+	}
 	sb.WriteString("\n\n")
+	for _, p := range problems {
+		sb.WriteString(wrapped("  "+errorStyle.Render("✗"), p, bodyStyle, m.width, max(3, 6/len(problems))))
+	}
+	if len(problems) > 0 {
+		sb.WriteString("    " + mutedStyle.Render("Run the installer again to retry. What worked stays."))
+		sb.WriteString("\n\n")
+	}
 
 	// Tier indicator — makes it crystal clear to the user which path ran.
 	tierLabel := "Full install (Tier 1)"
@@ -545,42 +571,52 @@ func renderDone(m Model) string {
 			sb.WriteString("\n")
 		}
 
-		// jules-local install status (Tier 1 only).
-		if m.installLocalErr != nil {
-			sb.WriteString("  " + warningStyle.Render("⚠") + " " + bodyStyle.Render("jules-local not installed: "+m.installLocalErr.Error()))
+		// jules-local install status (Tier 1 only); a failure is listed at the top.
+		if m.installLocalErr == nil && m.installedLocal.Version != "" {
+			sb.WriteString("  " + successStyle.Render("✓") + " " + bodyStyle.Render("jules-local installed ("+m.installedLocal.Version+")"))
 			sb.WriteString("\n")
-			sb.WriteString("    " + mutedStyle.Render("Install manually: uv tool install git+https://github.com/Jules-Solutions/jules-local.git"))
-			sb.WriteString("\n")
-		} else if setup.JulesLocalVersion() != "" {
-			sb.WriteString("  " + successStyle.Render("✓") + " " + bodyStyle.Render("jules-local installed ("+setup.JulesLocalVersion()+")"))
-			sb.WriteString("\n")
+			if m.installedLocal.Note != "" {
+				sb.WriteString("    " + mutedStyle.Render(m.installedLocal.Note))
+				sb.WriteString("\n")
+			}
 		}
+	}
+	if m.mcpPathWritten != "" {
+		if note := setup.ForeignMCPAddress(storedMCPURL()); note != "" {
+			sb.WriteString(wrapped("  "+warningStyle.Render("!"), note, bodyStyle, m.width, 3))
+		}
+	}
+	if m.mcpInGit {
+		sb.WriteString(wrapped("  "+warningStyle.Render("!"), setup.MCPInGitHint, bodyStyle, m.width, 4))
 	}
 	sb.WriteString("\n")
 
-	// Next steps — tier-specific.
+	// Next steps — tier-specific. After a failure the next step is at the top, and the screen stays short: Bubbletea
+	// drops lines from the top when it does not fit the window.
 	vaultPath := ""
 	if m.setupVaultInput != nil {
 		vaultPath = m.setupVaultInput.Value()
 	}
-	sb.WriteString(subtitleStyle.Render("  Next steps:"))
-	sb.WriteString("\n")
-	if m.tier == config.TierRemote {
-		sb.WriteString("  " + bodyStyle.Render("  1. Restart Claude Code (it re-reads ~/.claude/.mcp.json on launch)"))
+	if len(problems) == 0 {
+		sb.WriteString(subtitleStyle.Render("  Next steps:"))
 		sb.WriteString("\n")
-		sb.WriteString("  " + bodyStyle.Render("  2. In any CC session, try: ") + codeStyle.Render(" /mcp ") + bodyStyle.Render(" to confirm jules.solutions is connected"))
-		sb.WriteString("\n")
-		sb.WriteString("  " + mutedStyle.Render("  Later, upgrade to full install with: ") + codeStyle.Render(" jules-setup --tier 1 "))
-	} else if vaultPath != "" {
-		sb.WriteString("  " + bodyStyle.Render("  1. cd "+vaultPath))
-		sb.WriteString("\n")
-		sb.WriteString("  " + bodyStyle.Render("  2. claude  (start Claude Code in your vault)"))
-	} else {
-		sb.WriteString("  " + bodyStyle.Render("  1. Your API key is saved — CLI tools will pick it up automatically"))
-		sb.WriteString("\n")
-		sb.WriteString("  " + bodyStyle.Render("  2. Run claude in your vault directory"))
+		if m.tier == config.TierRemote {
+			sb.WriteString("  " + bodyStyle.Render("  1. Restart Claude Code (it re-reads ~/.claude.json on launch)"))
+			sb.WriteString("\n")
+			sb.WriteString("  " + bodyStyle.Render("  2. In any CC session, try: ") + codeStyle.Render(" /mcp ") + bodyStyle.Render(" to confirm jules.solutions is connected"))
+			sb.WriteString("\n")
+			sb.WriteString("  " + mutedStyle.Render("  Later, upgrade to full install with: ") + codeStyle.Render(" jules-setup --tier 1 "))
+		} else if vaultPath != "" {
+			sb.WriteString("  " + bodyStyle.Render("  1. "+cdCommand(vaultPath)))
+			sb.WriteString("\n")
+			sb.WriteString("  " + bodyStyle.Render("  2. claude  (start Claude Code in your vault)"))
+		} else {
+			sb.WriteString("  " + bodyStyle.Render("  1. Your API key is saved — CLI tools will pick it up automatically"))
+			sb.WriteString("\n")
+			sb.WriteString("  " + bodyStyle.Render("  2. Run claude in your vault directory"))
+		}
+		sb.WriteString("\n\n")
 	}
-	sb.WriteString("\n\n")
 
 	// Launch prompt — Tier 2 has no vault to launch CC in, so the prompt is different.
 	if m.tier == config.TierRemote {
@@ -594,12 +630,12 @@ func renderDone(m Model) string {
 	if m.launchAttempted {
 		if m.launchErr != nil {
 			// Launch failed — show manual instructions.
-			sb.WriteString("  " + warningStyle.Render("! Could not open terminal automatically."))
-			sb.WriteString("\n\n")
+			sb.WriteString(wrapped("  "+warningStyle.Render("!"), "Claude Code did not start: "+m.launchErr.Error(), bodyStyle, m.width, 3))
+			sb.WriteString("\n")
 			sb.WriteString("  " + subtitleStyle.Render("To start Claude Code manually:"))
 			sb.WriteString("\n")
 			if vaultPath != "" {
-				sb.WriteString("  " + codeStyle.Render("  cd "+vaultPath+"  "))
+				sb.WriteString("  " + codeStyle.Render("  "+cdCommand(vaultPath)+"  "))
 				sb.WriteString("\n")
 				sb.WriteString("  " + codeStyle.Render("  claude  "))
 			} else {
@@ -621,11 +657,20 @@ func renderDone(m Model) string {
 	return sb.String()
 }
 
+// cdCommand is the command as the user types it, in every shell: a path with a space needs quotes, and many Windows
+// accounts have one.
+func cdCommand(path string) string {
+	if strings.Contains(path, " ") {
+		path = `"` + path + `"`
+	}
+	return "cd " + path
+}
+
 // renderError renders the error screen.
 func renderError(m Model) string {
-	return fmt.Sprintf("\n%s\n\n  %s\n\n  %s\n",
+	return fmt.Sprintf("\n%s\n\n%s\n  %s\n",
 		errorStyle.Render("  Something went wrong"),
-		bodyStyle.Render(m.err.Error()),
+		wrapped(" ", m.err.Error(), bodyStyle, m.width, 14),
 		mutedStyle.Render("Press q to exit."),
 	)
 }
