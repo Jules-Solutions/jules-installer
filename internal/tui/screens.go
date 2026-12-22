@@ -7,6 +7,7 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/audit"
 	"github.com/Jules-Solutions/jules-installer/internal/config"
+	"github.com/Jules-Solutions/jules-installer/internal/setup"
 )
 
 // renderTier renders the Tier 1 vs Tier 2 picker screen shown right after Welcome.
@@ -124,7 +125,8 @@ func renderRerun(m Model) string {
 	opts := []rerunOpt{
 		{"Change tier", "Switch between Full install and Remote-only, re-run setup.", rerunChangeTier},
 		{"Re-run audit", "Re-check the environment (git, docker, python, CC, etc.).", rerunReAudit},
-		{"Re-write MCP config", "Regenerate .mcp.json at the recorded path. Use after an API key rotation.", rerunRewriteMCP},
+		{"Re-write MCP config", "Regenerate .mcp.json at the recorded path from the current settings.", rerunRewriteMCP},
+		{"Sign in again", "Get a new API key, for example when the stored one is refused.", rerunSignIn},
 	}
 	if m.tier == config.TierFull {
 		// Show current state inline so the user knows what "toggle" will do.
@@ -158,13 +160,13 @@ func renderRerun(m Model) string {
 
 	if m.rerunMessage != "" {
 		if m.rerunMessageErr {
-			sb.WriteString("  " + errorStyle.Render(m.rerunMessage) + "\n\n")
+			sb.WriteString(wrapped(" ", m.rerunMessage, errorStyle, m.width, 6) + "\n")
 		} else {
-			sb.WriteString("  " + successStyle.Render(m.rerunMessage) + "\n\n")
+			sb.WriteString(wrapped(" ", m.rerunMessage, successStyle, m.width, 6) + "\n")
 		}
 	}
 
-	sb.WriteString("  " + mutedStyle.Render("↑/↓ or 1-4 to choose, ") +
+	sb.WriteString("  " + mutedStyle.Render(fmt.Sprintf("↑/↓ or 1-%d to choose, ", len(opts))) +
 		highlightStyle.Render("Enter") + mutedStyle.Render(" to confirm."))
 	sb.WriteString("\n")
 
@@ -220,18 +222,28 @@ func renderAuth(m Model) string {
 
 	switch m.authState {
 	case authStateBrowser:
+		if m.authErrMsg != "" {
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.authErrMsg, bodyStyle, m.width, 6))
+			sb.WriteString("\n  " + mutedStyle.Render("Press ") + highlightStyle.Render("b") + mutedStyle.Render(" to open the browser again, or ") +
+				highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
+			break
+		}
 		sb.WriteString("  " + SpinnerWithMessage(m.spinnerFrame, "Opening browser…"))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("Waiting for you to log in at:"))
 		sb.WriteString("\n  " + highlightStyle.Render("  https://auth.jules.solutions"))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("If the browser didn't open, press ") +
-			highlightStyle.Render("d") + mutedStyle.Render(" for device code or ") +
 			highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
 
 	case authStateDevice:
 		sb.WriteString("  " + subtitleStyle.Render("Device Code"))
 		sb.WriteString("\n\n")
+		if m.authErrMsg != "" {
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.authErrMsg, bodyStyle, m.width, 6))
+			sb.WriteString("\n  " + mutedStyle.Render("Press ") + highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
+			break
+		}
 		if m.deviceCode != "" {
 			sb.WriteString("  " + bodyStyle.Render("Go to:"))
 			sb.WriteString("\n  " + codeStyle.Render("  "+m.deviceVerifyURI+"  "))
@@ -255,7 +267,7 @@ func renderAuth(m Model) string {
 		}
 		sb.WriteString("\n\n")
 		if m.authErrMsg != "" {
-			sb.WriteString("  " + errorStyle.Render(m.authErrMsg))
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.authErrMsg, bodyStyle, m.width, 6))
 			sb.WriteString("\n")
 		}
 		sb.WriteString("  " + mutedStyle.Render("Press Enter to validate · Esc to go back"))
@@ -346,7 +358,7 @@ func renderAudit(m Model) string {
 			if r.Success {
 				sb.WriteString("  " + successStyle.Render("✓") + " " + bodyStyle.Render(r.Name) + " " + mutedStyle.Render(r.Detail) + "\n")
 			} else {
-				sb.WriteString("  " + errorStyle.Render("✗") + " " + bodyStyle.Render(r.Name) + " " + mutedStyle.Render(r.Detail) + "\n")
+				sb.WriteString(wrapped("  "+errorStyle.Render("✗"), r.Name+" "+r.Detail, bodyStyle, m.width, 3))
 			}
 		}
 		sb.WriteString("\n")
@@ -401,6 +413,10 @@ func renderSetup(m Model) string {
 			sb.WriteString("  " + m.setupVaultInput.View())
 		}
 		sb.WriteString("\n\n")
+		if m.setupErrMsg != "" {
+			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.setupErrMsg, bodyStyle, m.width, 4))
+			sb.WriteString("\n")
+		}
 		sb.WriteString("  " + mutedStyle.Render("Press ") + highlightStyle.Render("Enter") + mutedStyle.Render(" to confirm"))
 
 	case setupConfirmMCP:
@@ -493,8 +509,7 @@ func renderDone(m Model) string {
 	}
 	sb.WriteString("\n\n")
 	for _, p := range problems {
-		sb.WriteString("  " + errorStyle.Render("✗") + " " + bodyStyle.Render(p))
-		sb.WriteString("\n")
+		sb.WriteString(wrapped("  "+errorStyle.Render("✗"), p, bodyStyle, m.width, max(3, 6/len(problems))))
 	}
 	if len(problems) > 0 {
 		sb.WriteString("    " + mutedStyle.Render("Run the installer again to retry. What worked stays."))
@@ -566,31 +581,42 @@ func renderDone(m Model) string {
 			}
 		}
 	}
+	if m.mcpPathWritten != "" {
+		if note := setup.ForeignMCPAddress(storedMCPURL()); note != "" {
+			sb.WriteString(wrapped("  "+warningStyle.Render("!"), note, bodyStyle, m.width, 3))
+		}
+	}
+	if m.mcpInGit {
+		sb.WriteString(wrapped("  "+warningStyle.Render("!"), setup.MCPInGitHint, bodyStyle, m.width, 4))
+	}
 	sb.WriteString("\n")
 
-	// Next steps — tier-specific.
+	// Next steps — tier-specific. After a failure the next step is at the top, and the screen stays short: Bubbletea
+	// drops lines from the top when it does not fit the window.
 	vaultPath := ""
 	if m.setupVaultInput != nil {
 		vaultPath = m.setupVaultInput.Value()
 	}
-	sb.WriteString(subtitleStyle.Render("  Next steps:"))
-	sb.WriteString("\n")
-	if m.tier == config.TierRemote {
-		sb.WriteString("  " + bodyStyle.Render("  1. Restart Claude Code (it re-reads ~/.claude.json on launch)"))
+	if len(problems) == 0 {
+		sb.WriteString(subtitleStyle.Render("  Next steps:"))
 		sb.WriteString("\n")
-		sb.WriteString("  " + bodyStyle.Render("  2. In any CC session, try: ") + codeStyle.Render(" /mcp ") + bodyStyle.Render(" to confirm jules.solutions is connected"))
-		sb.WriteString("\n")
-		sb.WriteString("  " + mutedStyle.Render("  Later, upgrade to full install with: ") + codeStyle.Render(" jules-setup --tier 1 "))
-	} else if vaultPath != "" {
-		sb.WriteString("  " + bodyStyle.Render("  1. cd "+vaultPath))
-		sb.WriteString("\n")
-		sb.WriteString("  " + bodyStyle.Render("  2. claude  (start Claude Code in your vault)"))
-	} else {
-		sb.WriteString("  " + bodyStyle.Render("  1. Your API key is saved — CLI tools will pick it up automatically"))
-		sb.WriteString("\n")
-		sb.WriteString("  " + bodyStyle.Render("  2. Run claude in your vault directory"))
+		if m.tier == config.TierRemote {
+			sb.WriteString("  " + bodyStyle.Render("  1. Restart Claude Code (it re-reads ~/.claude.json on launch)"))
+			sb.WriteString("\n")
+			sb.WriteString("  " + bodyStyle.Render("  2. In any CC session, try: ") + codeStyle.Render(" /mcp ") + bodyStyle.Render(" to confirm jules.solutions is connected"))
+			sb.WriteString("\n")
+			sb.WriteString("  " + mutedStyle.Render("  Later, upgrade to full install with: ") + codeStyle.Render(" jules-setup --tier 1 "))
+		} else if vaultPath != "" {
+			sb.WriteString("  " + bodyStyle.Render("  1. cd "+vaultPath))
+			sb.WriteString("\n")
+			sb.WriteString("  " + bodyStyle.Render("  2. claude  (start Claude Code in your vault)"))
+		} else {
+			sb.WriteString("  " + bodyStyle.Render("  1. Your API key is saved — CLI tools will pick it up automatically"))
+			sb.WriteString("\n")
+			sb.WriteString("  " + bodyStyle.Render("  2. Run claude in your vault directory"))
+		}
+		sb.WriteString("\n\n")
 	}
-	sb.WriteString("\n\n")
 
 	// Launch prompt — Tier 2 has no vault to launch CC in, so the prompt is different.
 	if m.tier == config.TierRemote {
@@ -604,8 +630,8 @@ func renderDone(m Model) string {
 	if m.launchAttempted {
 		if m.launchErr != nil {
 			// Launch failed — show manual instructions.
-			sb.WriteString("  " + warningStyle.Render("! Could not open terminal automatically."))
-			sb.WriteString("\n\n")
+			sb.WriteString(wrapped("  "+warningStyle.Render("!"), "Claude Code did not start: "+m.launchErr.Error(), bodyStyle, m.width, 3))
+			sb.WriteString("\n")
 			sb.WriteString("  " + subtitleStyle.Render("To start Claude Code manually:"))
 			sb.WriteString("\n")
 			if vaultPath != "" {
@@ -633,9 +659,9 @@ func renderDone(m Model) string {
 
 // renderError renders the error screen.
 func renderError(m Model) string {
-	return fmt.Sprintf("\n%s\n\n  %s\n\n  %s\n",
+	return fmt.Sprintf("\n%s\n\n%s\n  %s\n",
 		errorStyle.Render("  Something went wrong"),
-		bodyStyle.Render(m.err.Error()),
+		wrapped(" ", m.err.Error(), bodyStyle, m.width, 14),
 		mutedStyle.Render("Press q to exit."),
 	)
 }

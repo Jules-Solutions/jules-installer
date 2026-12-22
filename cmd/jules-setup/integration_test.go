@@ -17,6 +17,7 @@ package main_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -274,11 +275,14 @@ func TestIntegration_Tier1_WithLocalTools(t *testing.T) {
 	home, env := withIsolatedHome(t)
 	seedConfig(t, home, "tier2", "dck_integration_local_tools") // start as Tier 2 to exercise both features
 
-	_, _ = runInstaller(t, bin, env,
-		"--tier", "1",
-		"--yes",
-		"--local-tools-mcp", "true",
-	)
+	// The platform refuses this key, so jules-local is not installed: a failed setup is exit code 1.
+	cmd := exec.Command(bin, "--tier", "1", "--yes", "--local-tools-mcp", "true")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "jules-local is not installed") {
+		t.Errorf("a refused key: %v, want exit code 1 and the reason\n%s", err, out)
+	}
 
 	// Find the vault mcp path from config.
 	cfgRaw, _ := os.ReadFile(filepath.Join(home, ".config", "jules", "config.toml"))

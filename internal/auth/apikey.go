@@ -24,7 +24,7 @@ func apiKeyFlow(authURL, key string) (string, error) {
 	key = strings.TrimSpace(key)
 
 	if !strings.HasPrefix(key, "dck_") {
-		return "", fmt.Errorf("API keys must start with dck_ — got %q", truncate(key, 12))
+		return "", fmt.Errorf("API keys start with dck_, and this text does not") // never show it: it may be a password
 	}
 
 	if err := verifyAPIKey(authURL, key); err != nil {
@@ -76,13 +76,4 @@ func verifyAPIKey(authURL, key string) error {
 	}
 
 	return nil
-}
-
-// truncate returns s shortened to at most n runes, appending "..." if cut.
-func truncate(s string, n int) string {
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-	return string(runes[:n]) + "..."
 }

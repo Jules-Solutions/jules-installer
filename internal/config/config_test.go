@@ -238,3 +238,15 @@ func TestLoadConfigHealsTheRetiredAddress(t *testing.T) {
 		t.Fatalf("loaded %q, %v; want %s", got.Auth.MCPURL, err, MCPURL)
 	}
 }
+
+// The folder's name starts with a capital, also for a name like ärni.
+func TestDefaultVaultPath(t *testing.T) {
+	for user, want := range map[string]string{"felix": "Felix.Life", "ärni": "Ärni.Life", "Zoë": "Zoë.Life"} {
+		home := filepath.Join(t.TempDir(), user)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("HOME", home)
+		if got := DefaultVaultPath(); got != filepath.Join(home, want) {
+			t.Errorf("%s: %q, want %s", user, got, want)
+		}
+	}
+}

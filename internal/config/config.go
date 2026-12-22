@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 )
@@ -223,8 +225,8 @@ func DefaultVaultPath() string {
 	}
 	username := filepath.Base(home) // e.g. "felix" from /home/felix or C:\Users\felix
 	// Capitalize first letter for the directory name.
-	if len(username) > 0 {
-		username = strings.ToUpper(username[:1]) + username[1:]
+	if r, n := utf8.DecodeRuneInString(username); n > 0 {
+		username = string(unicode.ToUpper(r)) + username[n:]
 	}
 	return filepath.Join(home, username+".Life")
 }

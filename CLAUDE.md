@@ -62,13 +62,16 @@ Welcome → Tier pick → Auth → Audit → [Tier 1: Setup questions → Vault 
                                     → [Tier 2:                                   → MCP write                      → Done]
 ```
 
-Re-run (no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Exit.
+Re-run (no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Sign in again / Toggle local-tools MCP (Tier 1) / Exit.
+
+The terminal screens are tested by walking them (`internal/tui/walk_test.go`): the real program in Bubbletea's loop, its input the bytes a terminal sends, its output what a window of 80x24 shows. A new screen or field gets a walk. Bubbletea drops lines from the top when a screen is taller than the window; `fit` breaks lines that are wider.
 
 ## Auth Flow
 
 1. **Browser callback** (primary): start localhost server → open browser → receive API key
-2. **Device code** (fallback): display code → user enters at auth.jules.solutions/device → poll for key
-3. **API key paste** (last resort): user pastes `dck_...` key manually
+2. **API key paste** (`k`): user pastes `dck_...` key manually
+
+A sign-in's result counts only on its own screen: the browser's goes on in the background when the user pastes a key, and its timeout must not end what he does by then. The device code flow (`internal/auth/device.go`) exists, but no terminal screen offers it, because the code is never shown.
 
 Auth service base URL: `https://auth.jules.solutions`
 
