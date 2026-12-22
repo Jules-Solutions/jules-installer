@@ -5,6 +5,7 @@ package gate
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -69,16 +70,44 @@ func EndSupportProcessesByName() error {
 }
 
 // RuleReadScript reads the firewall rule named name, by its Name, as one JSON line: whether it exists, whether it is
-// enabled, its whole shape (the tamper check's rendering) and its remote addresses.
+// enabled, its whole shape (the tamper check's rendering) and its remote addresses. Only Windows' own "no such rule"
+// means that it does not exist; a firewall that cannot be read is an error, never an absent rule.
 func RuleReadScript(name string) (string, error) {
 	if !ruleNameOK(name) {
 		return "", fmt.Errorf("%q is not a rule name the gate reads", name)
 	}
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
-$r = Get-NetFirewallRule -Name '%s' -ErrorAction SilentlyContinue
-if (-not $r) { '{"exists":false}'; return }
+try { $r = Get-NetFirewallRule -Name '%s' -ErrorAction Stop } catch {
+  if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+  '{"exists":false}'; return
+}
 `, name) + ruleFiltersPS + `
 [pscustomobject]@{ exists = $true; enabled = ([string]$r.Enabled -eq 'True'); shape = ` + ruleShapePS + `; remote = @($a.RemoteAddress) } | ConvertTo-Json -Compress`, nil
+}
+
+// FirewallOffScript lists, as one JSON line, the network profiles whose firewall is off (off) and how many profiles it
+// read (read): fewer than three is a reading that missed one.
+const FirewallOffScript = `$ErrorActionPreference = 'Stop'
+$p = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+$off = @($p | Where-Object { [string]$_.Enabled -ne 'True' } | ForEach-Object { [string]$_.Name })
+[pscustomobject]@{ read = $p.Count; off = $off } | ConvertTo-Json -Compress`
+
+// OtherPort22Script lists, as a JSON list, the enabled inbound rules other than the named ones that allow TCP 22: the
+// tamper check's own selection (ruleScript).
+func OtherPort22Script(except ...string) (string, error) {
+	var names []string
+	for _, n := range except {
+		if !ruleNameOK(n) {
+			return "", fmt.Errorf("%q is not a rule name the gate reads", n)
+		}
+		names = append(names, "'"+n+"'")
+	}
+	return `$ErrorActionPreference = 'Stop'
+$not = @(` + strings.Join(names, ",") + `)
+$o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) -contains '22' } | Get-NetFirewallRule |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $not -notcontains $_.Name } |
+  ForEach-Object { if ($_.DisplayName) { $_.DisplayName } else { $_.Name } })
+ConvertTo-Json -Compress -InputObject $o`, nil
 }
 
 // ruleNameOK: a rule Name the scripts may quote (letters, digits, '-', '_', '.').
@@ -100,11 +129,38 @@ func BlockRuleScript(remote []string, enabled bool) (string, error) {
 	return repairRuleScript(Fingerprint{RuleRemote: remote, BlockEnabled: enabled})
 }
 
+// EventChannelEnabled reads whether OpenSSH/Operational, the gate's witness of every login, is on.
+func EventChannelEnabled() (bool, error) { return channelEnabled() }
+
+// ServiceInstalled reports whether this PC has the gate's service. It asks for no more than an ordinary user may read.
+func ServiceInstalled() (bool, error) {
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false, err
+	}
+	defer windows.CloseServiceHandle(scm)
+	name, err := windows.UTF16PtrFromString(ServiceName)
+	if err != nil {
+		return false, err
+	}
+	h, err := windows.OpenService(scm, name, windows.SERVICE_QUERY_STATUS)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, windows.CloseServiceHandle(h)
+}
+
 // AdminMemberSIDs lists the SIDs in the local Administrators group, as the tamper check reads them.
 func AdminMemberSIDs() ([]string, error) { return adminMembers() }
 
 // StartTypeName is a service start type in the fingerprint's words: manual, automatic, disabled.
 func StartTypeName(t uint32) string { return startTypeName(t) }
 
-// ParseRuleRemote reads a JSON list that PowerShell 5.1 may have written as a bare string.
+// ParseRuleRemote reads a rule's remote addresses from RuleReadScript's answer.
 func ParseRuleRemote(raw []byte) ([]string, error) { return stringOrList(raw) }
+
+// ParseNames reads a JSON list of names that PowerShell 5.1 may have written as a bare string.
+func ParseNames(raw []byte) ([]string, error) { return stringOrList(raw) }
