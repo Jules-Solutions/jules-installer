@@ -110,6 +110,9 @@ func TestNoStreams(t *testing.T) {
 		}
 	}
 	namedStreams = func(string) (bool, error) { return false, nil }
+	if _, out := scan(t, []string{"-root", t.TempDir()}, ""); !strings.Contains(out, "no control in an alternate data stream") {
+		t.Errorf("a file system without streams: the report does not say that no stream control was planted\n%s", out)
+	}
 	if noStreams(p, windows.ERROR_ACCESS_DENIED) {
 		t.Error("access denied was taken for a file system without streams")
 	}

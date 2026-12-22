@@ -519,3 +519,13 @@ func TestScanFindsBeforeAReadError(t *testing.T) {
 		t.Errorf("exit %d, want %d\n%s", code, ExitFound, out)
 	}
 }
+
+// The report says when it planted no control in a stream: either there is one,
+// or the line that says why not.
+func TestTheReportNamesAMissingStreamControl(t *testing.T) {
+	_, out := scan(t, []string{"-root", t.TempDir()}, "")
+	planted := regexp.MustCompile(`(?m)^control: .*control\.txt:keyscan: `).MatchString(out)
+	if said := strings.Contains(out, "no control in an alternate data stream"); said == planted {
+		t.Errorf("a stream control %v, its absence said %v\n%s", planted, said, out)
+	}
+}

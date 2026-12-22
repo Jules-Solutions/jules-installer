@@ -122,6 +122,7 @@ type Scanner struct {
 	Exclude  []Exclusion
 	Key      []byte // her key's value; nil: the prefix only
 	controls map[string]bool
+	noStream bool // no stream was planted: the control folder's file system has none
 }
 
 const sep = string(filepath.Separator)
@@ -231,7 +232,7 @@ func (s *Scanner) plant(sub, token string) error {
 	if err != nil {
 		return err
 	}
-	if planted {
+	if s.noStream = !planted; planted {
 		s.controls[text+":keyscan"] = false
 	}
 	return nil
@@ -602,6 +603,9 @@ func (s *Scanner) Report(w io.Writer, r *Result) int {
 	}
 	for _, h := range r.Controls {
 		fmt.Fprintf(w, "control: %s: %s (%s) x%d\n", h.Path, h.Pattern, h.Enc, h.Count)
+	}
+	if s.noStream {
+		fmt.Fprintln(w, "no control in an alternate data stream: the control folder's file system has none")
 	}
 	for _, c := range s.unfound() {
 		fmt.Fprintf(w, "CONTROL FAILED: %s was planted and not found in this pass\n", c)
