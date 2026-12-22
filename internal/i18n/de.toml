@@ -1675,6 +1675,20 @@ sie = "Fernwartung ganz entfernen? Jules kann sich danach nicht mehr verbinden. 
 du = "Entfernen"
 sie = "Entfernen"
 
+# After the removal, and after she cancelled its administrator prompt. Drafts
+# for the wording review (t52).
+[gate.fenster.entfernt]
+du = "Die Fernwartung ist **entfernt**. Jules kann sich nicht mehr verbinden. Du kannst dieses Fenster schliessen."
+sie = "Die Fernwartung ist **entfernt**. Jules kann sich nicht mehr verbinden. Sie können dieses Fenster schliessen."
+
+[gate.fenster.entfernt_neustart]
+du = "Ein kleiner Rest wird beim nächsten Neustart gelöscht. Du musst dafür nichts tun."
+sie = "Ein kleiner Rest wird beim nächsten Neustart gelöscht. Sie müssen dafür nichts tun."
+
+[gate.fenster.nicht_entfernt]
+du = "Windows hat keine Erlaubnis bekommen. Darum ist nichts entfernt, und alles ist wie vorher."
+sie = "Windows hat keine Erlaubnis bekommen. Darum ist nichts entfernt, und alles ist wie vorher."
+
 [gate.fenster.achtung]
 du = "**Achtung:** Die Fernwartung wurde verändert. Mit **Reparieren** stellst du sie wieder so her, wie sie eingerichtet wurde. Geändert hat sich:"
 sie = "**Achtung:** Die Fernwartung wurde verändert. Mit **Reparieren** stellen Sie sie wieder so her, wie sie eingerichtet wurde. Geändert hat sich:"

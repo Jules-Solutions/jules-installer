@@ -181,6 +181,9 @@ func (x Removal) Remove(profiles []string, emit func(engine.Line)) []StepReport 
 	return r.reports
 }
 
+// pendingKind is the line kind of a Pending step, and of no other outcome (FinishesAtBoot reads it).
+const pendingKind = "note"
+
 func reportLine(r StepReport) engine.Line {
 	n := strconv.Itoa(r.N)
 	l := engine.Line{V: 1, Step: RemoveStep, ID: RemoveStep + "-" + n}
@@ -190,7 +193,7 @@ func reportLine(r StepReport) engine.Line {
 	case Kept:
 		l.Kind, l.TextKey = "check", "engine.support_entfernen."+n+".nichts"
 	case Pending:
-		l.Kind, l.TextKey = "note", "engine.support_entfernen."+n+".beim_neustart"
+		l.Kind, l.TextKey = pendingKind, "engine.support_entfernen."+n+".beim_neustart"
 	default:
 		l.Kind, l.TextKey = "miss", "engine.support_entfernen.fehlgeschlagen"
 		msg := "unknown"

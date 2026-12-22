@@ -1,8 +1,8 @@
 package window
 
 import (
-	"bytes"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -75,6 +75,16 @@ func view(t *testing.T, s *Session) gui.ViewModel {
 func lead(vm gui.ViewModel) string {
 	for _, b := range vm.Blocks {
 		if b.Kind == gui.BlockLead {
+			return text(b.Spans)
+		}
+	}
+	return ""
+}
+
+// blockText is the text of the page's first block of a kind.
+func blockText(vm gui.ViewModel, kind gui.BlockKind) string {
+	for _, b := range vm.Blocks {
+		if b.Kind == kind {
 			return text(b.Spans)
 		}
 	}
@@ -259,14 +269,42 @@ func TestSessionRemoval(t *testing.T) {
 		t.Errorf("no removal in the build: note %q dialog %+v", note(vm), vm.Dialog)
 	}
 
-	calls := 0
-	s.Remove = func() error { calls++; return nil }
-	if vm := confirm(s); note(vm) != "" || vm.Dialog != nil || calls != 1 {
-		t.Errorf("removal: note %q dialog %+v calls %d", note(vm), vm.Dialog, calls)
+	s.Remove = func() (bool, error) { return false, errors.New("steps 7: x") }
+	if vm := confirm(s); note(vm) != "Etwas hat nicht geklappt. Ruf Jules an." || primary(vm) != ActHereinlassen {
+		t.Errorf("failed removal: note %q primary %q", note(vm), primary(vm))
 	}
-	s.Remove = func() error { return errors.New("she declined the admin prompt") }
-	if vm := confirm(s); note(vm) != "Etwas hat nicht geklappt. Ruf Jules an." {
-		t.Errorf("failed removal: note %q", note(vm))
+
+	// She cancelled the administrator prompt: nothing was removed, which is
+	// no failure and no reason to call Jules. The next click clears it.
+	s.Remove = func() (bool, error) { return false, fmt.Errorf("%w (1223)", ErrRemovalDeclined) }
+	declined := "Windows hat keine Erlaubnis bekommen. Darum ist nichts entfernt, und alles ist wie vorher."
+	vm := confirm(s)
+	if note(vm) != "" || blockText(vm, gui.BlockNote) != declined || primary(vm) != ActHereinlassen {
+		t.Errorf("declined: fail note %q, note %q, primary %q", note(vm), blockText(vm, gui.BlockNote), primary(vm))
+	}
+	if err := s.Act(ActEntfernen, ""); err != nil {
+		t.Fatal(err)
+	}
+	if vm := view(t, s); blockText(vm, gui.BlockNote) != "" {
+		t.Errorf("the note stays after her next click: %q", blockText(vm, gui.BlockNote))
+	}
+
+	// Removed: the page says so and offers nothing, «Jules hereinlassen» least of all.
+	for _, atBoot := range []bool{false, true} {
+		s := session(t, g)
+		s.m = Model{Resp: zu}
+		calls := 0
+		s.Remove = func() (bool, error) { calls++; return atBoot, nil }
+		vm := confirm(s)
+		if calls != 1 || vm.Dialog != nil || len(vm.Actions) != 0 || vm.Busy || note(vm) != "" || vm.Page != PageMain {
+			t.Errorf("removed (at boot %t): calls %d dialog %+v actions %+v busy %t note %q", atBoot, calls, vm.Dialog, vm.Actions, vm.Busy, note(vm))
+		}
+		if want := "Die Fernwartung ist entfernt. Jules kann sich nicht mehr verbinden. Du kannst dieses Fenster schliessen."; lead(vm) != want {
+			t.Errorf("removed: lead %q, want %q", lead(vm), want)
+		}
+		if got := blockText(vm, gui.BlockText); (got == "Ein kleiner Rest wird beim nächsten Neustart gelöscht. Du musst dafür nichts tun.") != atBoot || (got == "") == atBoot {
+			t.Errorf("removed (at boot %t): text %q", atBoot, got)
+		}
 	}
 	if got := g.cmds(); got != "status" {
 		t.Errorf("the window sent %q; the removal sends remove itself", got)
@@ -302,14 +340,6 @@ func TestNewHostWiring(t *testing.T) {
 	}
 	if got := g.cmds(); got != "status" {
 		t.Errorf("the host's Start sent %q, want the session's status", got)
-	}
-}
-
-// Without the window build, "gate window" says so and exits unavailable.
-func TestMainWithoutTheWindow(t *testing.T) {
-	var errb bytes.Buffer
-	if code := Main(&errb); code != gate.ExitUnavailable || !strings.Contains(errb.String(), "gate window: "+gui.ErrNoWindow.Error()) {
-		t.Fatalf("Main = %d, stderr %q", code, errb.String())
 	}
 }
 

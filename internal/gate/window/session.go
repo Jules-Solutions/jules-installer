@@ -32,7 +32,7 @@ type Session struct {
 	// Remove runs the elevated removal, her one admin prompt, which sends
 	// the gate "remove" itself (t32). Nil: this build has no removal, and
 	// her click shows fernwartung.fehler.intern.
-	Remove func() error
+	Remove RemoveFunc
 	// Notify draws a new view (the host's Notify). Nil draws nothing.
 	Notify func(gui.ViewModel)
 	Now    func() time.Time // nil: time.Now
@@ -46,6 +46,14 @@ type Session struct {
 }
 
 var _ gui.Model = (*Session)(nil)
+
+// RemoveFunc runs the removal and reports whether a rest of it goes at the
+// next boot. It returns ErrRemovalDeclined when she cancelled the
+// administrator prompt: nothing was removed.
+type RemoveFunc func() (atBoot bool, err error)
+
+// ErrRemovalDeclined: she cancelled the administrator prompt.
+var ErrRemovalDeclined = errors.New("window: the administrator prompt was cancelled, nothing was removed")
 
 // Start asks the gate for its state once the window is up. Until the answer
 // the page is busy; the call runs aside, so the window draws at once.
@@ -131,12 +139,19 @@ func (s *Session) send(after Model, in Intent, before Model) Model {
 		after.Resp = resp
 	}
 	if in.Removal {
-		err := ErrNoRemoval
+		atBoot, err := false, ErrNoRemoval
 		if s.Remove != nil {
-			err = s.Remove()
+			atBoot, err = s.Remove()
 		}
 		if err != nil {
 			s.log("removal: " + err.Error())
+		}
+		switch {
+		case err == nil:
+			after.Removed, after.AtBoot = true, atBoot
+		case errors.Is(err, ErrRemovalDeclined):
+			after.Declined = true
+		default:
 			after.LastErr = gate.ErrKeyInternal
 		}
 	}
@@ -228,8 +243,9 @@ func NewHost(s *Session) (*gui.Host, error) {
 // Main runs "jules-installer gate window", the Start-menu entry «Jules
 // Fernwartung»: it opens her window and blocks until she closes it. It
 // returns the gate's exit codes; a build without the window exits with
-// gate.ExitUnavailable. Its log lines go to stderr.
-func Main(stderr io.Writer) int {
+// gate.ExitUnavailable. Its log lines go to stderr. remove is the elevated
+// removal behind «Fernwartung entfernen».
+func Main(stderr io.Writer, remove RemoveFunc) int {
 	lg := log.New(stderr, "gate window: ", 0)
 	cat, err := i18n.Default()
 	if err != nil {
@@ -239,6 +255,7 @@ func Main(stderr io.Writer) int {
 	s := &Session{
 		Catalog: cat,
 		Gate:    func(r gate.Request) (gate.Response, error) { return gate.Call(r, gate.CallTimeout) },
+		Remove:  remove,
 		Log:     func(line string) { lg.Println(line) },
 	}
 	h, err := NewHost(s)

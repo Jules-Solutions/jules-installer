@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/Jules-Solutions/jules-installer/internal/elevate"
+	"github.com/Jules-Solutions/jules-installer/internal/engine"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
-	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/gate/window"
 )
 
 func TestDispatchSubcommandGate(t *testing.T) {
@@ -31,14 +36,45 @@ func TestDispatchSubcommandLeavesFlags(t *testing.T) {
 	}
 }
 
-// "gate window" opens her Start-menu window. A test build has no window
-// (it needs -tags desktop,production), so the window says so; without the
-// route the gate would print its usage instead.
+// "gate window" opens her Start-menu window, and its «Fernwartung entfernen»
+// is internal/support's elevated removal, in the window's terms: a cancelled
+// administrator prompt is a declined removal, a pending step a rest for the
+// next boot, and a failure stays one.
 func TestDispatchSubcommandWindow(t *testing.T) {
+	oldMain, oldRemove := gateWindowMain, removeElevated
+	t.Cleanup(func() { gateWindowMain, removeElevated = oldMain, oldRemove })
+	var remove window.RemoveFunc
+	gateWindowMain = func(_ io.Writer, r window.RemoveFunc) int { remove = r; return 42 }
 	var out, errb bytes.Buffer
-	code, handled := dispatchSubcommand([]string{"gate", "window"}, &out, &errb)
-	if !handled || code != gate.ExitUnavailable || !strings.Contains(errb.String(), "gate window: "+gui.ErrNoWindow.Error()) {
-		t.Fatalf("gate window: handled %t code %d stderr %q", handled, code, errb.String())
+	if code, handled := dispatchSubcommand([]string{"gate", "window"}, &out, &errb); !handled || code != 42 || remove == nil {
+		t.Fatalf("gate window: handled %t code %d removal wired %t", handled, code, remove != nil)
+	}
+
+	// The line kinds of the removal are pinned in internal/support (TestFinishesAtBoot).
+	var failed elevate.StepResult
+	broken := errors.New("steps 7: x")
+	for _, c := range []struct {
+		name     string
+		res      elevate.StepResult
+		err      error
+		atBoot   bool
+		declined bool
+		ok       bool
+	}{
+		{"done", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "check"}}}, nil, false, false, true},
+		{"a rest at the next boot", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "note"}}}, nil, true, false, true},
+		{"cancelled", failed, elevate.ErrCancelled, false, true, false},
+		{"failed", failed, broken, false, false, false},
+	} {
+		calls := 0
+		removeElevated = func(context.Context) (elevate.StepResult, error) { calls++; return c.res, c.err }
+		atBoot, err := remove()
+		if calls != 1 || atBoot != c.atBoot || (err == nil) != c.ok || errors.Is(err, window.ErrRemovalDeclined) != c.declined {
+			t.Errorf("%s: calls %d at boot %t err %v", c.name, calls, atBoot, err)
+		}
+		if c.err != nil && !c.declined && !errors.Is(err, c.err) {
+			t.Errorf("%s: the cause is lost: %v", c.name, err)
+		}
 	}
 }
 

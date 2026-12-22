@@ -91,6 +91,16 @@ func TestRemoveElevated(t *testing.T) {
 	}
 }
 
+// FinishesAtBoot is true for a Pending step's line and for no other outcome's; the lines come from reportLine.
+func TestFinishesAtBoot(t *testing.T) {
+	for o, want := range map[Outcome]bool{Done: false, Kept: false, Pending: true, Failed: false} {
+		s := elevate.StepResult{Lines: []engine.Line{reportLine(StepReport{N: 1, Outcome: Done}), reportLine(StepReport{N: 3, Outcome: o})}}
+		if got := FinishesAtBoot(s); got != want {
+			t.Errorf("%s: at boot %t, want %t", o, got, want)
+		}
+	}
+}
+
 // The plan file the user phase wrote is gone after the run.
 func TestRemoveElevatedCleansItsPlan(t *testing.T) {
 	launched := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)

@@ -11,9 +11,8 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 )
 
-// The user phase of "Fernwartung entfernen": her window (gate window) calls RemoveElevated, which asks once for an
-// administrator and runs the removal in the elevated phase. The window wires its Session.Remove to it once that
-// window is on main (jules-installer#14).
+// The user phase of "Fernwartung entfernen": her window (gate window) calls RemoveElevated through
+// cmd/jules-setup/gate.go. It asks once for an administrator and runs the removal in the elevated phase.
 
 // ErrRemovalIncomplete is a removal that ran and left steps failed; the error names them.
 var ErrRemovalIncomplete = errors.New("the removal did not finish every step")
@@ -43,6 +42,17 @@ func RemoveElevated(ctx context.Context) (elevate.StepResult, error) {
 		readResult: elevate.ReadResult,
 		now:        time.Now,
 	}.remove(ctx)
+}
+
+// FinishesAtBoot reports whether a removal left something for the next boot (a Pending step: the profile of
+// jules-support, or files her open window still uses).
+func FinishesAtBoot(s elevate.StepResult) bool {
+	for _, l := range s.Lines {
+		if l.Kind == pendingKind {
+			return true
+		}
+	}
+	return false
 }
 
 func (r remover) remove(ctx context.Context) (elevate.StepResult, error) {
