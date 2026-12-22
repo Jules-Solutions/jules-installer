@@ -107,6 +107,30 @@ func TestReleaseConfig(t *testing.T) {
 			t.Errorf("with tags %v internal/gui compiles %s, which stops the build", tags, f)
 		}
 	}
+	// go build links the manifest's object without a word, and is as quiet
+	// when it is not there: each architecture the release builds needs its own.
+	archs := strs(w["goarch"])
+	if len(archs) == 0 {
+		t.Error("the Windows build names no architecture")
+	}
+	for _, arch := range archs {
+		ctx.GOARCH = arch
+		main, err := ctx.ImportDir(".", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "rsrc_windows_" + arch + ".syso"; !slices.Contains(main.SysoFiles, want) {
+			t.Errorf("the %s release links %v: %s, its manifest, is missing", arch, main.SysoFiles, want)
+		}
+	}
+	// CI builds this form for every pull request, not only a tag does.
+	ci, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := `TAGS="` + releaseWindowTags + `"`; !strings.Contains(string(ci), line) {
+		t.Errorf("ci.yml's cross-compile job does not build the Windows release's form (%s)", line)
+	}
 }
 
 func list(v any) []any { l, _ := v.([]any); return l }

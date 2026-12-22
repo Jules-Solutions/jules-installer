@@ -16,6 +16,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Jules-Solutions/jules-installer/internal/pemanifest"
 )
 
 // consoleHelperEnv makes this test binary the terminal of TestReleaseBinaryIsWaitedFor.
@@ -23,7 +25,7 @@ const consoleHelperEnv = "JULES_SETUP_CONSOLE_HELPER"
 
 // releaseBinary builds cmd/jules-setup the way the Windows release is built
 // (.goreleaser.yaml's tags and linker flags) and checks it is a
-// console-subsystem program.
+// console-subsystem program that carries its manifest.
 func releaseBinary(t *testing.T) string {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "jules-setup.exe")
@@ -44,6 +46,11 @@ func releaseBinary(t *testing.T) string {
 	}
 	if oh.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_CUI {
 		t.Errorf("subsystem %d, want %d (console): a terminal does not wait for a GUI-subsystem program", oh.Subsystem, pe.IMAGE_SUBSYSTEM_WINDOWS_CUI)
+	}
+	if m, err := pemanifest.Read(exe); err != nil {
+		t.Errorf("the release's manifest: %v", err)
+	} else if !strings.Contains(string(m), `level="asInvoker"`) {
+		t.Errorf("the release's manifest does not say asInvoker:\n%s", m)
 	}
 	return exe
 }
