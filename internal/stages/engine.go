@@ -16,6 +16,7 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/engine"
 	"github.com/Jules-Solutions/jules-installer/internal/proc"
+	"github.com/Jules-Solutions/jules-installer/internal/runlog"
 )
 
 // Steps runs one engine step in her scope (contracts.md section 1) and hands every line it prints to line, as it
@@ -137,7 +138,7 @@ func execStep(ctx context.Context, exe string, args, env []string, line func(str
 	scanErr := sc.Err()
 	_, _ = io.Copy(io.Discard, out) // a line over maxLine stops the scanner: drain, so the step never blocks on a full pipe
 	err = cmd.Wait()
-	stderr := strings.TrimSpace(errb.String())
+	stderr := runlog.Mask(strings.TrimSpace(errb.String())) // before the cut: half a key has no shape to mask
 	if len(stderr) > stderrKeep {
 		stderr = "..." + stderr[len(stderr)-stderrKeep:]
 	}

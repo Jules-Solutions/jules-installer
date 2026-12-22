@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,8 +44,10 @@ var secrets = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(x-api-key["']?\s*[:=]\s*["']?)[^\s"'$][^\s"']*`),                // an X-API-Key value ("${VAR}" stays)
 }
 
-// Mask returns line with every secret shape replaced by Masked.
+// Mask returns line with every secret shape replaced by Masked. A line in UTF-16, as some Windows programs write, has a
+// zero byte beside each letter, which would hide a secret's shape: they go first.
 func Mask(line string) string {
+	line = strings.ReplaceAll(line, "\x00", "")
 	for _, re := range secrets {
 		line = re.ReplaceAllString(line, "${1}"+Masked)
 	}
@@ -115,7 +119,25 @@ type File struct {
 	path string
 }
 
-// Open creates the log for a run started at now in dir.
+// keep is how many logs stay in the folder, this run's among them.
+const keep = 10
+
+// logName is the shape of Name: only such files are ever removed.
+var logName = regexp.MustCompile(`^log-[0-9]{8}T[0-9]{6}Z\.txt$`)
+
+// prune removes the oldest logs beyond keep. A log that cannot be removed stays.
+func prune(dir string) {
+	entries, err := os.ReadDir(dir) // sorted by name, so by time
+	if err != nil {
+		return
+	}
+	logs := slices.DeleteFunc(entries, func(e os.DirEntry) bool { return !e.Type().IsRegular() || !logName.MatchString(e.Name()) })
+	for _, e := range logs[:max(0, len(logs)-keep)] {
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
+}
+
+// Open creates the log for a run started at now in dir, and keeps the last ten.
 func Open(dir string, now time.Time) (*File, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("runlog: %w", err)
@@ -125,6 +147,7 @@ func Open(dir string, now time.Time) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runlog: %w", err)
 	}
+	prune(dir)
 	return &File{Writer: NewWriter(f), f: f, path: p}, nil
 }
 

@@ -75,6 +75,51 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+// A line in UTF-16 is masked like any other.
+func TestMaskUTF16(t *testing.T) {
+	var line []byte
+	for _, c := range []byte("X-API-Key: dck_0123456789abcdef\r\n") {
+		line = append(line, c, 0)
+	}
+	var out strings.Builder
+	w := NewWriter(&out)
+	if _, err := w.Write(line); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Contains(strings.ReplaceAll(got, "\x00", ""), "0123456789") || !strings.Contains(got, "X-API-Key: ***") {
+		t.Errorf("logged %q", got)
+	}
+}
+
+// Ten logs stay, the newest; no other file is touched.
+func TestOpenKeepsTenLogs(t *testing.T) {
+	dir := t.TempDir()
+	other := filepath.Join(dir, "log-of-hers.txt")
+	if err := os.WriteFile(other, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	for i := range 13 {
+		f, err := Open(dir, at.Add(time.Duration(i)*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logs, err := filepath.Glob(filepath.Join(dir, "log-2026*.txt"))
+	if err != nil || len(logs) != 10 || filepath.Base(logs[0]) != Name(at.Add(3*time.Hour)) || filepath.Base(logs[9]) != Name(at.Add(12*time.Hour)) {
+		t.Errorf("logs %v, %v; want the last ten", logs, err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("another file went: %v", err)
+	}
+}
+
 func TestDir(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", `C:\Users\anna\AppData\Local`)
 	d, err := Dir()
