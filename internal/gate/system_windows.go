@@ -29,6 +29,9 @@ const (
 	BlockRuleName = "JulesFernwartungSSHSperren"
 	// BlockRuleDisplayName is what she sees in the firewall's list.
 	BlockRuleDisplayName = "Jules Fernwartung (SSH) sperren"
+	// BlockRuleStandInName is a second block rule that stands only while
+	// Repair puts a new block rule in the place of one it cannot mend.
+	BlockRuleStandInName = "JulesFernwartungSSHSperrenErsatz"
 	// sshdStopWait bounds the wait for sshd to stop.
 	sshdStopWait = 10 * time.Second
 )
@@ -169,6 +172,7 @@ func (w *winSystem) Block(on bool) error {
 const (
 	psEffectTimeout  = 15 * time.Second // the rule on or off
 	psObserveTimeout = 75 * time.Second // the firewall reads and the repair
+	psWaitDelay      = 4 * time.Second  // for the output to close once the program has ended
 )
 
 // ps runs one Windows PowerShell 5.1 command from System32 within timeout
@@ -180,7 +184,7 @@ func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if ctx.Err() != nil {
