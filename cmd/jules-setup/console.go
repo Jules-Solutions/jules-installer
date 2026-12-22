@@ -16,13 +16,14 @@ import (
 //   - the window (--window, and the gate's Start-menu window): its
 //     terminal's console when started from one; a console Windows opened
 //     for it alone is freed before the window opens;
-//   - the terminal installer (no verb, the default until the window is, and
-//     --headless): the console it has, input included, so a double-click
-//     shows it;
-//   - every other verb (the gate's status, fertig, run and guard, --yes,
-//     --version, --engine-extract, --elevated, --help, a wrong flag): its
-//     terminal's console; one Windows opened for it alone (the gate service,
-//     the elevated phase) is freed.
+//   - the terminal installer (no verb, the default until the window is,
+//     --headless, and --yes): the console it has, input included, so a
+//     double-click or a shortcut shows it, and the programs it starts find
+//     a console instead of opening one each;
+//   - every other verb (the gate's status, fertig, run and guard, --version,
+//     --engine-extract, --elevated, --help, a wrong flag): its terminal's
+//     console; one Windows opened for it alone (the gate service, the
+//     elevated phase) is freed.
 func consoleMode(args []string) console.Mode {
 	if len(args) > 0 && args[0] == "gate" {
 		if len(args) > 1 && args[1] == "window" {
@@ -47,7 +48,7 @@ func consoleMode(args []string) console.Mode {
 			if !hasValue {
 				i++
 			}
-		case "resume", "headless":
+		case "resume", "headless", "yes":
 			// the terminal installer itself, or one of its options
 		default:
 			verb = true

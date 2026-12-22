@@ -23,6 +23,7 @@ const authURL = "https://auth.jules.solutions"
 
 func main() {
 	setupConsole(os.Args[1:]) // frees a console Windows opened for the program alone (console.go)
+	leaveWebView2Out(os.Args[1:])
 	if code, ok := dispatchSubcommand(os.Args[1:], os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}

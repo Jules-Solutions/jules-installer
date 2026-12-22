@@ -34,8 +34,9 @@ func TestConsoleMode(t *testing.T) {
 		{[]string{"gate", "run"}, console.Attach},
 		{[]string{"gate", "guard"}, console.Attach},
 		{[]string{"gate"}, console.Attach},
-		{[]string{"--yes", "--tier", "1"}, console.Attach},
-		{[]string{"--tier", "1", "--yes"}, console.Attach},
+		{[]string{"--yes", "--tier", "1"}, console.Own}, // started from a shortcut it would run unseen
+		{[]string{"--tier", "1", "--yes"}, console.Own},
+		{[]string{"--yes", "--version"}, console.Attach},
 		{[]string{"--version"}, console.Attach},
 		{[]string{"-v"}, console.Attach},
 		{[]string{"--engine-extract"}, console.Attach},
@@ -51,9 +52,9 @@ func TestConsoleMode(t *testing.T) {
 
 // main sets up the console before anything else: before a subcommand or a
 // flag writes to os.Stdout or os.Stderr, and before the window opens, so a
-// console Windows opened for the program alone is freed at once. No test
-// sees a short-lived verb free its console from outside, so this reads
-// main.go: its first statement is setupConsole(os.Args[1:]).
+// console Windows opened for the program alone is freed at once. Then it
+// drops go-webview2's variables, before anything can start a program. No test
+// sees a short-lived verb do either from outside, so this reads main.go.
 func TestMainSetsUpTheConsoleFirst(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
@@ -64,25 +65,36 @@ func TestMainSetsUpTheConsoleFirst(t *testing.T) {
 		if !ok || fn.Name.Name != "main" || fn.Recv != nil {
 			continue
 		}
-		if len(fn.Body.List) == 0 {
+		want := []string{"setupConsole", "leaveWebView2Out"}
+		if len(fn.Body.List) < len(want) {
 			t.Fatal("main is empty")
 		}
-		call, ok := fn.Body.List[0].(*ast.ExprStmt)
-		var name string
-		var args []ast.Expr
-		if ok {
-			if c, ok := call.X.(*ast.CallExpr); ok {
-				if id, ok := c.Fun.(*ast.Ident); ok {
-					name, args = id.Name, c.Args
-				}
+		for i, w := range want {
+			if name, arg := callText(fn.Body.List[i]); name != w || arg != "os.Args[1:]" {
+				t.Errorf("main's statement %d is not %s(os.Args[1:])", i+1, w)
 			}
-		}
-		if name != "setupConsole" || len(args) != 1 || exprText(args[0]) != "os.Args[1:]" {
-			t.Error("main's first statement is not setupConsole(os.Args[1:])")
 		}
 		return
 	}
 	t.Fatal("no func main in main.go")
+}
+
+// callText is the name and the one argument of a statement that only calls a
+// function of this package.
+func callText(st ast.Stmt) (name, arg string) {
+	x, ok := st.(*ast.ExprStmt)
+	if !ok {
+		return "", ""
+	}
+	c, ok := x.X.(*ast.CallExpr)
+	if !ok || len(c.Args) != 1 {
+		return "", ""
+	}
+	id, ok := c.Fun.(*ast.Ident)
+	if !ok {
+		return "", ""
+	}
+	return id.Name, exprText(c.Args[0])
 }
 
 // exprText prints a slice of a package variable, enough for os.Args[1:].
