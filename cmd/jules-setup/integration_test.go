@@ -91,7 +91,8 @@ func withIsolatedHome(t *testing.T) (string, []string) {
 		filtered = append(filtered, kv)
 	}
 	env = filtered
-	env = append(env, "XDG_CONFIG_HOME="+home)
+	// Where seedConfig writes and the assertions read, on every OS: Linux reads XDG_CONFIG_HOME, the others ~/.config.
+	env = append(env, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
 	if runtime.GOOS == "windows" {
 		env = append(env, "USERPROFILE="+home)
 	} else {

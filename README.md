@@ -25,9 +25,9 @@ The installer asks you to pick one right after launch:
 | Tier | What you get | When to pick |
 |------|--------------|--------------|
 | **1. Full install** | Local vault (`~/You.Life`) + Claude Code MCP wired up + `jules-local` CLI (`jules`, `js`) for vault ops and playgrounds | Daily driver. You want the full Jules.Solutions workflow on this machine. |
-| **2. Remote only (MCP)** | Just `~/.claude/.mcp.json` pointing at the hosted MCP endpoint. No vault, no CLI, no local Python. | Trying it out, headless boxes, or users who want the tools inside Claude Code without a local install. |
+| **2. Remote only (MCP)** | Just the hosted MCP server, added to Claude Code's user config (`~/.claude.json`). No vault, no CLI, no local Python. | Trying it out, headless boxes, or users who want the tools inside Claude Code without a local install. |
 
-Both tiers use the same MCP shape: a direct SSE connection to `mcp.jules.solutions/sse` with your API key in the `X-API-Key` header. The only difference is *where* the `.mcp.json` lives (vault root vs. user-global).
+Both tiers write the same MCP entry: `https://mcp.jules.solutions/mcp/` over HTTP (`"type": "http"`), with your API key in the `X-API-Key` header. The only difference is *where* it goes: the vault's `.mcp.json`, or `~/.claude.json` for every session on this machine. Other servers and settings in those files stay.
 
 **Upgrading Tier 2 → Tier 1 later:**
 
@@ -42,8 +42,8 @@ Re-run the installer with the flag; it reuses the API key already stored in `~/.
 1. **Tier pick** — 1 (full) or 2 (remote)
 2. **Authenticate** — browser callback by default; falls back to device code, then API key paste
 3. **Audit environment** — git, Docker, Python, Node, Claude Code, editors, SSH keys, disk. Tier 2 demotes non-essential tools to warnings rather than failures.
-4. **Tier 1 only:** download/scaffold your vault, install `jules-local`, write `.mcp.json` inside the vault
-5. **Tier 2 only:** write `~/.claude/.mcp.json`
+4. **Tier 1 only:** clone or scaffold your vault, install `jules-local`, write `.mcp.json` inside the vault
+5. **Tier 2 only:** add the server to `~/.claude.json`
 6. **Done** — Tier 1 offers to launch Claude Code in the vault; Tier 2 tells you to restart CC.
 
 ## CLI Flags
@@ -78,13 +78,19 @@ The `--yes` flag dispatches to a pure-Go runner that skips the Bubbletea TUI ent
 
 ### Expose jules-local's local-only tools to Claude Code
 
-Tier 1 installs `jules-local` as a CLI. By default, Claude Code's `.mcp.json` only registers the remote SSE server. To also let CC call local-machine tools (`exec_manage`, `file_manage`, `terminal_spawn`, `git_manage`) via a stdio bridge:
+Tier 1 installs `jules-local` as a CLI. By default, Claude Code's `.mcp.json` only registers the remote server. To also let CC call local-machine tools (`exec_manage`, `file_manage`, `terminal_spawn`, `git_manage`) via a stdio bridge:
 
 - **During install:** pick "Yes" on the "Also expose jules-local's local-only tools?" screen
 - **After install (re-run):** pick "Toggle local-tools MCP" on the re-run menu
 - **Scripted:** `jules-setup --tier 1 --local-tools-mcp true`
 
-The default is **No** — unified direct-SSE matches the v0.3.0 ship behaviour.
+The default is **No**. The entry starts `jules-local-mcp` with your vault as `JULES_VAULT_ROOT`.
+
+### Where jules-local comes from
+
+The installer downloads it from `https://api.jules.solutions/api/vault/jules-local` with your API key; you need no access to our GitHub. The download is checked against its sha256, and its files against its manifest, before `uv tool install` runs. If `uv` is missing, it is installed first with its own installer. `uv` then fetches the Python it needs.
+
+When this step fails, the setup counts as failed: the last screen says "Setup incomplete" and why, and `--yes` ends with exit code 1. The remote MCP server is set up either way. Run the installer again to retry.
 
 ## Re-running
 

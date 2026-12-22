@@ -36,8 +36,10 @@ internal/runner/         →  non-interactive install flow used by --yes. Same l
 internal/auth/           →  3 auth methods (browser, device code, API key paste)
 internal/audit/          →  environment detection, tier-aware severity + install filters
 internal/setup/          →  interactive questions, vault download, tier-aware MCP writer
-                            (supports optional jules-local stdio bridge via MCPWriteOptions)
-internal/config/         →  config types (incl. Tier, MCPPath, MCPURL, LocalToolsMCP),
+                            (supports optional jules-local stdio bridge via MCPWriteOptions),
+                            jules-local from jules-api (local.go)
+internal/config/         →  config types (incl. Tier, MCPPath, LocalToolsMCP), the platform's addresses
+                            (MCPURL, APIURL, AuthURL); MCPURL is written nowhere else in the Go code,
                             file I/O (~/.config/jules/config.toml)
 internal/update/         →  self-update checker (GitHub releases, notify-only)
 pkg/version/             →  build-time version injection via ldflags
@@ -48,13 +50,15 @@ pkg/version/             →  build-time version injection via ldflags
 The installer forces a tier choice right after the welcome screen (or via `--tier 1|2` flag).
 
 - **Tier 1 (`config.TierFull`)** — local vault, jules-local CLI, `.mcp.json` in vault root
-- **Tier 2 (`config.TierRemote`)** — MCP-only, `.mcp.json` at `~/.claude/.mcp.json`
+- **Tier 2 (`config.TierRemote`)** — MCP-only, the entry in Claude Code's user config `~/.claude.json` (`CLAUDE_CONFIG_DIR` moves it)
 
-Both tiers write the same `.mcp.json` shape: direct SSE URL + embedded `X-API-Key` header. The on-disk location is the only difference. File is mode 0600 (credential).
+Both tiers write the same entry: `"type": "http"`, `config.MCPURL`, embedded `X-API-Key` header. Claude Code skips an entry that has a `url` and no `type`. The writer merges: other servers and other keys in the file stay. File is mode 0600 (credential).
+
+jules-local comes from `GET /api/vault/jules-local` (`internal/setup/local.go`): the API key goes to that one constant address and follows no redirect, and nothing is installed before the sha256 checks pass. A failed install is a failed setup, never a warning.
 
 Flow:
 ```
-Welcome → Tier pick → Auth → Audit → [Tier 1: Setup questions → Vault download → MCP write → Install jules-local → Done]
+Welcome → Tier pick → Auth → Audit → [Tier 1: Setup questions → Vault download → Install jules-local → MCP write → Done]
                                     → [Tier 2:                                   → MCP write                      → Done]
 ```
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -164,6 +165,34 @@ func TestLocalToolsMCP_RoundTrip(t *testing.T) {
 	}
 	if !reloaded.Local.LocalToolsMCP {
 		t.Error("local_tools_mcp did not survive TOML round-trip")
+	}
+}
+
+// The MCP address was written in five files and all five were wrong together. The program's Go code holds it once.
+func TestTheMCPAddressIsWrittenOnce(t *testing.T) {
+	root := filepath.Join("..", "..")
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("not at the module root: %v", err)
+	}
+	var files, hits []string
+	for _, dir := range []string{"cmd", "internal", "pkg"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			files = append(files, path)
+			data, err := os.ReadFile(path)
+			if strings.Contains(string(data), `"https://`+mcpHost) {
+				hits = append(hits, filepath.ToSlash(path))
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(files) < 50 || len(hits) != 1 || !strings.HasSuffix(hits[0], "internal/config/config.go") {
+		t.Errorf("of %d files, %v hold the address; want internal/config/config.go alone", len(files), hits)
 	}
 }
 
