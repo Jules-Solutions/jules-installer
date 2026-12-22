@@ -49,16 +49,21 @@ Write-Text $client @"
 function Reset-Install { Copy-Item -Path (Join-Path $old '*.exe') -Destination $bin -Force; Copy-Item -LiteralPath (Join-Path $old 'jules.exe') -Destination (Join-Path $envDir 'python.exe') -Force }
 function Invoke-Step45 {
     Remove-Item -LiteralPath $uvLog, (Join-Path $Root 'state.json') -Force -ErrorAction SilentlyContinue
-    $saved = @{ Path = $env:Path; State = $env:JULES_SETUP_STATE }; $ErrorActionPreference = 'Continue'
+    $saved = @{ Path = $env:Path; State = $env:JULES_SETUP_STATE; Exclude = $env:JULES_SETUP_PATH_EXCLUDE }; $ErrorActionPreference = 'Continue'
     try {
         $env:Path = "$fake;$env:Path"; $env:JULES_SETUP_STATE = Join-Path $Root 'state.json'
+        # glow is hidden, as on a new PC, so every machine takes the step's same path
+        $env:JULES_SETUP_PATH_EXCLUDE = @($env:Path -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'glow.exe')) }) -join ';'
         $o = & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $engine 'steps\45-Install-JulesLocal.ps1') -Client $client -Report json -VendorDir $vendor -BinDir $bin -ToolDir $tools -ConfigPath (Join-Path $Root 'config.toml') -VaultParent $home2 2>&1 | Out-String
         $code = $LASTEXITCODE
     }
-    finally { $env:Path = $saved.Path; $env:JULES_SETUP_STATE = $saved.State }
+    finally { $env:Path = $saved.Path; $env:JULES_SETUP_STATE = $saved.State; $env:JULES_SETUP_PATH_EXCLUDE = $saved.Exclude }
+    # the record of this install only: a PC without glow gets it from this step too, and the state file says so
+    $sf = Join-Path $Root 'state.json'; $recorded = $false
+    if (Test-Path -LiteralPath $sf) { $recorded = [bool]([IO.File]::ReadAllText($sf) | ConvertFrom-Json).PSObject.Properties['julesLocal'] }
     $calls = @(); if (Test-Path -LiteralPath $uvLog) { $calls = @([IO.File]::ReadAllLines($uvLog)) }
     $lines = @($o -split "`r?`n" | Where-Object { $_ -like '##JS *' } | ForEach-Object { $_.Substring(5) | ConvertFrom-Json })
-    [pscustomobject]@{ Code = $code; Out = $o; Installs = @($calls | Where-Object { $_ -like 'tool install*' }).Count; Calls = $calls; Miss = @($lines | Where-Object { $_.kind -eq 'miss' -and $_.id -eq 'jules-local' }); Installed = @($lines | Where-Object { $_.kind -eq 'change' -and $_.id -eq 'jules-local' }).Count; Version = "$(& (Join-Path $bin 'jules.exe') --version)"; State = (Test-Path -LiteralPath (Join-Path $Root 'state.json')) }
+    [pscustomobject]@{ Code = $code; Out = $o; Installs = @($calls | Where-Object { $_ -like 'tool install*' }).Count; Calls = $calls; Miss = @($lines | Where-Object { $_.kind -eq 'miss' -and $_.id -eq 'jules-local' }); Installed = @($lines | Where-Object { $_.kind -eq 'change' -and $_.id -eq 'jules-local' }).Count; Version = "$(& (Join-Path $bin 'jules.exe') --version)"; Recorded = $recorded }
 }
     # deny: each program uv would have to delete or replace, running
     foreach ($h in @((Join-Path $bin 'jules-local-mcp.exe'), (Join-Path $envDir 'python.exe'))) {
@@ -71,12 +76,13 @@ function Invoke-Step45 {
         Assert ($r.Installs -eq 0 -and $r.Code -eq 1 -and $r.Version -eq 'jules-local 1.0.0') "deny: with $name running uv installs nothing, the step fails and the installed version still answers (installs $($r.Installs), exit $($r.Code), $($r.Version))"
         $t = "$($r.Miss | Select-Object -First 1 -ExpandProperty text -ErrorAction SilentlyContinue)"
         Assert ($r.Miss.Count -eq 1 -and $t -like "*$name (PID $($holder.Id))*" -and $t -like '*Claude Code schliessen*nochmals*') "deny: the report names $name, its process and the way out ($t)"
-        Assert (($r.Miss.Count -eq 1) -and ($r.Out -match '"engine\.45\.laeuft_noch"') -and -not $r.State) 'deny: the window gets its text, and the state file was not written'
+        Assert ($r.Out -match '"engine\.45\.laeuft_noch"') 'deny: the window gets its text'
+        Assert (-not $r.Recorded) 'deny: the state file records no install of jules-local'
         Stop-Process -Id $holder.Id -Force; $holder.WaitForExit(); $holder = $null
         Start-Sleep -Milliseconds 500
         # permit: the same install once that program ended
         $r = Invoke-Step45
-        Assert ($r.Installs -eq 1 -and $r.Installed -eq 1 -and $r.Miss.Count -eq 0 -and $r.Version -eq 'jules-local 9.9.9') "permit: with $name ended the same step installs (installs $($r.Installs), $($r.Version))"
+        Assert ($r.Installs -eq 1 -and $r.Installed -eq 1 -and $r.Miss.Count -eq 0 -and $r.Recorded -and $r.Version -eq 'jules-local 9.9.9') "permit: with $name ended the same step installs (installs $($r.Installs), $($r.Version))"
     }
     # permit: a program that merely cannot be written is not a running one; one that is only being read is not either
     Reset-Install
