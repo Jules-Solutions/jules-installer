@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -559,15 +560,28 @@ func TestALeftStandInOfTheBlockRuleGoes(t *testing.T) {
 // before setup, and what is not setup's, stays.
 func TestHalfWrittenSSHFilesGo(t *testing.T) {
 	ours := []string{SshdConfigFile + ".jules-new", SupportKeysFile + ".jules-new"}
-	keygen := []string{"ssh_host_rsa_key.Ab12Cd34Ef", "ssh_host_rsa_key.pub.Zz98Yy76Xx"}
-	for name, pc := range pcs {
+	rsa, ecdsa := []string{"ssh_host_rsa_key.Ab12Cd34Ef", "ssh_host_rsa_key.pub.Zz98Yy76Xx"}, []string{"ssh_host_ecdsa_key.Qq11Ww22Ee"}
+	all := maps.Clone(pcs)
+	all["own OpenSSH with an RSA host key alone"] = func(t *testing.T) *fake {
+		f := ownOpenSSH(t)
+		delete(f.sshFiles, HostKeyFile)
+		f.sshFiles["ssh_host_rsa_key"], f.sshFiles["ssh_host_rsa_key.pub"] = []byte("her host key"), []byte("its public half")
+		return f
+	}
+	for name, pc := range all {
 		t.Run(name, func(t *testing.T) {
 			f := pc(t)
 			hadDir := f.sshDir
-			_, herKeys := f.sshFiles[HostKeyFile]
-			left, hers := append(slices.Clone(ours), keygen...), []string{"sshd_config.bak", "sshd_config.jules-new2"}
-			if herKeys { // ssh-keygen never ran for setup here: such a name is a copy of hers
-				left, hers = ours, append(hers, keygen...)
+			left, hers := slices.Clone(ours), []string{"sshd_config.bak", "sshd_config.jules-new2"}
+			_, ed25519 := f.sshFiles[HostKeyFile]
+			_, herRSA := f.sshFiles["ssh_host_rsa_key"]
+			switch {
+			case ed25519: // ssh-keygen never ran for setup here: such a name is a copy of hers
+				hers = slices.Concat(hers, rsa, ecdsa)
+			case herRSA: // it ran, and left her RSA key alone
+				left, hers = slices.Concat(left, ecdsa), slices.Concat(hers, rsa)
+			default:
+				left = slices.Concat(left, rsa, ecdsa)
 			}
 			plant := func(names []string) {
 				for _, n := range names {

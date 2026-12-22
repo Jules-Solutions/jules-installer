@@ -163,12 +163,14 @@ var hostKeyFile = regexp.MustCompile(`^ssh_host_[a-z0-9]+_key(\.pub)?$`)
 // sshdMakes: what a first start of sshd leaves in %ProgramData%\ssh beside its sshd_config.
 var sshdMakes = regexp.MustCompile(`^(?i:ssh_host_[a-z0-9]+_key(\.pub)?|logs|sshd\.pid)$`)
 
-// keygenWrites: a host key that ssh-keygen -A is still writing. It ends such a name with ten random letters and digits.
-var keygenWrites = regexp.MustCompile(`^(?i:ssh_host_[a-z0-9]+_key(\.pub)?\.[a-z0-9]{10})$`)
+// keygenWrites: a host key that ssh-keygen -A is still writing, and the key it will be. It ends such a name with ten
+// random letters and digits.
+var keygenWrites = regexp.MustCompile(`^(?i:(ssh_host_[a-z0-9]+_key)(?:\.pub)?\.[a-z0-9]{10})$`)
 
 // halfWritten reports whether n, a file in %ProgramData%\ssh, is one that setup, the removal or ssh-keygen was still
 // writing when the PC went off or the program was ended. A file that was there before setup never is. ssh-keygen ran for
-// setup only where there were no host keys: elsewhere such a name may be a copy she made.
+// setup only where HostKeyFile was missing, and it leaves a key alone that is there: a name after such a key is a copy
+// she made.
 func (before SSHDirState) halfWritten(n string) bool {
 	switch {
 	case containsFold(before.Names, n):
@@ -176,7 +178,8 @@ func (before SSHDirState) halfWritten(n string) bool {
 	case strings.EqualFold(n, SshdConfigFile+newSuffix), strings.EqualFold(n, SupportKeysFile+newSuffix):
 		return true
 	}
-	return keygenWrites.MatchString(n) && !containsFold(before.Names, HostKeyFile)
+	key := keygenWrites.FindStringSubmatch(n)
+	return key != nil && !containsFold(before.Names, HostKeyFile) && !containsFold(before.Names, key[1])
 }
 
 // foreignKeywords are settings of a PC's own sshd_config that do not go with the support: a certificate authority or a
