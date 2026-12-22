@@ -259,6 +259,40 @@ func TestPrepareRunsBeforeTheCopyAndAFailureSkipsItsTask(t *testing.T) {
 	}
 }
 
+// explained is a refusal that she can be told about.
+type explained struct{}
+
+func (explained) Error() string { return "the firewall is off" }
+func (explained) Line() engine.Line {
+	return engine.Line{V: 1, Step: "support", Kind: "miss", ID: "x", TextKey: "engine.support.abgelehnt.firewall_aus"}
+}
+
+// A task that refuses in Prepare with a text for her: the line is in the result, which her window reads. Another
+// error adds none.
+func TestAnExplainedRefusalReachesTheResult(t *testing.T) {
+	for _, fail := range []error{fmt.Errorf("wrapped: %w", explained{}), os.ErrPermission} {
+		e := newFakeEnv(t)
+		x := elevated(e)
+		x.Tasks = append(x.Tasks, &prepTask{env: e, fail: fail})
+		plan := writePlanFile(t, `[{"step":"support","args":{}}]`)
+		if code := x.Run(context.Background(), plan); code != ExitStepError {
+			t.Fatalf("exit %d", code)
+		}
+		b, err := os.ReadFile(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ReadResult(e.data, RunID(b))
+		if err != nil || len(res.Steps) != 1 || !strings.Contains(res.Steps[0].Error, "not prepared") {
+			t.Fatalf("result %+v (%v)", res, err)
+		}
+		lines := res.Steps[0].Lines
+		if want := errors.As(fail, &explained{}); (len(lines) == 1 && lines[0].TextKey == "engine.support.abgelehnt.firewall_aus") != want {
+			t.Errorf("%v: lines %+v", fail, lines)
+		}
+	}
+}
+
 // Finding 12 of the review of #13: a refused plan's result file says why without quoting the file; the decoder's text
 // goes to stderr only.
 func TestElevatedKeepsThePlanFileOutOfTheResult(t *testing.T) {

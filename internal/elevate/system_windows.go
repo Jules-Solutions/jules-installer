@@ -244,6 +244,33 @@ func SecureDir(p, sddl string) error { return secureDir(p, sddl, adminOwners) }
 // CheckTree refuses anything planted below dir (a reparse point, a hard-linked file, another owner), depth levels deep.
 func CheckTree(dir string, depth int) error { return checkTree(dir, adminOwners, depth) }
 
+// CheckDir refuses p as SecureDir and CheckTree would, and changes nothing. A folder that is not there passes.
+func CheckDir(p string, depth int) error {
+	exists, isDir, isReparse, err := statNoFollow(p)
+	switch {
+	case err != nil:
+		return err
+	case !exists:
+		return nil
+	case isReparse:
+		return fmt.Errorf("%s is a link, not a folder", p)
+	case !isDir:
+		return fmt.Errorf("%s is a file, not a folder", p)
+	}
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	if !adminOwners[owner.String()] {
+		return fmt.Errorf("%s belongs to %s, not to the Administrators or SYSTEM", p, owner.String())
+	}
+	return checkTree(p, adminOwners, depth)
+}
+
 // secureDir makes p a folder with the protected DACL of sddl: created with it, or, if it exists, accepted only as a
 // plain folder (no reparse point) owned by one of owners, then given that DACL.
 func secureDir(p, sddl string, owners map[string]bool) error {
