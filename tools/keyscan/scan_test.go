@@ -1,16 +1,31 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
+
+// TestMain runs the test binary as keyscan itself for TestInterrupt.
+func TestMain(m *testing.M) {
+	if root := os.Getenv("KEYSCAN_TEST_ROOT"); root != "" {
+		os.Exit(interruptedScan(root, os.Getenv("KEYSCAN_TEST_READ")))
+	}
+	os.Exit(m.Run())
+}
 
 func write(t *testing.T, path string, data []byte) string {
 	t.Helper()
@@ -198,5 +213,243 @@ func TestScanFindsEvenWithoutItsControl(t *testing.T) {
 	if code != ExitFound || !strings.Contains(out, "FOUND: "+found) || !strings.Contains(out, "CONTROL FAILED: ") ||
 		!strings.Contains(out, "keyscan: FOUND (a planted control was not found) (exit 1)") {
 		t.Errorf("exit %d, want %d\n%s", code, ExitFound, out)
+	}
+}
+
+// Her key or the prefix in a name is found, though the content is clean: in a
+// file's name, in a folder's, and in the name of the root itself, in any letter
+// case, as Windows takes a name in any.
+func TestScanFindsNames(t *testing.T) {
+	const key = "dck_test_example1234"
+	for _, name := range []string{key, "backup-" + strings.ToUpper(key) + ".txt", "dck_"} {
+		for where, plant := range map[string]func(root string) string{
+			"a file":   func(root string) string { write(t, filepath.Join(root, "a", name), []byte("clean")); return root },
+			"a folder": func(root string) string { write(t, filepath.Join(root, name, "b.txt"), []byte("clean")); return root },
+			"the root": func(root string) string {
+				return filepath.Dir(write(t, filepath.Join(root, name, "c.txt"), []byte("clean")))
+			},
+		} {
+			code, out := scan(t, []string{"-root", plant(t.TempDir()), "-key-stdin"}, key+"\n")
+			if code != ExitFound || !strings.Contains(out, ": prefix dck_ (in its name) x1") {
+				t.Errorf("%s named %s: exit %d, want %d\n%s", where, name, code, ExitFound, out)
+			}
+			if whole := strings.Contains(out, ": her key (in its name) x1"); whole != (name != "dck_") {
+				t.Errorf("%s named %s: her key in the name: %v\n%s", where, name, whole, out)
+			}
+		}
+	}
+}
+
+// The control covers names: a pass that searched no names has no verdict.
+func TestScanControlCoversNames(t *testing.T) {
+	code, out := scan(t, []string{"-root", t.TempDir()}, "")
+	if code != ExitClean || !regexp.MustCompile(`(?m)^control: .*keyscan-control-[0-9a-f]{8}.*: prefix dck_ \(in its name\) x1$`).MatchString(out) {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// No line holds her key or another platform key, whatever the line is about
+// and in whatever letter case the path comes; the rest of the path stays, to
+// find the file by.
+func TestNoLineHoldsAKey(t *testing.T) {
+	const key = "dck_test_example1234"
+	keyLike := regexp.MustCompile(`(?i)dck_[a-z0-9]|test_example1234`)
+	for _, stdin := range []string{key + "\n", ""} { // with her key's value, and with the prefix alone
+		for _, name := range []string{key, strings.ToUpper(key)} {
+			root := t.TempDir()
+			dir := filepath.Join(root, "keep-"+name)
+			hit := write(t, filepath.Join(dir, "hit.txt"), []byte(key))
+			locked := write(t, filepath.Join(dir, "locked.txt"), []byte("x"))
+			program := write(t, filepath.Join(dir, "program.exe"), []byte("MZ dck_"))
+			none := filepath.Join(root+"-none", name)
+			old := openFile
+			openFile = func(p string) (io.ReadCloser, error) {
+				if p == locked {
+					return nil, &fs.PathError{Op: "open", Path: p, Err: errors.New("used by another process")}
+				}
+				return old(p)
+			}
+			t.Setenv("USERPROFILE", dir)
+			t.Setenv("LOCALAPPDATA", none)
+			t.Setenv("PROGRAMDATA", "")
+			t.Setenv("ProgramFiles", "")
+			for _, c := range []struct {
+				args []string
+				want string // the line this case is for
+			}{
+				{[]string{"-root", dir}, "FOUND: "},
+				{[]string{"-root", dir}, "keyscan: roots "},
+				{[]string{"-root", dir}, "control: "},
+				{[]string{"-root", dir}, "not read: "},
+				{[]string{"-root", dir, "-exclude", program + "=" + sum([]byte("MZ dck_"))}, "excluded (path and sha256 match): "},
+				{[]string{"-root", dir, "-exclude", hit + "=" + sum(nil)}, "exclusion not matched"},
+				{[]string{"-root", dir, "-vault", none}, "MISSING: "},
+				{[]string{"-root", root, "-control", filepath.Join(t.TempDir(), name)}, "CONTROL FAILED: "},
+				{nil, "not there, not scanned (a default folder): "},
+				// On stderr.
+				{[]string{"-root", none, "-control", dir}, "MISSING: "},
+				{[]string{"-root", dir, "-exclude", hit}, "keyscan: -exclude "},
+				{[]string{"-root", dir, "-control", hit}, "keyscan: planting the control in "},
+				{[]string{"-" + name}, "flag provided but not defined: "},
+			} {
+				args := c.args
+				if stdin != "" {
+					args = append([]string{"-key-stdin"}, args...)
+				}
+				_, out := scan(t, args, stdin)
+				if !regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(c.want) + `.*(?i:dck_)?\[redacted\]`).MatchString(out) {
+					t.Errorf("%v: no line %q with a hidden key in\n%s", args, c.want, out)
+				}
+				if held := keyLike.FindString(out); held != "" {
+					t.Errorf("%v: the output holds %q\n%s", args, held, out)
+				}
+			}
+			openFile = old
+		}
+	}
+}
+
+// entry is a folder entry of a kind this test cannot make on every system.
+type entry struct{ mode fs.FileMode }
+
+func (e entry) Name() string               { return "report.docx" }
+func (e entry) IsDir() bool                { return e.mode.IsDir() }
+func (e entry) Type() fs.FileMode          { return e.mode.Type() }
+func (e entry) Info() (fs.FileInfo, error) { return nil, errors.New("no info") }
+
+// A file that Go reports as irregular (a OneDrive file) can hold content that
+// the scan has not seen: it is listed as not read and keeps the verdict from
+// clean. A symlink and a device are only counted.
+func TestIrregularIsNotRead(t *testing.T) {
+	p := write(t, filepath.Join(t.TempDir(), "report.docx"), []byte("x"))
+	for mode, want := range map[fs.FileMode]int{fs.ModeIrregular: ExitUnread, fs.ModeSymlink: ExitClean, fs.ModeDevice: ExitClean} {
+		s := &Scanner{controls: map[string]bool{"control": true}}
+		w := &pass{Scanner: s, ctx: context.Background(), res: &Result{}}
+		if err := w.visit(p, entry{mode}); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		code := s.Report(&out, w.res)
+		if listed := strings.Contains(out.String(), "not read: "+p+": "); code != want || listed != (want == ExitUnread) || (w.res.Skipped == 1) == listed {
+			t.Errorf("%v: exit %d, want %d\n%s", mode, code, want, out.String())
+		}
+	}
+}
+
+// A list of streams that fails is a file not read, on any system.
+func TestStreamsNotListedAreNotRead(t *testing.T) {
+	root := t.TempDir()
+	p := write(t, filepath.Join(root, "a.txt"), []byte("clean"))
+	old := listStreams
+	defer func() { listStreams = old }()
+	listStreams = func(q string) ([]string, error) {
+		if q == p {
+			return nil, errors.New("access denied")
+		}
+		return old(q)
+	}
+	code, out := scan(t, []string{"-root", root}, "")
+	if code != ExitUnread || !strings.Contains(out, "not read: "+p+": its alternate data streams: access denied") {
+		t.Errorf("exit %d, want %d\n%s", code, ExitUnread, out)
+	}
+}
+
+// The usage says that keyscan finds its own binary, and what to do about it.
+func TestUsageNamesItsOwnBinary(t *testing.T) {
+	_, out := scan(t, []string{"-h"}, "")
+	for _, want := range []string{"keyscan's own binary holds the prefix", "outside the roots", "-exclude path=sha256"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+}
+
+// Her key is read into one buffer, and nothing behind its line is taken: what
+// a buffered reader took would stay in memory.
+func TestReadKey(t *testing.T) {
+	in := strings.NewReader(" dck_test_example \r\nmore")
+	key, err := readKey(in)
+	if err != nil || string(key) != "dck_test_example" {
+		t.Errorf("key %q, %v", key, err)
+	}
+	if rest, _ := io.ReadAll(in); string(rest) != "more" {
+		t.Errorf("left on stdin: %q, want %q", rest, "more")
+	}
+	if _, err := readKey(strings.NewReader(strings.Repeat("x", maxKey+1))); err == nil {
+		t.Error("a line longer than any key was taken")
+	}
+}
+
+// slowReader never ends: it gives a little at a time, or hangs in its first read.
+type slowReader struct{ hang bool }
+
+func (r slowReader) Read(p []byte) (int, error) {
+	fmt.Println("reading")
+	if r.hang {
+		time.Sleep(time.Hour)
+	}
+	time.Sleep(10 * time.Millisecond)
+	return len(p), nil
+}
+func (slowReader) Close() error { return nil }
+
+// interruptedScan is keyscan over root, where the file "slow" never ends.
+func interruptedScan(root, read string) int {
+	chunkSize, stopWait = 512, 200*time.Millisecond
+	old := openFile
+	openFile = func(p string) (io.ReadCloser, error) {
+		if filepath.Base(p) == "slow" {
+			return slowReader{hang: read == "hangs"}, nil
+		}
+		return old(p)
+	}
+	return run([]string{"-root", root}, os.Stdin, os.Stdout, os.Stderr)
+}
+
+// errNoConsole is interrupt's answer on Windows when the tests run without one.
+var errNoConsole = errors.New("no console to send Ctrl+Break through")
+
+// Ctrl+C in the middle of a pass removes the planted controls and gives no
+// verdict but could-not-check, even when a read hangs.
+func TestInterrupt(t *testing.T) {
+	for _, read := range []string{"goes on", "hangs"} {
+		root := t.TempDir()
+		write(t, filepath.Join(root, "slow"), nil)
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), "KEYSCAN_TEST_ROOT="+root, "KEYSCAN_TEST_READ="+read)
+		pipe, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stderr = cmd.Stdout
+		ownGroup(cmd)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		kill := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
+		lines := bufio.NewReader(pipe)
+		if line, err := lines.ReadString('\n'); strings.TrimSpace(line) != "reading" {
+			t.Fatalf("a read that %s: %q, %v", read, line, err)
+		}
+		if planted, _ := filepath.Glob(filepath.Join(root, "keyscan-control-*")); len(planted) != 1 {
+			t.Fatalf("a read that %s: no control planted: %v", read, planted)
+		}
+		if err := interrupt(cmd.Process); err != nil {
+			_ = cmd.Process.Kill()
+			if errors.Is(err, errNoConsole) {
+				t.Skip(err)
+			}
+			t.Fatal(err)
+		}
+		rest, _ := io.ReadAll(lines)
+		_ = cmd.Wait()
+		kill.Stop()
+		out := strings.ReplaceAll(strings.ReplaceAll(string(rest), "\r", ""), "reading\n", "")
+		if code := cmd.ProcessState.ExitCode(); code != ExitCouldNotScan || !strings.Contains(out, "COULD NOT CHECK") || !strings.Contains(out, "stopped before its end") {
+			t.Errorf("a read that %s: exit %d, want %d\n%s", read, code, ExitCouldNotScan, out)
+		}
+		if left, _ := filepath.Glob(filepath.Join(root, "keyscan-control-*")); len(left) != 0 {
+			t.Errorf("a read that %s: the controls are still there: %v", read, left)
+		}
 	}
 }

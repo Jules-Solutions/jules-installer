@@ -12,29 +12,71 @@
 // stdin, never on the command line), each in UTF-8 and in UTF-16, as Windows
 // writes text.
 //
-// The control: before the scan it plants the prefix in a text file and in a
-// binary file under -control (default: the first root) and the same pass
-// must find both, or the verdict is could-not-check. They are removed after.
+// The names of files and folders are searched too, in any letter case. So are
+// the alternate data streams of files and folders on Windows, and the streams'
+// names; a stream is reported as path:stream. A file system without streams
+// (FAT, exFAT) has none to read.
+//
+// Links and junctions are not followed, only counted. Any other reparse point,
+// a OneDrive file for one, is listed as not read: it can hold content that
+// this scan has not seen.
+//
+// The control: before the scan it plants the prefix under -control (default:
+// the first root) in a text file, in a binary file, in a file's name and,
+// where the file system has them, in a stream. The same pass must find all of
+// them, or the verdict is could-not-check. They are removed after, on Ctrl+C
+// too.
 //
 // The program's own files carry the prefix as a literal (the installer
 // binary): -exclude names each by path and SHA-256, and a file is skipped
-// only when both match, so a file that only has its name is scanned.
+// only when both match, so a file that only has its name is scanned. Its name
+// and its streams are searched all the same.
+//
+// keyscan's own binary carries the prefix as well, so keyscan finds itself.
+// Run it from a folder outside the roots, or exclude it like the others, with
+// -exclude path=sha256.
 //
 // Exit codes: 0 clean, 1 found (the report lists path, pattern, encoding
 // and offsets, never the bytes; a found key outranks a failed control, which
 // the report names), 2 clean except files that could not be read (listed),
-// 3 could not check (a named folder missing, a control not found).
+// 3 could not check (a named folder missing, a control not found, stopped with
+// Ctrl+C). No line it prints holds her key or another platform key: a path
+// with one in it is printed with [redacted] in its place.
 package main
 
 import (
-	"bufio"
+	"bytes"
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 )
+
+const usage = `usage: keyscan [-root dir]... [-vault dir] [-exclude path=sha256]... [-key-stdin] [-control dir]
+
+Looks for the key prefix dck_ and her platform key in the files under the
+roots, in their names and in their alternate data streams.
+
+keyscan's own binary holds the prefix, so keyscan finds itself: run it from a
+folder outside the roots, or exclude it with -exclude path=sha256.
+
+Exit codes: 0 clean, 1 found, 2 clean except files not read, 3 could not check.
+
+`
+
+// maxKey is more than any platform key has.
+const maxKey = 4096
+
+// stopWait bounds how long Ctrl+C waits for the pass to stop. It stops between
+// two chunks, but a read can hang (a variable for tests).
+var stopWait = 2 * time.Second
 
 // multi is a flag given more than once.
 type multi []string
@@ -45,8 +87,14 @@ func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	s := &Scanner{}
+	stdout, stderr = hider{stdout, &s.Key}, hider{stderr, &s.Key}
 	fs := flag.NewFlagSet("keyscan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		fs.PrintDefaults()
+	}
 	var roots, excludes multi
 	fs.Var(&roots, "root", "a folder to scan (repeatable); default: the folders REQ-GI-006 names")
 	vault := fs.String("vault", "", "her vault, scanned with the default folders")
@@ -56,7 +104,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return ExitCouldNotScan
 	}
-	s := &Scanner{Roots: roots}
+	s.Roots = roots
 	if len(roots) == 0 {
 		s.Optional = defaultRoots()
 	}
@@ -72,24 +120,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		s.Exclude = append(s.Exclude, Exclusion{Path: p, Sum: strings.ToLower(sum)})
 	}
 	if *keyStdin {
-		line, err := bufio.NewReader(stdin).ReadBytes('\n')
-		if err != nil && err != io.EOF {
+		key, err := readKey(stdin)
+		if err != nil {
 			fmt.Fprintf(stderr, "keyscan: reading the key: %v\n", err)
 			return ExitCouldNotScan
 		}
-		s.Key = []byte(strings.TrimSpace(string(line)))
-		for i := range line {
-			line[i] = 0
-		}
-		if len(s.Key) == 0 {
+		if len(key) == 0 {
 			fmt.Fprintln(stderr, "keyscan: -key-stdin: no key on stdin")
 			return ExitCouldNotScan
 		}
-		defer func() {
-			for i := range s.Key {
-				s.Key[i] = 0
-			}
-		}()
+		s.Key = key
+		defer wipe(key)
 	}
 	dir := *control
 	if dir == "" {
@@ -100,13 +141,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		dir = existing
 	}
+	// From here on Ctrl+C, or a console window that closes, ends the pass and
+	// not the program: the controls go before it does.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	remove, err := s.PlantControls(dir)
 	if err != nil {
 		fmt.Fprintf(stderr, "keyscan: planting the control in %s: %v\n", dir, err)
 		return ExitCouldNotScan
 	}
-	defer remove()
-	res, err := s.Scan()
+	defer func() {
+		if err := remove(); err != nil {
+			fmt.Fprintf(stderr, "keyscan: the control files are still there: %v\n", err)
+		}
+	}()
+	res, err := s.scanUntil(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "keyscan: %v\n", err)
 		if res != nil {
@@ -117,6 +166,51 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return ExitCouldNotScan
 	}
 	return s.Report(stdout, res)
+}
+
+// scanUntil is Scan, but it returns soon after ctx ends even when a read hangs.
+func (s *Scanner) scanUntil(ctx context.Context) (*Result, error) {
+	type outcome struct {
+		res *Result
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := s.Scan(ctx)
+		done <- outcome{res, err}
+	}()
+	select {
+	case o := <-done:
+		return o.res, o.err
+	case <-ctx.Done():
+	}
+	select {
+	case o := <-done:
+		return o.res, o.err
+	case <-time.After(stopWait):
+		return nil, errors.New("stopped before its end, in a read that hangs: COULD NOT CHECK")
+	}
+}
+
+// readKey reads the first line of r into one buffer that the caller wipes. It
+// reads byte by byte: a buffered reader would keep a copy that nobody wipes.
+func readKey(r io.Reader) ([]byte, error) {
+	buf := make([]byte, 0, maxKey)
+	for {
+		if len(buf) == cap(buf) {
+			wipe(buf)
+			return nil, errors.New("the line is longer than a key")
+		}
+		n, err := r.Read(buf[len(buf) : len(buf)+1])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF || n > 0 && buf[len(buf)-1] == '\n' {
+			return bytes.TrimSpace(buf), nil
+		}
+		if err != nil {
+			wipe(buf)
+			return nil, err
+		}
+	}
 }
 
 // defaultRoots are the folders REQ-GI-006 names, but her vault.

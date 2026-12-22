@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // The verdicts and their exit codes: clean, found, clean except files that
@@ -35,6 +38,10 @@ var chunkSize = 1 << 20
 // openFile opens a file to read (a variable for tests).
 var openFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 
+// listStreams lists a file's or a folder's alternate data streams (a variable
+// for tests).
+var listStreams = streams
+
 // maxOffsets bounds the offsets listed per file and pattern.
 const maxOffsets = 5
 
@@ -53,31 +60,42 @@ type pattern struct {
 	b         []byte
 }
 
-// utf16le encodes s the way Windows writes text in UTF-16.
-func utf16le(s string) []byte {
-	u := utf16.Encode([]rune(s))
-	b := make([]byte, 2*len(u))
-	for i, c := range u {
-		b[2*i], b[2*i+1] = byte(c), byte(c>>8)
+// utf16le encodes s the way Windows writes text in UTF-16. It takes her key as
+// bytes, so that no string holds it, and makes no copy but the one it returns.
+func utf16le[T string | []byte](s T) []byte {
+	b := make([]byte, 0, 2*len(s)) // UTF-16 never needs more than that
+	var unit [2]uint16
+	for rest := []byte(s); len(rest) > 0; {
+		r, n := utf8.DecodeRune(rest)
+		rest = rest[n:]
+		for _, c := range utf16.AppendRune(unit[:0], r) {
+			b = append(b, byte(c), byte(c>>8))
+		}
 	}
 	return b
 }
 
+// herKey names the patterns that are her key's value.
+const herKey = "her key"
+
 func patterns(key []byte) []pattern {
 	ps := []pattern{{"prefix " + Prefix, "utf-8", []byte(Prefix)}, {"prefix " + Prefix, "utf-16le", utf16le(Prefix)}}
 	if len(key) > 0 {
-		ps = append(ps, pattern{"her key", "utf-8", key}, pattern{"her key", "utf-16le", utf16le(string(key))})
+		ps = append(ps, pattern{herKey, "utf-8", key}, pattern{herKey, "utf-16le", utf16le(key)})
 	}
 	return ps
 }
 
-// Hit is one file with one pattern in it.
+// inName stands where a hit's encoding does when a name holds the pattern.
+const inName = "in its name"
+
+// Hit is one file, stream or name with one pattern in it.
 type Hit struct {
-	Path    string
+	Path    string // of a stream: the file's or folder's path, ":" and its name
 	Pattern string
-	Enc     string
+	Enc     string // or inName
 	Count   int
-	Offsets []int64
+	Offsets []int64 // none for a name
 }
 
 // Result is a scan's findings.
@@ -86,13 +104,15 @@ type Result struct {
 	Missing   []string // named folders that are not there: the scan could not check them
 	Absent    []string // default folders that are not there on this PC, not scanned
 	Files     int
+	Streams   int // alternate data streams read
 	Bytes     int64
 	Hits      []Hit    // outside the controls and the exclusions
 	Controls  []Hit    // in the planted control files
 	Excluded  []string // the program's own files, skipped by path and hash
 	Unmatched []string // exclusions whose path held no file with that hash
-	Unread    []string // files and folders that could not be read, with why
-	Skipped   int      // links and other files that are not regular
+	Unread    []string // files, folders and streams that could not be read, with why
+	Skipped   int      // links and devices
+	Stopped   bool     // the pass was stopped before its end
 }
 
 // Scanner searches roots for her key and the key prefix.
@@ -149,10 +169,11 @@ func dedupe(roots []string) ([]string, error) {
 	return out, nil
 }
 
-// PlantControls writes the scan's control in dir, a text file with the prefix
-// in UTF-8 and a binary file with it in UTF-16, which the same pass must
-// find, and returns a function that removes them.
-func (s *Scanner) PlantControls(dir string) (func(), error) {
+// PlantControls writes the scan's control in dir, which the same pass must
+// find: a text file with the prefix in UTF-8, a binary file with it in UTF-16,
+// an empty file with it in its name and, where the file system has them, a
+// stream with it. It returns a function that removes them.
+func (s *Scanner) PlantControls(dir string) (func() error, error) {
 	var r [8]byte
 	if _, err := rand.Read(r[:]); err != nil {
 		return nil, err
@@ -166,36 +187,53 @@ func (s *Scanner) PlantControls(dir string) (func(), error) {
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		return nil, err
 	}
-	remove := func() { _ = os.RemoveAll(sub) }
+	remove := func() error { return os.RemoveAll(sub) }
+	if err := s.plant(sub, token); err != nil {
+		_ = remove()
+		return nil, err
+	}
+	return remove, nil
+}
+
+func (s *Scanner) plant(sub, token string) error {
 	text := filepath.Join(sub, "control.txt")
 	bin := filepath.Join(sub, "control.bin")
+	name := filepath.Join(sub, token+".txt")
 	noise := make([]byte, 4096)
 	if _, err := rand.Read(noise); err != nil {
-		remove()
-		return nil, err
+		return err
 	}
 	for i := range noise {
 		if noise[i] == Prefix[0] || noise[i] == 0 {
 			noise[i] = 0xff // no stray part of the prefix in the noise
 		}
 	}
-	binData := append(append(append([]byte{}, noise[:2048]...), utf16le(token)...), noise[2048:]...)
-	if err := os.WriteFile(text, []byte("control: "+token+"\n"), 0o600); err != nil {
-		remove()
-		return nil, err
+	line := []byte("control: " + token + "\n")
+	s.controls = map[string]bool{}
+	for p, data := range map[string][]byte{
+		text: line,
+		bin:  slices.Concat(noise[:2048], utf16le(token), noise[2048:]),
+		name: nil,
+	} {
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			return err
+		}
+		s.controls[p] = false
 	}
-	if err := os.WriteFile(bin, binData, 0o600); err != nil {
-		remove()
-		return nil, err
+	planted, err := plantStream(text, "keyscan", line)
+	if err != nil {
+		return err
 	}
-	s.controls = map[string]bool{text: false, bin: false}
-	return remove, nil
+	if planted {
+		s.controls[text+":keyscan"] = false
+	}
+	return nil
 }
 
 // Scan searches the roots. A named root that is not a folder is listed as
 // missing and makes the verdict could-not-check; a default one that is not
-// there is listed and left.
-func (s *Scanner) Scan() (*Result, error) {
+// there is listed and left. When ctx ends the pass stops where it is.
+func (s *Scanner) Scan(ctx context.Context) (*Result, error) {
 	res := &Result{}
 	var there []string
 	for _, r := range s.Roots {
@@ -220,63 +258,178 @@ func (s *Scanner) Scan() (*Result, error) {
 		return res, errors.New("no root to scan")
 	}
 	res.Roots = roots
-	ps := patterns(s.Key)
-	matched := make([]bool, len(s.Exclude))
+	w := &pass{Scanner: s, ctx: ctx, ps: patterns(s.Key), res: res, matched: make([]bool, len(s.Exclude))}
+	defer w.wipe()
 	for _, root := range roots {
 		if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
 			return nil, fmt.Errorf("root %s is not a folder this scan can read: %v", root, err)
 		}
+		w.rootNames(root)
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
-				res.Unread = append(res.Unread, fmt.Sprintf("%s: %v", p, err))
+				w.unread(p, err)
 				if d != nil && d.IsDir() {
 					return fs.SkipDir
 				}
 				return nil
 			}
-			if d.IsDir() {
-				return nil
+			if p != root {
+				w.name(d.Name(), p)
 			}
-			if !d.Type().IsRegular() {
-				res.Skipped++ // a link or a device: never followed
-				return nil
-			}
-			if i := s.excluded(p); i >= 0 {
-				sum, err := fileSum(p)
-				if err == nil && sum == strings.ToLower(s.Exclude[i].Sum) {
-					matched[i] = true
-					res.Excluded = append(res.Excluded, p)
-					return nil
-				}
-				// its place, not its bytes: it is scanned like any other file
-			}
-			hits, n, err := searchFile(p, ps)
-			if err != nil {
-				res.Unread = append(res.Unread, fmt.Sprintf("%s: %v", p, err))
-				return nil
-			}
-			res.Files++
-			res.Bytes += n
-			for _, h := range hits {
-				if s.isControl(p) {
-					s.controls[s.controlKey(p)] = true
-					res.Controls = append(res.Controls, h)
-				} else {
-					res.Hits = append(res.Hits, h)
-				}
-			}
-			return nil
+			return w.visit(p, d)
 		})
+		if ctx.Err() != nil {
+			res.Stopped = true
+			return res, nil
+		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	for i, ok := range matched {
+	for i, ok := range w.matched {
 		if !ok {
 			res.Unmatched = append(res.Unmatched, s.Exclude[i].Path)
 		}
 	}
 	return res, nil
+}
+
+// pass is one scan under way.
+type pass struct {
+	*Scanner
+	ctx     context.Context
+	ps      []pattern
+	res     *Result
+	matched []bool // the exclusions that matched a file
+}
+
+// visit reads what a path holds: a folder's streams, a file's content and
+// streams. It returns an error only when the pass is stopped.
+func (w *pass) visit(p string, d fs.DirEntry) error {
+	switch {
+	case d.IsDir():
+		w.streams(p)
+		return w.ctx.Err()
+	case d.Type()&fs.ModeIrregular != 0:
+		// Go reports a junction and a OneDrive file alike. The file can hold
+		// content that this scan has not seen: it is never just skipped.
+		if link, why := irregular(p); !link {
+			w.unread(p, errors.New(why))
+			return nil
+		}
+		w.res.Skipped++
+		return nil
+	case !d.Type().IsRegular():
+		w.res.Skipped++ // a link or a device: never followed
+		return nil
+	}
+	w.streams(p) // of an excluded file too: its hash covers only its content
+	if i := w.excluded(p); i >= 0 {
+		sum, err := fileSum(p)
+		if err == nil && sum == strings.ToLower(w.Exclude[i].Sum) {
+			w.matched[i] = true
+			w.res.Excluded = append(w.res.Excluded, p)
+			return w.ctx.Err()
+		}
+		// its place, not its bytes: it is scanned like any other file
+	}
+	if w.content(p, p) {
+		w.res.Files++
+	}
+	return w.ctx.Err()
+}
+
+// content searches the file or stream that path opens; at is how the report
+// names it. It reports whether all of it was read.
+func (w *pass) content(path, at string) bool {
+	hits, n, err := searchFile(w.ctx, path, w.ps)
+	if err != nil {
+		w.unread(at, err)
+		return false
+	}
+	w.res.Bytes += n
+	w.add(hits, at)
+	return true
+}
+
+// streams searches the alternate data streams of p, and their names.
+func (w *pass) streams(p string) {
+	names, err := listStreams(p)
+	if err != nil {
+		w.unread(p, fmt.Errorf("its alternate data streams: %w", err))
+	}
+	for _, n := range names {
+		short := strings.TrimSuffix(n, ":$DATA")
+		w.name(short, p+short)
+		if w.content(p+n, p+short) {
+			w.res.Streams++
+		}
+	}
+}
+
+// name searches a name as the file system gives it. The letter case does not
+// count: Windows takes a name in any case, and a program can have changed it.
+func (w *pass) name(name, at string) {
+	var hits []Hit
+	for _, pt := range w.ps {
+		if pt.enc != "utf-8" {
+			continue // Go gives every name in UTF-8
+		}
+		if n := countFold([]byte(name), pt.b); n > 0 {
+			hits = append(hits, Hit{Pattern: pt.name, Enc: inName, Count: n})
+		}
+	}
+	w.add(hits, at)
+}
+
+// rootNames searches the names in a root's own path, which the walk does not
+// give: as the disk has them, not as the command line spells them.
+func (w *pass) rootNames(root string) {
+	p, err := longName(root)
+	if err != nil {
+		w.unread(root, fmt.Errorf("its name on the disk: %w", err))
+		p = root
+	}
+	for ; filepath.Dir(p) != p; p = filepath.Dir(p) {
+		w.name(filepath.Base(p), p)
+	}
+}
+
+// add files hits under at: in a planted control, or found.
+func (w *pass) add(hits []Hit, at string) {
+	for _, h := range hits {
+		h.Path = at
+		if c := w.controlKey(at); c != "" {
+			w.controls[c] = true
+			w.res.Controls = append(w.res.Controls, h)
+		} else {
+			w.res.Hits = append(w.res.Hits, h)
+		}
+	}
+}
+
+func (w *pass) unread(at string, err error) {
+	if w.ctx.Err() != nil {
+		return // stopped, and the verdict says so
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err // the path is on the line already
+	}
+	w.res.Unread = append(w.res.Unread, fmt.Sprintf("%s: %v", at, err))
+}
+
+// wipe overwrites the pass's own copy of her key, the one in UTF-16. The other
+// pattern is the Scanner's Key itself, which the report still needs.
+func (w *pass) wipe() {
+	for _, pt := range w.ps {
+		if pt.name == herKey && pt.enc == "utf-16le" {
+			wipe(pt.b)
+		}
+	}
 }
 
 func isDir(p string) bool {
@@ -301,8 +454,6 @@ func (s *Scanner) controlKey(p string) string {
 	}
 	return ""
 }
-
-func (s *Scanner) isControl(p string) bool { return s.controlKey(p) != "" }
 
 // ControlsFound reports whether the pass found every planted control.
 func (s *Scanner) ControlsFound() bool {
@@ -342,10 +493,10 @@ func fileSum(p string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// searchFile reads p in chunks. Each chunk is searched after the last
-// longest-1 bytes of the one before (the carry), so a match across two
+// searchFile reads p in chunks, until ctx ends. Each chunk is searched after
+// the last longest-1 bytes of the one before (the carry), so a match across two
 // chunks is found; a match that lies wholly in the carry was counted before.
-func searchFile(p string, ps []pattern) ([]Hit, int64, error) {
+func searchFile(ctx context.Context, p string, ps []pattern) ([]Hit, int64, error) {
 	f, err := openFile(p)
 	if err != nil {
 		return nil, 0, err
@@ -362,6 +513,9 @@ func searchFile(p string, ps []pattern) ([]Hit, int64, error) {
 	var base int64 // the file offset of buf[0]
 	var total int64
 	for {
+		if ctx.Err() != nil {
+			return nil, total, ctx.Err()
+		}
 		n, rerr := io.ReadFull(f, chunk)
 		total += int64(n)
 		buf = append(buf, chunk[:n]...)
@@ -394,19 +548,21 @@ func searchFile(p string, ps []pattern) ([]Hit, int64, error) {
 	var out []Hit
 	for i, h := range hits {
 		if h.Count > 0 {
-			h.Path, h.Pattern, h.Enc = p, ps[i].name, ps[i].enc
+			h.Pattern, h.Enc = ps[i].name, ps[i].enc
 			out = append(out, h)
 		}
 	}
 	return out, total, nil
 }
 
-// Verdict is the exit code of a result: found on any hit (a key found
-// outranks a broken control, which the report names); could not check when a
-// named folder is missing or the controls were not all found; clean except
-// unread files; clean.
+// Verdict is the exit code of a result: could not check when the pass was
+// stopped; found on any hit (a key found outranks a broken control, which the
+// report names); could not check when a named folder is missing or the
+// controls were not all found; clean except unread files; clean.
 func (s *Scanner) Verdict(r *Result) int {
 	switch {
+	case r.Stopped:
+		return ExitCouldNotScan
 	case len(r.Hits) > 0:
 		return ExitFound
 	case len(r.Missing) > 0 || !s.ControlsFound():
@@ -419,11 +575,12 @@ func (s *Scanner) Verdict(r *Result) int {
 
 // Report writes the result: every hit with its path, pattern, encoding and
 // offsets (never the bytes it matched), the program's files it skipped, what
-// it could not read, and the verdict.
+// it could not read, and the verdict. A path can hold her key: w hides it
+// (hider).
 func (s *Scanner) Report(w io.Writer, r *Result) int {
 	code := s.Verdict(r)
 	fmt.Fprintf(w, "keyscan: roots %s\n", strings.Join(r.Roots, ", "))
-	fmt.Fprintf(w, "keyscan: %d files, %d bytes read; %d links and devices not followed\n", r.Files, r.Bytes, r.Skipped)
+	fmt.Fprintf(w, "keyscan: %d files, %d bytes read; %d links and devices not followed; %d alternate data streams read\n", r.Files, r.Bytes, r.Skipped, r.Streams)
 	for _, p := range r.Missing {
 		fmt.Fprintf(w, "MISSING: %s: named, not a folder here; not scanned\n", p)
 	}
@@ -443,13 +600,20 @@ func (s *Scanner) Report(w io.Writer, r *Result) int {
 		fmt.Fprintf(w, "exclusion not matched (no file there with that sha256; such a file is scanned): %s\n", p)
 	}
 	for _, h := range r.Hits {
-		fmt.Fprintf(w, "FOUND: %s: %s (%s) x%d at %v\n", h.Path, h.Pattern, h.Enc, h.Count, h.Offsets)
+		at := ""
+		if h.Enc != inName {
+			at = fmt.Sprintf(" at %v", h.Offsets)
+		}
+		fmt.Fprintf(w, "FOUND: %s: %s (%s) x%d%s\n", h.Path, h.Pattern, h.Enc, h.Count, at)
 	}
 	for _, u := range r.Unread {
 		fmt.Fprintf(w, "not read: %s\n", u)
 	}
 	verdict := map[int]string{ExitClean: "CLEAN", ExitFound: "FOUND", ExitUnread: "CLEAN EXCEPT FILES NOT READ", ExitCouldNotScan: "COULD NOT CHECK"}[code]
 	var why []string
+	if r.Stopped {
+		why = append(why, "stopped before its end")
+	}
 	if len(r.Missing) > 0 {
 		why = append(why, "a named folder is missing")
 	}
