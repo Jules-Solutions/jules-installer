@@ -176,6 +176,7 @@ func TestCheckMemberName(t *testing.T) {
 		"CON", "con.txt", "setup/NUL", "Aux.ps1", "COM1", "lpt9.log", "COM¹", "CON .txt", "CONOUT$",
 		"x.", "dir./x", "x ", "dir /x",
 		"a<b", "a>b", `a"b`, "a|b", "a?b", "a*b", "a\x00b", "a\tb", "a\x7fb",
+		"a\xffb", "caf\xe9.txt", // Windows' old encodings: not UTF-8
 	} {
 		if err := CheckMemberName(n); err == nil {
 			t.Errorf("%q passed", n)

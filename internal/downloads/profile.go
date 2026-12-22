@@ -17,6 +17,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Jules-Solutions/jules-installer/internal/nofollow"
 	"github.com/Jules-Solutions/jules-installer/internal/profile"
@@ -214,6 +215,7 @@ func readProfile(b []byte) (*profile.Profile, error) {
 //
 // A name is relative, with forward slashes only, already clean, and every
 // segment is a plain Windows file name:
+//   - valid UTF-8: Windows would write another name for any other byte;
 //   - no backslash, no leading slash, no "." or ".." segment (path.Clean);
 //   - no colon: a drive letter ("C:/x", "C:x") or an alternate data stream
 //     ("a:b" writes the stream b of the file a);
@@ -227,6 +229,8 @@ func CheckMemberName(n string) error {
 	switch {
 	case n == "":
 		return errors.New("an empty member name")
+	case !utf8.ValidString(n):
+		return fmt.Errorf("%q is not UTF-8", n)
 	case strings.Contains(n, `\`):
 		return fmt.Errorf("backslash in %q", n)
 	case strings.HasPrefix(n, "/") || path.Clean(n) != n || n == ".." || strings.HasPrefix(n, "../"):
