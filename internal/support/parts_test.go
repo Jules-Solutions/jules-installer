@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -207,7 +208,7 @@ func TestEmittedKeysAreInTheCatalog(t *testing.T) {
 			l.Args = nil // no other refusal names anything
 		}
 		for _, a := range []i18n.Address{i18n.Du, i18n.Sie} {
-			if text, err := c.For(a).EngineText(l.ID, i18n.Key(l.TextKey), l.Args); err != nil || strings.Contains(text, "My SSH") != (k == "firewall_regel") {
+			if text, err := c.For(a).EngineText(l.ID, i18n.Key(l.TextKey), l.Args); err != nil || strings.Contains(fmt.Sprint(text), "My SSH") != (k == "firewall_regel") {
 				t.Errorf("%s (%s): %q %v", k, a, text, err)
 			}
 		}
