@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
+	"github.com/Jules-Solutions/jules-installer/internal/winenv"
 )
 
 // winMachine is the real machine. Every PowerShell call is an inline command (-EncodedCommand, never a script file)
@@ -107,8 +107,11 @@ func ps(timeout time.Duration, script string) (string, error) {
 	defer cancel()
 	// Progress records off: without a console, PowerShell writes them to stderr as CLIXML ("Preparing modules for
 	// first use" on a fresh machine).
-	cmd := exec.CommandContext(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+	cmd, err := winenv.Command(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
 		EncodeCommand(psHead+withModule(script)))
+	if err != nil {
+		return "", err
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = drainWait
 	// The answer is stdout alone; stderr (errors, warnings, any CLIXML) only explains a failure.
@@ -887,7 +890,10 @@ func runSshd(args ...string) (string, error) {
 func runTool(exe string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), sshdRun)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd, err := winenv.Command(ctx, exe, args...)
+	if err != nil {
+		return "", err
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = drainWait
 	out, err := cmd.CombinedOutput()
@@ -1527,7 +1533,10 @@ func (winMachine) SetEventChannel(on bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), psRead)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(sys, "wevtutil.exe"), "sl", gate.OpenSSHChannel, fmt.Sprintf("/e:%t", on))
+	cmd, err := winenv.Command(ctx, filepath.Join(sys, "wevtutil.exe"), "sl", gate.OpenSSHChannel, fmt.Sprintf("/e:%t", on))
+	if err != nil {
+		return err
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = drainWait
 	if out, err := cmd.CombinedOutput(); err != nil {

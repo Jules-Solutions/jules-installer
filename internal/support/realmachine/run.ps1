@@ -161,6 +161,22 @@ $before = Get-State
 $before | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
 if (($before.capability -eq 'Installed') -ne ($OpenSSH -ne 'none') -or ($before.sshdConfig -ne 'none') -ne ($OpenSSH -eq 'own')) { throw "this machine is not a PC with OpenSSH: $OpenSSH" }
 
+Section "The account has modules of its own, named like Windows'"
+# Windows PowerShell looks into the account's own module folder first. The elevated setup uses Windows' own modules: each
+# of these notes that it was loaded, and at the end none has.
+Import-Module Microsoft.PowerShell.Utility, NetSecurity, ScheduledTasks, Dism # for this script, before the others are there
+$loaded = Join-Path $work 'modules-loaded.txt'
+$herModules = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'
+foreach ($m in 'NetSecurity', 'ScheduledTasks', 'Dism', 'Microsoft.PowerShell.Utility') {
+    $null = New-Item -ItemType Directory -Force "$herModules\$m"
+    [IO.File]::WriteAllText("$herModules\$m\$m.psm1", "[IO.File]::AppendAllText('$loaded', '$m ')")
+}
+$env:PSModulePath = "$herModules;$env:PSModulePath"
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command 'Import-Module NetSecurity'
+$control = if (Test-Path $loaded) { [IO.File]::ReadAllText($loaded) } else { 'none' }
+Check 'a PowerShell with the environment of the account loads the account''s module' ($control -match 'NetSecurity') "loaded: $control"
+if (Test-Path $loaded) { Remove-Item $loaded }
+
 Section 'A PC that is refused stays as it is'
 Set-NetFirewallProfile -Name Public -Enabled False
 $r = Invoke-Plan support $setupArgs
@@ -326,6 +342,10 @@ Section 'The removal a second time'
 $r = Invoke-Plan support-entfernen
 $diff = Compare-State $before (Get-State) $ex
 Check 'there is nothing left to remove' ($r.Code -eq 0 -and $diff.Count -eq 0 -and @($r.Lines | Where-Object { $_.kind -eq 'change' }).Count -eq 0) $diff
+
+Section 'The modules'
+$used = if (Test-Path $loaded) { [IO.File]::ReadAllText($loaded) } else { 'none' }
+Check 'the elevated setup, the gate and the removal used Windows'' own modules' ($used -eq 'none') "loaded of the account's: $used"
 
 Section 'Result'
 if ($failed.Count -gt 0) {

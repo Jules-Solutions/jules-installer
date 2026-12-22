@@ -322,6 +322,27 @@ func TestFirewallCommandsNameTheirModule(t *testing.T) {
 	}
 }
 
+// The elevated setup uses Windows' own modules, whatever the module path of the process says (winenv has the control).
+func TestSetupUsesWindowsOwnModules(t *testing.T) {
+	dir := t.TempDir()
+	for _, m := range []string{"NetSecurity", "ScheduledTasks"} {
+		if err := os.Mkdir(filepath.Join(dir, m), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, m, m+".psm1"), []byte("# another module of the same name\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PSModulePath", dir+";"+os.Getenv("PSModulePath"))
+	out, err := ps(psRead, "Import-Module NetSecurity, ScheduledTasks\n(Get-Module NetSecurity, ScheduledTasks | ForEach-Object ModuleBase) -join '|'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.ToLower(lastLine(out)); strings.Count(got, `\system32\windowspowershell\v1.0\modules\`) != 2 {
+		t.Errorf("the modules come from %s", got)
+	}
+}
+
 // Windows' answers, read as Windows gives them.
 func TestParseFirewallAnswers(t *testing.T) {
 	r, err := parseRule(`{"exists":true,"enabled":true,"shape":"x","remote":["100.64.0.0/255.192.0.0","fd7a:115c:a1e0::/48"]}`)

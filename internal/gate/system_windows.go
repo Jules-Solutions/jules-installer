@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +16,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv"
 )
 
 // sshdStopWait bounds the wait for sshd to stop. The names on the machine are in names.go.
@@ -179,7 +180,10 @@ func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
 func (w *winSystem) runPS(timeout time.Duration, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
+	cmd, err := winenv.Command(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
+	if err != nil {
+		return "", err
+	}
 	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))

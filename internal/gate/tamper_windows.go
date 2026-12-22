@@ -23,6 +23,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv"
 )
 
 // sshDir is %ProgramData%\ssh, where OpenSSH keeps sshd_config and the key files.
@@ -271,7 +273,10 @@ func guardTaskSHA256() (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), psEffectTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskPath, "/xml")
+	cmd, err := winenv.Command(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskPath, "/xml")
+	if err != nil {
+		return "", err
+	}
 	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
