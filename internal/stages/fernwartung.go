@@ -29,11 +29,11 @@ var ErrSupportBusy = errors.New("stages: the support removal runs already")
 // support setup (internal/support) in page 5's elevated run, and the page's honest state of it:
 //
 //   - nicht_gewaehlt: she chose «nicht einrichten» on page 4; nothing is set up (done);
-//   - nicht_gebaut: this build cannot set it up (no support key, or not the mode she chose; partial);
+//   - nicht_gebaut: this build cannot set it up (no support key, or not the mode she chose; waiting);
 //   - eingerichtet: the setup finished, the gate is closed, the Start-menu entry is there (done);
 //   - fehlgeschlagen: the setup did not finish; «Nochmals versuchen» runs it in a run of its own, «Fernwartung
 //     entfernen» removes what it set up (failed);
-//   - spaeter: the admin prompt was cancelled; nothing is set up (partial, so a resumed run asks again).
+//   - spaeter: the admin prompt was cancelled; nothing is set up (waiting: a later start asks again).
 //
 // Page 5's run hands its outcome over in Outcome. Without one (a resumed run, or «Nochmals versuchen» here), the page
 // runs the setup in an elevated run of its own, with its own admin prompt. «Fernwartung entfernen» runs t32's
@@ -78,7 +78,7 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 	if err != nil {
 		s.Log.printf("fernwartung: support is not set up: %v", err)
 		step(supportNotHere)
-		return StagePartial, nil
+		return StageWaiting, nil
 	}
 	switch s.Outcome.takeSupport() {
 	case supportSetUp:
@@ -88,10 +88,10 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 		return s.failed(u)
 	case supportLater:
 		step(supportLater)
-		return StagePartial, nil
+		return StageWaiting, nil
 	case supportNotHere:
 		step(supportNotHere)
-		return StagePartial, nil
+		return StageWaiting, nil
 	}
 	// No outcome of page 5 in this run: a run of its own.
 	entry.Args[support.ArgPC] = pc()
@@ -101,7 +101,7 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 	switch {
 	case errors.Is(err, elevate.ErrCancelled):
 		step(supportLater)
-		return StagePartial, nil
+		return StageWaiting, nil
 	case err != nil:
 		s.Log.printf("fernwartung: %v", err)
 		return s.failed(u)

@@ -162,14 +162,14 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 	}
 	if len(rest) > 0 {
 		u.Update(func(st *gui.State) { st.Programmes.Part, st.Programmes.Missing = "ohne_admin", rest })
-		return StagePartial, nil
+		return StageWaiting, nil
 	}
 	u.Update(func(st *gui.State) { st.Programmes.Part = "done" })
 	return StageDone, nil
 }
 
 // waitLater is 5c after she said no at the prompt (REQ-GI-005): the page names what is missing and waits for
-// «Später mit Administrator»; the stage stays partial, so a resumed run asks again.
+// «Später mit Administrator»; the stage waits, and a start after the rest is done asks again.
 func (p *ProgrammeStage) waitLater(ctx context.Context, u PageUpdater, missing []string) (string, error) {
 	later := make(chan struct{})
 	p.mu.Lock()
