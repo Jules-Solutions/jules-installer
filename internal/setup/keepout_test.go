@@ -51,7 +51,7 @@ func TestTheKeyStaysOutOfGit(t *testing.T) {
 		{"Windows line ends", "node_modules/\r\n*.log\r\n", false},
 		{"the user took it back in", ".mcp.json\n!.mcp.json\n", false},
 		{"named already", "x\n.mcp.json\n", true},
-		{"covered by a pattern", "*.json\n", true},
+		{"covered by a pattern", ".mcp*\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vault := t.TempDir()

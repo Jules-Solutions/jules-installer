@@ -125,7 +125,10 @@ func start(t *testing.T, home, authURL string) *walk {
 	go func() {
 		end, err := p.Run()
 		if err != nil {
-			t.Errorf("the program ended with %v", err)
+			if !errors.Is(err, tea.ErrProgramKilled) { // the test is over
+				t.Errorf("the program ended with %v", err)
+			}
+			return
 		}
 		w.done <- end.(watched).Model
 	}()
@@ -304,7 +307,9 @@ func TestWalkAPastedKey(t *testing.T) {
 			w.send(enter)
 			w.see("Environment Audit", "1 tools can be auto-installed")
 			w.send("y") // the install fails: the reason is short, and the way on is there
-			w.see("Claude Code no such host", "Press Enter to continue")
+			w.see("Claude Code no such host", "Install them now? y/n")
+			w.send("n")
+			w.see("Press Enter to continue")
 			w.send(enter)
 			w.see("Setup Complete", "Remote MCP only (Tier 2)", "to exit")
 			w.send(enter)

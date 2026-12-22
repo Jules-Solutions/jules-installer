@@ -170,13 +170,13 @@ func TestInstallJulesLocal(t *testing.T) {
 	}
 	a := runs[0]
 	want := []string{"tool", "install", "--quiet", a[3], "--constraints", a[5], "--python", "3.12"}
-	if !slices.Equal(a, want) || filepath.Base(a[2]) != wheelName || filepath.Base(a[4]) != "constraints.txt" {
+	if !slices.Equal(a, want) || filepath.Base(a[3]) != wheelName || filepath.Base(a[5]) != "constraints.txt" {
 		t.Errorf("uv %v, want %v", a, want)
 	}
 	if !slices.Equal(uv.files, []string{"wheel bytes", "rich==14.0.0\n"}) {
 		t.Errorf("uv read %q", uv.files)
 	}
-	if _, err := os.Stat(filepath.Dir(a[2])); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Dir(a[3])); !os.IsNotExist(err) {
 		t.Errorf("the download folder is still there: %v", err)
 	}
 	for _, c := range uv.calls {

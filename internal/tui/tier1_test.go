@@ -81,7 +81,8 @@ func TestTier1DoneSaysWhatHappened(t *testing.T) {
 				t.Fatalf("after the vault: state %d, cmd %v, installed already %v; want the config step with the work still to run", m.state, cmd != nil, gotKey != "")
 			}
 			m, _ = step(t, m, cmd())
-			if m.state != stateDone || gotKey != "dck_tui_tier1" || !setup.MCPEntryCurrent(filepath.Join(vault, ".mcp.json")) {
+			// Without a vault there is no place for the entry.
+			if m.state != stateDone || gotKey != "dck_tui_tier1" || setup.MCPEntryCurrent(filepath.Join(vault, ".mcp.json")) != (tc.vaultErr == nil) {
 				t.Fatalf("state %d, key %q, entry current %v", m.state, gotKey, setup.MCPEntryCurrent(filepath.Join(vault, ".mcp.json")))
 			}
 			view := m.View()

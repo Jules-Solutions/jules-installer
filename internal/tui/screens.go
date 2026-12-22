@@ -152,8 +152,8 @@ func renderRerun(m Model) string {
 			sb.WriteString("  " + highlightStyle.Render(fmt.Sprintf("> %d. %s", i+1, o.label)))
 			sb.WriteString("\n     " + bodyStyle.Render(o.desc) + "\n")
 		} else {
-			sb.WriteString("    " + bodyStyle.Render(fmt.Sprintf("%d. %s", i+1, o.label)))
-			sb.WriteString("\n     " + mutedStyle.Render(o.desc) + "\n")
+			// Only the chosen entry is explained: the whole menu fits a window of 24 lines.
+			sb.WriteString("    " + bodyStyle.Render(fmt.Sprintf("%d. %s", i+1, o.label)) + "\n")
 		}
 	}
 	sb.WriteString("\n")
