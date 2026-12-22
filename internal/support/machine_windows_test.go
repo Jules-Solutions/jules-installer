@@ -324,9 +324,19 @@ func TestTaskReads(t *testing.T) {
 	if ok, err := m.TaskExists(`\`, "jules gibt es nicht"); err != nil || ok {
 		t.Errorf("a missing task: %v %v", ok, err)
 	}
-	broken := "function New-Object { throw 'the scheduler does not answer' }\n"
-	if out, err := ps(psRead, broken+fmt.Sprintf(openTaskFolder, quote(TaskFolder))+"'empty'"); err == nil {
-		t.Errorf("a scheduler that does not answer reads as %q", out)
+	for name, broken := range map[string]string{
+		"does not answer": "function New-Object { throw 'no answer' }\n",
+		"denies the folder": `function New-Object($ComObject) {
+  $o = [pscustomobject]@{}
+  $o | Add-Member ScriptMethod Connect { }
+  $o | Add-Member ScriptMethod GetFolder { throw [UnauthorizedAccessException]::new('denied') }
+  $o
+}
+`,
+	} {
+		if out, err := ps(psRead, broken+fmt.Sprintf(openTaskFolder, quote(TaskFolder))+"'empty'"); err == nil {
+			t.Errorf("a scheduler that %s reads as %q", name, out)
+		}
 	}
 	for _, bad := range []string{`\`, ``, `\a\b`, `a`} {
 		if s, err := deleteTaskFolderScript(bad); err == nil {

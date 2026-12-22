@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -259,6 +261,12 @@ func TestSetupTakesOrdinaryAccountNames(t *testing.T) {
 // What sshd answers for a connection decides, from every address in ConnectionAddrs and for both accounts (review
 // findings 9, 14 M4 and M5).
 func TestSetupJudgesWhatSshdAnswers(t *testing.T) {
+	// a Match Address block may hold for the tailnet alone: one address of each of its ranges is asked about
+	for _, r := range append([]string{"127.0.0.0/8"}, BlockRemote...) {
+		if p := netip.MustParsePrefix(r); !slices.ContainsFunc(ConnectionAddrs, func(a string) bool { return p.Contains(netip.MustParseAddr(a)) }) {
+			t.Errorf("sshd is asked about %v: none in %s", ConnectionAddrs, r)
+		}
+	}
 	for _, addr := range ConnectionAddrs {
 		for _, user := range []string{SupportUser, herName} {
 			f := newFake(t)
