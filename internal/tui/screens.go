@@ -607,7 +607,7 @@ func renderDone(m Model) string {
 			sb.WriteString("\n")
 			sb.WriteString("  " + mutedStyle.Render("  Later, upgrade to full install with: ") + codeStyle.Render(" jules-setup --tier 1 "))
 		} else if vaultPath != "" {
-			sb.WriteString("  " + bodyStyle.Render("  1. cd "+vaultPath))
+			sb.WriteString("  " + bodyStyle.Render("  1. "+cdCommand(vaultPath)))
 			sb.WriteString("\n")
 			sb.WriteString("  " + bodyStyle.Render("  2. claude  (start Claude Code in your vault)"))
 		} else {
@@ -635,7 +635,7 @@ func renderDone(m Model) string {
 			sb.WriteString("  " + subtitleStyle.Render("To start Claude Code manually:"))
 			sb.WriteString("\n")
 			if vaultPath != "" {
-				sb.WriteString("  " + codeStyle.Render("  cd "+vaultPath+"  "))
+				sb.WriteString("  " + codeStyle.Render("  "+cdCommand(vaultPath)+"  "))
 				sb.WriteString("\n")
 				sb.WriteString("  " + codeStyle.Render("  claude  "))
 			} else {
@@ -655,6 +655,15 @@ func renderDone(m Model) string {
 	sb.WriteString("\n")
 
 	return sb.String()
+}
+
+// cdCommand is the command as the user types it, in every shell: a path with a space needs quotes, and many Windows
+// accounts have one.
+func cdCommand(path string) string {
+	if strings.Contains(path, " ") {
+		path = `"` + path + `"`
+	}
+	return "cd " + path
 }
 
 // renderError renders the error screen.

@@ -2,7 +2,7 @@
 package audit
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +28,7 @@ func FindClaude() (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("Claude Code is not installed (https://claude.ai/download): %w", exec.ErrNotFound)
+	return "", errors.New("Claude Code is not installed. Get it at https://claude.ai/download")
 }
 
 // CheckClaude verifies Claude Code is installed. This is a critical

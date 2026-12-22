@@ -292,7 +292,7 @@ func TestWalkATypedKeyAndANewVault(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	w.see("Installing jules-local")
 	close(release)
-	w.see("Setup Complete", "Fresh vault scaffolded", "MCP config written", "jules-local installed (9.9.9)", "to exit")
+	w.see("Setup Complete", "Fresh vault scaffolded", "MCP config written", "jules-local installed (9.9.9)", `cd "`, `Müller.Life"`, "to exit")
 	w.send("q")
 	w.end()
 	has(t, filepath.Join(vault, "CLAUDE.md"), "Jörg kdqb Müller")
