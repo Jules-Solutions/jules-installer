@@ -19,10 +19,10 @@ jobs:
       - name: the real release, Linux
         if: runner.os == 'Linux'
         run: cat scripts/install.sh | sh -s -- --version
-      - name: the real release, Windows PowerShell 5.1 (no terminal here, so the program itself ends with an error)
+      - name: the real release, Windows PowerShell 5.1 (it only prints its version here)
         if: runner.os == 'Windows'
         shell: cmd
         run: |
           set PSModulePath=
-          powershell -NoProfile -ExecutionPolicy Bypass -Command "[IO.File]::ReadAllText('scripts\install.ps1') | iex; \"STILL HERE $LASTEXITCODE\"; (Get-ChildItem $env:TEMP -Filter jules-setup*).Count"
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "[IO.File]::ReadAllText('scripts\install.ps1').Replace('& $exe', '& $exe --version') | iex; \"STILL HERE $LASTEXITCODE\"; (Get-ChildItem $env:TEMP -Filter jules-setup*).Count"
       - run: python3 .github/ic1/controls.py
