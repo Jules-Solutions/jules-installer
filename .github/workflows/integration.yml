@@ -16,5 +16,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-      - run: go vet ./scripts
-      - run: go test -count=1 -v ./scripts
+      - name: the real release, Linux
+        if: runner.os == 'Linux'
+        run: cat scripts/install.sh | sh -s -- --version
+      - name: the real release, Windows PowerShell 5.1 (no terminal here, so the program itself ends with an error)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          set PSModulePath=
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "[IO.File]::ReadAllText('scripts\install.ps1') | iex; \"STILL HERE $LASTEXITCODE\"; (Get-ChildItem $env:TEMP -Filter jules-setup*).Count"
+      - run: python3 .github/ic1/controls.py
