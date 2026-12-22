@@ -43,13 +43,20 @@ jobs:
         # and install WebView2 (internal/gui/wv2strategy_guard.go stops that
         # build). The tests run once more with the tags for runWails.
         # CGO stays off: Wails' Windows backend is pure Go.
+        #
+        # bash with set -e, so that every line can fail the step. pwsh, the
+        # default shell on Windows, reports the last command's code alone: a
+        # failing test before a passing build was green.
         if: runner.os == 'Windows'
+        shell: bash
         env:
           CGO_ENABLED: "0"
         run: |
+          set -euo pipefail
           go vet -tags desktop,production,wv2runtime.error ./internal/gui/ ./cmd/gi-preview/ ./cmd/jules-setup/
           go test -short -count=1 -tags desktop,production,wv2runtime.error ./internal/gui/
           go build -tags desktop,production,wv2runtime.error -ldflags "-H windowsgui" -o gi-preview.exe ./cmd/gi-preview
+          go build -tags desktop,production,wv2runtime.error -o jules-setup-window.exe ./cmd/jules-setup
 
   engine-parse:
     # The Windows engine (engine/windows, moved from jules-setup): every script parses in both editions it runs in,
