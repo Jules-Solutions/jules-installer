@@ -184,9 +184,6 @@ func runTier1(w io.Writer, cfg *config.Config) error {
 	_ = config.SaveConfig(*cfg)
 	fmt.Fprintf(w, "✓ MCP: %s (local_tools_mcp=%v)\n", mcpPath, cfg.Local.LocalToolsMCP)
 	noteForeignAddress(w, cfg)
-	if setup.MCPFileInGit(cfg.Local.VaultPath) {
-		fmt.Fprintf(w, "! %s\n", setup.MCPInGitHint)
-	}
 
 	if localErr != nil {
 		return fmt.Errorf("jules-local is not installed (run the installer again to retry): %w", localErr)

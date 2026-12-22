@@ -62,6 +62,7 @@ func authServer(t *testing.T) *httptest.Server {
 type walk struct {
 	t    *testing.T
 	home string
+	auth string
 	p    *tea.Program
 	in   *io.PipeWriter
 	done chan Model
@@ -122,7 +123,7 @@ func swap[T any](t *testing.T, at *T, with T) {
 func start(t *testing.T, home, authURL string) *walk {
 	t.Helper()
 	r, in := io.Pipe()
-	w := &walk{t: t, home: home, in: in, done: make(chan Model, 1)}
+	w := &walk{t: t, home: home, auth: authURL, in: in, done: make(chan Model, 1)}
 	m := watched{NewModelWithOptions(ModelOptions{AuthURL: authURL, Version: "test"}), w}
 	p := tea.NewProgram(m, tea.WithInput(r), tea.WithOutput(io.Discard), tea.WithoutSignalHandler())
 	w.p = p
@@ -242,7 +243,7 @@ func (w *walk) toKeyField(tier string) {
 	w.send(enter)
 	w.see("Choose Your Install", "No vault, no jules-", "to confirm") // the line is wider than the window
 	w.send(tier + enter)
-	w.see("Waiting for you to log in", "k to paste a key")
+	w.see("Waiting for you to log in at: "+w.auth, "k to paste a key")
 	w.send("k")
 	w.see("Paste your Jules.Solutions API key", "Press Enter to validate")
 }
@@ -483,6 +484,54 @@ func TestWalkAFailureAndTheSecondRun(t *testing.T) {
 	has(t, filepath.Join(vault, ".mcp.json"), goodKey)
 }
 
+// Who runs the installer again keeps the local tools he chose, unless he or a flag says otherwise. v0.4.0 asked with
+// "No" preselected, and --resume took them out without a word. The stored vault path can be edited: Ctrl+U clears it.
+func TestWalkTheSecondRun(t *testing.T) {
+	home := newHome(t)
+	vault := filepath.Join(home, "A folder with a longer name than the default one has, by far")
+	if err := os.MkdirAll(filepath.Join(vault, "Notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Auth.APIKey, cfg.Local.Tier, cfg.Local.VaultPath, cfg.Local.LocalToolsMCP = goodKey, config.TierFull, vault, true
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	if m := NewModelWithOptions(ModelOptions{Resume: true}); !m.setupLocalToolsMCP {
+		t.Error("--resume forgets the stored answer")
+	}
+	if m := NewModelWithOptions(ModelOptions{LocalToolsMCP: &off}); m.setupLocalToolsMCP {
+		t.Error("--local-tools-mcp=false does not count")
+	}
+
+	w := start(t, home, authServer(t).URL)
+	w.send(enter)
+	w.see("Setup Already Configured", "1-6 to choose")
+	w.send("2" + enter)
+	w.see("Environment Audit", "auto-installed")
+	w.send("n")
+	w.see("Press Enter to continue")
+	w.send(enter)
+	w.see("Where should we put your vault?", "by far")
+	w.send(clearLine)
+	w.see("/{Name}.Life") // the empty field
+	w.typed(vault)
+	w.see("by far")
+	w.send(enter)
+	w.see("Configure Claude Code MCP connection?")
+	w.send(enter)
+	w.see("local-only tools?", "> Yes")
+	w.send(enter)
+	w.see("Setup Complete", "Vault already set up")
+	w.send("q")
+	w.end()
+	has(t, filepath.Join(vault, ".mcp.json"), "jules-local-mcp")
+	if !w.config().Local.LocalToolsMCP {
+		t.Error("config.toml says the local tools are off")
+	}
+}
+
 // The stored key is refused by now: the menu leads to a new one. v0.4.0 took any stored key and never asked again.
 func TestWalkSignInAgain(t *testing.T) {
 	home := newHome(t)
@@ -493,11 +542,11 @@ func TestWalkSignInAgain(t *testing.T) {
 	if err := config.SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	w := start(t, home, server.URL)
+	w := start(t, home, "https://auth.example.test")
 	w.send(enter)
 	w.see("Sign in again", "1-5 to choose")
 	w.send("4" + enter)
-	w.see("k to paste a key")
+	w.see("Waiting for you to log in at: "+server.URL, "k to paste a key") // the stored address is the one in use
 	w.send("k")
 	w.see("Press Enter to validate")
 	w.send(goodKey + enter)

@@ -261,8 +261,8 @@ func mustJSON(t *testing.T, v any) []byte {
 	return b
 }
 
-// A config.toml of v0.4.0 holds the retired address. No writer passes it on: not the writer of either tier, not the
-// vault scaffold. An address on another host is the user's and goes through.
+// A config.toml of v0.4.0 holds the retired address. Neither tier's writer passes it on, nor does the vault scaffold in
+// its settings. An address on another host is the user's and goes through.
 func TestEveryWriterReplacesARetiredAddress(t *testing.T) {
 	const retired = "https://mcp.jules.solutions/sse"
 	for _, tc := range []struct{ name, stored, want string }{
@@ -274,10 +274,14 @@ func TestEveryWriterReplacesARetiredAddress(t *testing.T) {
 			isolateHome(t)
 			vault := filepath.Join(t.TempDir(), "Test.Life")
 			scaffold := filepath.Join(t.TempDir(), "Scaffold.Life")
-			if err := scaffoldVault(scaffold, ScaffoldParams{MCPURL: tc.stored, APIKey: "dck_scaffold"}); err != nil {
+			t.Setenv("PATH", "") // no git: the scaffold, and no network
+			if _, err := DownloadVaultWithParams(scaffold, ScaffoldParams{MCPURL: tc.stored}); err != nil {
 				t.Fatal(err)
 			}
-			paths := map[string]string{"scaffold": filepath.Join(scaffold, ".mcp.json")}
+			if b, err := os.ReadFile(filepath.Join(scaffold, ".claude", "settings.json")); err != nil || !strings.Contains(string(b), `"JULES_MCP_URL": "`+tc.want+`"`) {
+				t.Errorf("the scaffold's settings: %v, %s", err, b)
+			}
+			paths := map[string]string{}
 			var err error
 			if paths["tier1"], err = WriteMCPConfigForTier(config.TierFull, vault, "dck_1", tc.stored); err != nil {
 				t.Fatal(err)

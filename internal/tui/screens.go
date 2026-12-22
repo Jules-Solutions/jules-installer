@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -231,7 +232,7 @@ func renderAuth(m Model) string {
 		sb.WriteString("  " + SpinnerWithMessage(m.spinnerFrame, "Opening browser…"))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("Waiting for you to log in at:"))
-		sb.WriteString("\n  " + highlightStyle.Render("  https://auth.jules.solutions"))
+		sb.WriteString("\n  " + highlightStyle.Render("  "+m.authURL))
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("If the browser didn't open, press ") +
 			highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
@@ -508,8 +509,12 @@ func renderDone(m Model) string {
 		sb.WriteString(errorStyle.Render("  ✗ Setup incomplete"))
 	}
 	sb.WriteString("\n\n")
-	for _, p := range problems {
-		sb.WriteString(wrapped("  "+errorStyle.Render("✗"), p, bodyStyle, m.width, max(3, 6/len(problems))))
+	for i, p := range problems {
+		limit := max(3, 6/len(problems))
+		if i == len(problems)-1 && errors.Is(m.mcpWriteErr, setup.ErrKeyInGit) {
+			limit = 7 // the steps to take, whole: this problem is the last one, and the vault's is not among the others
+		}
+		sb.WriteString(wrapped("  "+errorStyle.Render("✗"), p, bodyStyle, m.width, limit))
 	}
 	if len(problems) > 0 {
 		sb.WriteString("    " + mutedStyle.Render("Run the installer again to retry. What worked stays."))
@@ -585,9 +590,6 @@ func renderDone(m Model) string {
 		if note := setup.ForeignMCPAddress(storedMCPURL()); note != "" {
 			sb.WriteString(wrapped("  "+warningStyle.Render("!"), note, bodyStyle, m.width, 3))
 		}
-	}
-	if m.mcpInGit {
-		sb.WriteString(wrapped("  "+warningStyle.Render("!"), setup.MCPInGitHint, bodyStyle, m.width, 4))
 	}
 	sb.WriteString("\n")
 
