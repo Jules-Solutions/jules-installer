@@ -115,7 +115,7 @@ type Machine interface {
 	// MakeHostKeys makes the host keys without starting sshd.
 	MakeHostKeys() error
 	AdminGroupName() (string, error)
-	// SshdTest runs sshd -t; SshdEffective runs sshd -T for a connection of user from addr.
+	// SshdTest runs sshd -t; SshdEffective runs sshd -T, as SYSTEM, for a connection of user from addr.
 	SshdTest() error
 	SshdEffective(user, addr string) (Effective, error)
 

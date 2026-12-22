@@ -516,21 +516,24 @@ func (r *removeRun) rules() (Outcome, error) {
 	return out, nil
 }
 
-// 8. The guard: the gate's task folder with every task in it, whatever its name. Then sshd's dependency on the gate,
+// 8. The guard: the gate's task folder with every task in it, whatever its name, and the folder of a setup that was cut
+// while it asked sshd. Then sshd's dependency on the gate,
 // and, now that nothing of the gate watches it any more, sshd's start type as it was before setup. An sshd that setup
 // brought stays disabled until step 10 removes it, and so does any sshd after a step that failed: her second try finds
 // the record and finishes. Read back: the folder gone, sshd as wanted.
 func (r *removeRun) tasks() (Outcome, error) {
 	out := Kept
 	var errs []error
-	if _, there, err := r.m.Tasks(TaskFolder); err != nil {
-		errs = append(errs, fmt.Errorf("the tasks in %s could not be read: %w", TaskFolder, err))
-	} else if there {
-		out = Done
-		if err := r.m.DeleteTaskFolder(TaskFolder); err != nil {
-			errs = append(errs, fmt.Errorf("the folder %s: %w", TaskFolder, err))
-		} else if left, there, err := r.m.Tasks(TaskFolder); err != nil || there {
-			errs = append(errs, fmt.Errorf("the folder %s is still there with the tasks %v (%v)", TaskFolder, left, err))
+	for _, folder := range []string{TaskFolder, SetupTaskFolder} {
+		if _, there, err := r.m.Tasks(folder); err != nil {
+			errs = append(errs, fmt.Errorf("the tasks in %s could not be read: %w", folder, err))
+		} else if there {
+			out = Done
+			if err := r.m.DeleteTaskFolder(folder); err != nil {
+				errs = append(errs, fmt.Errorf("the folder %s: %w", folder, err))
+			} else if left, there, err := r.m.Tasks(folder); err != nil || there {
+				errs = append(errs, fmt.Errorf("the folder %s is still there with the tasks %v (%v)", folder, left, err))
+			}
 		}
 	}
 	if r.ours {

@@ -14,6 +14,7 @@ import (
 // because the removal empties the folder before it creates that task.
 const (
 	TaskFolder         = gate.GuardTaskFolder
+	SetupTaskFolder    = TaskFolder + " Einrichtung" // setup's own one-shot tasks; empty and gone after each
 	GuardTaskName      = gate.GuardTaskName
 	ProfileTaskName    = "Jules Fernwartung Profil entfernen"
 	ProfileTaskFolder  = `\`

@@ -870,18 +870,89 @@ func (winMachine) SshdTest() error {
 	return err
 }
 
-func (winMachine) SshdEffective(user, addr string) (Effective, error) {
+// systemOut is where a command run as SYSTEM leaves its answer, in the gate's folder (SYSTEM and Administrators only).
+const systemOut = "sshd-antwort.json"
+
+// askSshdScript runs sshd -T as SYSTEM: a one-shot task in a folder of its own that only SYSTEM and the Administrators
+// can open. sshd answers for another account to SYSTEM alone; asked by an administrator it ends with "unable to
+// resolve user" as soon as its settings hold a Match Group line, and Windows' own settings do.
+func askSshdScript(powershell, sshd, spec, out string) (string, error) {
+	clear, err := deleteTaskFolderScript(SetupTaskFolder)
+	if err != nil {
+		return "", err
+	}
+	name, err := ownTaskFolder(SetupTaskFolder)
+	if err != nil {
+		return "", err
+	}
+	inner := psHead + fmt.Sprintf(`$o = (& %s -T -C %s 2>&1 | ForEach-Object { "$_" }) -join "`+"`n"+`"
+$j = ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ exit = $LASTEXITCODE; out = $o })
+[IO.File]::WriteAllText(%[3]s + '.neu', $j)
+[IO.File]::Move(%[3]s + '.neu', %[3]s)`, quote(sshd), quote(spec), quote(out))
+	return clear + fmt.Sprintf(`$out = %s
+Remove-Item -LiteralPath $out, ($out + '.neu') -Force -ErrorAction SilentlyContinue
+$d = $s.GetFolder('\').CreateFolder(%s, %s)
+try {
+  $t = $s.NewTask(0)
+  $t.Settings.DisallowStartIfOnBatteries = $false; $t.Settings.StopIfGoingOnBatteries = $false
+  $t.Settings.ExecutionTimeLimit = 'PT1M'
+  $a = $t.Actions.Create(0); $a.Path = %s; $a.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand %s'
+  $null = $d.RegisterTaskDefinition('sshd', $t, 6, 'S-1-5-18', $null, 5).Run($null)
+  $until = (Get-Date).AddSeconds(60)
+  while (-not (Test-Path -LiteralPath $out)) {
+    if ((Get-Date) -gt $until) { throw 'the task that asks sshd gave no answer within 60 s' }
+    Start-Sleep -Milliseconds 200
+  }
+  [IO.File]::ReadAllText($out)
+} finally {
+  Clear-TaskFolder $d; $s.GetFolder('\').DeleteFolder(%[2]s, 0)
+  Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+}`, quote(out), quote(name), quote(taskFolderSDDL), quote(powershell), EncodeCommand(inner)), nil
+}
+
+func (m winMachine) SshdEffective(user, addr string) (Effective, error) {
 	if err := CheckSSHUserName(user); err != nil {
 		return nil, err
 	}
 	if net.ParseIP(addr) == nil {
 		return nil, fmt.Errorf("%q is not an address", addr)
 	}
-	out, err := runSshd("-T", "-C", "user="+user+",host="+addr+",addr="+addr)
+	sshd, err := sshdExe()
 	if err != nil {
 		return nil, err
 	}
-	return ParseEffective(out), nil
+	powershell, err := m.PowerShell()
+	if err != nil {
+		return nil, err
+	}
+	out, err := gatePath(systemOut)
+	if err != nil {
+		return nil, err
+	}
+	spec := "user=" + user + ",host=" + addr + ",addr=" + addr
+	script, err := askSshdScript(powershell, sshd, spec, out)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := ps(psEffect, script)
+	if err != nil {
+		return nil, fmt.Errorf("sshd -T -C %s: %w", spec, err)
+	}
+	return parseSshdAnswer(spec, lastLine(raw))
+}
+
+func parseSshdAnswer(spec, raw string) (Effective, error) {
+	var a struct {
+		Exit *int   `json:"exit"`
+		Out  string `json:"out"`
+	}
+	if err := json.Unmarshal([]byte(raw), &a); err != nil || a.Exit == nil {
+		return nil, fmt.Errorf("sshd -T -C %s: the answer reads as %q (%v)", spec, raw, err)
+	}
+	if *a.Exit != 0 {
+		return nil, fmt.Errorf("sshd -T -C %s: exit %d: %s", spec, *a.Exit, strings.TrimSpace(a.Out))
+	}
+	return ParseEffective(a.Out), nil
 }
 
 // --- services ------------------------------------------------------------------------------------------------------

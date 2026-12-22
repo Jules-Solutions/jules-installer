@@ -492,7 +492,10 @@ func (f *fake) SshdTest() error {
 // SshdEffective answers what sshd -T would for the config on the fake disk: the head's values for everyone, the
 // support key file for jules-support; the stock values without the head.
 func (f *fake) SshdEffective(user, addr string) (Effective, error) {
-	if err := f.hit("SshdEffective " + user + " " + addr); err != nil {
+	f.tasks[SetupTaskFolder] = map[string]string{"sshd": "<Task/>"} // there while sshd is asked: a power cut leaves it
+	err := f.hit("SshdEffective " + user + " " + addr)
+	delete(f.tasks, SetupTaskFolder)
+	if err != nil {
 		return nil, err
 	}
 	if !strings.Contains(string(f.sshFiles[SshdConfigFile]), HeadBegin) {

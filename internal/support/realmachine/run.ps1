@@ -51,6 +51,7 @@ function Get-State {
         hidden         = if (Test-Path $hidden) { ((Get-Item $hidden).Property | Sort-Object) -join ', ' } else { '' }
         defaultShell   = [string](Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH' -ErrorAction Ignore).DefaultShell
         guardFolder    = [bool](Get-TaskFolder $guardFolder)
+        setupFolder    = [bool](Get-TaskFolder "$guardFolder Einrichtung")
         bootTask       = [bool](Get-ScheduledTask -TaskPath '\' -TaskName 'Jules Fernwartung Profil entfernen' -ErrorAction Ignore)
         sshFiles       = if (Test-Path $sshDir) { 'folder: ' + ((Get-ChildItem $sshDir -Force | Sort-Object Name | ForEach-Object Name) -join ', ') } else { 'no folder' }
         sshdConfig     = if (Test-Path "$sshDir\sshd_config") { (Get-FileHash "$sshDir\sshd_config").Hash.Substring(0, 16) } else { 'none' }
@@ -92,7 +93,22 @@ function Invoke-Plan([string]$step, [hashtable]$values = @{}) {
     [pscustomobject]@{ Code = $code; Lines = @($res.steps.lines); Error = "$($res.steps.error)" }
 }
 
-function Get-Gate { & $Exe ask status 2>&1 | Out-String | ConvertFrom-Json }
+function Get-Gate {
+    $a = & $Exe ask status 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) { $a | ConvertFrom-Json } else { [pscustomobject]@{ state = 'no answer'; error = $a.Trim() } }
+}
+
+# Runs a command as SYSTEM through a task of this script's own: sshd answers for another account to SYSTEM alone.
+function Invoke-AsSystem([string]$command) {
+    $out = Join-Path $work 'as-system.txt'
+    Remove-Item $out -ErrorAction Ignore
+    $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c chcp 65001 >nul & $command > `"$out.new`" 2>&1 & move /y `"$out.new`" `"$out`" >nul"
+    $null = Register-ScheduledTask -TaskName 'ci-as-system' -Action $a -User 'S-1-5-18' -Force
+    Start-ScheduledTask -TaskName 'ci-as-system'
+    for ($i = 0; $i -lt 150 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 200 }
+    Unregister-ScheduledTask -TaskName 'ci-as-system' -Confirm:$false
+    Get-Content $out -Encoding utf8
+}
 
 function Wait-Gate([string]$state, [int]$seconds) {
     $until = (Get-Date).AddSeconds($seconds)
@@ -186,8 +202,8 @@ Check 'the gate says zu, from a healthy watch, and finds nothing changed' ($g.st
 Get-NetFirewallRule -Name $blockRule | Get-NetFirewallAddressFilter | ForEach-Object { Write-Host "       the rule's addresses as Windows writes them: $($_.RemoteAddress -join ', ')" }
 $sshdExe = Join-Path $env:SystemRoot 'System32\OpenSSH\sshd.exe'
 foreach ($u in 'jules-support', $her) {
-    $t = & $sshdExe -T -C "user=$u,host=100.64.0.1,addr=100.64.0.1" 2>&1
-    Check "sshd answers for the account '$u'" ($LASTEXITCODE -eq 0 -and $t -match '^allowusers jules-support$') ($t -match '^(port|listenaddress|allowusers|pubkeyauth|passwordauth|kbdinteractive|challenge|disablefor|authorizedkeysfile|trustedusercakeys|authorizedkeyscommand |authorizedprincipals|forcecommand|chrootdir|denyusers|hostbased|gssapiauth|kerberosauth|permitempty)')
+    $t = Invoke-AsSystem "$sshdExe -T -C `"user=$u,host=100.64.0.1,addr=100.64.0.1`""
+    Check "sshd answers for the account '$u', and lets only jules-support in" (@($t -match '^allowusers ').Count -eq 1 -and $t -contains 'allowusers jules-support') ($t -match '^(port|listenaddress|allowusers|pubkeyauth|passwordauth|kbdinteractive|challenge|disablefor|authorizedkeysfile|trustedusercakeys|authorizedkeyscommand |authorizedprincipals|forcecommand|chrootdir|denyusers|hostbased|gssapiauth|kerberosauth|permitempty)')
 }
 $sddl = (Get-Acl "$sshDir\jules_support_authorized_keys").Sddl
 Check 'the key file belongs to the Administrators, and only they and SYSTEM are in it' ($sddl -match '^O:BA' -and $sddl -match 'D:P' -and @([regex]::Matches($sddl, ';;;([^)]+)\)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notin 'SY', 'BA' }).Count -eq 0) $sddl

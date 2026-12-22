@@ -446,3 +446,32 @@ func TestTheSSHFolderOfAnOrdinaryUserIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// sshd's answer, as the task that asks it as SYSTEM leaves it. An answer that is not there, or says that sshd failed,
+// is an error, never empty settings.
+func TestParseSshdAnswer(t *testing.T) {
+	e, err := parseSshdAnswer("x", `{"exit":0,"out":"port 22\nallowusers jules-support"}`)
+	if err != nil || e.one("port") != "22" || e.one("allowusers") != SupportUser {
+		t.Errorf("%v %v", e, err)
+	}
+	for _, bad := range []string{"", "{}", `{"out":"port 22"}`, `{"exit":255,"out":"ga_init, unable to resolve user jules-support"}`} {
+		if e, err := parseSshdAnswer("x", bad); err == nil {
+			t.Errorf("%q reads as %v", bad, e)
+		}
+	}
+	s, err := askSshdScript(`C:\ps.exe`, `C:\sshd.exe`, "user=o'neil,host=h,addr=h", `C:\out.json`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(strings.SplitN(strings.SplitN(s, "-EncodedCommand ", 2)[1], "\n", 2)[0], "'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := make([]uint16, len(b)/2)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	if inner := windows.UTF16ToString(u); !strings.Contains(inner, "-C 'user=o''neil,host=h,addr=h'") || strings.Contains(s, "%!") || strings.Contains(inner, "%!") {
+		t.Errorf("the script:\n%s\n%s", s, inner)
+	}
+}
