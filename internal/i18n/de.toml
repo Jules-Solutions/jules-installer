@@ -1296,6 +1296,10 @@ sie = "war schon da, Version {version}"
 du = "wird installiert, Version {version}"
 sie = "wird installiert, Version {version}"
 
+[engine.45.laeuft_noch]
+du = "Claude Code ist noch offen. Schliess es und versuch es nochmals."
+sie = "Claude Code ist noch offen. Schliessen Sie es und versuchen Sie es nochmals."
+
 [engine.45.installiert]
 du = "fertig, Version {version}"
 sie = "fertig, Version {version}"

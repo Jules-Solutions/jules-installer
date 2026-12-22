@@ -110,6 +110,41 @@ function Invoke-WithUvToolEnv {
     }
 }
 
+function Test-RunningImage([string]$Path) {
+    # True when Windows runs this .exe now: a running program's file cannot be opened for writing (sharing violation, 32),
+    # whatever path it was started by. The open shares everything, so a file that is only read does not count. A virus
+    # scanner holds a file for a moment: three tries.
+    for ($i = 1; ; $i++) {
+        try { ([IO.File]::Open($Path, 'Open', 'ReadWrite', 'ReadWrite, Delete')).Close(); return $false }
+        catch [IO.IOException] { if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -ne 32) { return $false } }
+        catch { return $false }   # read-only or no right to write: that says nothing about running
+        if ($i -ge 3) { return $true }
+        Start-Sleep -Milliseconds 300
+    }
+}
+
+function Get-JulesLocalHolders {
+    # The programs of the installed jules-local that run now, as "name (PID n)". Every open Claude Code session runs
+    # jules-local-mcp.exe, and with it the python.exe of the tool's own environment. uv replaces that environment by
+    # deleting it first: with a holder it stops half way ("failed to remove directory ...\Scripts: Access is denied") and
+    # the installed jules-local is broken until an install without a holder (measured 2026-12-22 with uv 0.11.24, jules-local
+    # 0.2.0 and 0.3.0). Moving the launchers aside does not help: the python.exe is what uv cannot delete.
+    param($Layout, [string]$UvExe)
+    $r = Invoke-WithUvToolEnv $Layout { Invoke-Native $UvExe @('tool', 'dir') 60 }
+    $tools = "$(@("$($r.Out)" -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -First 1)".Trim()
+    if ($r.Code -ne 0 -or -not $tools) { $tools = if ($Layout.ToolDir) { $Layout.ToolDir } else { Join-Path $env:APPDATA 'uv\tools' } }
+    $files = @()
+    foreach ($d in $Layout.BinDir, (Join-Path $tools 'jules-local\Scripts')) {
+        if (Test-Path -LiteralPath $d) { $files += @(Get-ChildItem -LiteralPath $d -Filter '*.exe' -File | Where-Object { Test-RunningImage $_.FullName }) }
+    }
+    if (-not $files.Count) { return }
+    $procs = @(Get-Process | Where-Object { $_.Path })
+    foreach ($f in $files) {
+        $ids = @($procs | Where-Object { $_.Path -eq $f.FullName } | ForEach-Object { $_.Id })
+        if ($ids.Count) { "$($f.Name) (PID $($ids -join ', '))" } else { $f.Name }
+    }
+}
+
 function Test-JulesLocalMcp {
     # Starts the installed MCP server over stdio, as Claude Code does, and asks initialize and tools/list. No platform
     # key, no platform URL and no vault go to it: the check reaches nothing outside this machine and writes into no

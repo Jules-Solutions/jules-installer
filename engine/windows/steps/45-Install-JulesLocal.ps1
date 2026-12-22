@@ -16,7 +16,9 @@
 #   6. glow, which `jules view` renders notes with: when it is missing (a PC set up from a bundle before jules-local,
 #      whose step 20 had no glow), winget installs it as step 20 does (lib\Common.ps1, per user, no admin) and the
 #      step records that it did.
-# An install of the same commit is left as it is; another version or commit is replaced (uv tool install --force).
+# An install of the same commit is left as it is; another version or commit is replaced (uv tool install --force), but
+# never while jules-local runs: uv would break the installed version, so the step changes nothing and says to close
+# Claude Code first (lib\JulesLocal.ps1, Get-JulesLocalHolders).
 # A bundle without vendor\jules-local reports SKIP and changes nothing.
 # -Uninstall takes out everything of jules-local and nothing else: first its parts in the vault, the "jules-local"
 # entry in .mcp.json and the entries step 50 merged into .claude\settings.json (the file comes back as it was when it
@@ -169,6 +171,10 @@ elseif (-not $uv) { Add-MissingToolReport 'uv' 'jules-local installieren (uv too
 elseif (-not $PSCmdlet.ShouldProcess($layout.BinDir, "uv tool install jules-local $($m.version) (Python $($m.python), pinned dependencies)")) {
     Add-Report 'PLAN' "uv tool install $($m.wheel) --constraints $($m.constraints) --python $($m.python): die Programme nach $($layout.BinDir) (nicht im PATH)" -Id 'jules-local' -TextKey 'engine.45.installieren' -Values @{ version = "$($m.version)"; bin = $layout.BinDir }
 }
+elseif (($held = @(Get-JulesLocalHolders $layout $uv.Source)).Count) {
+    # before uv and before the state file: nothing has changed, and the installed version keeps working
+    Add-Report 'MISS' "jules-local läuft gerade ($($held -join ', ')): nichts geändert. Claude Code schliessen und die Einrichtung nochmals starten." -Id 'jules-local' -TextKey 'engine.45.laeuft_noch'
+}
 else {
     New-Item -ItemType Directory -Force -Path $layout.BinDir | Out-Null
     $args2 = @('tool', 'install', $wheel, '--constraints', $constraints, '--python', "$($m.python)", '--force')
@@ -179,7 +185,10 @@ else {
     $got = Get-JulesLocalVersion $layout.Jules
     if ($r.Code -ne 0 -or $got -ne $m.version) {
         $tail = (($r.Out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' / '
-        Add-Report 'MISS' "uv tool install jules-local fehlgeschlagen (Code $($r.Code), installiert '$got'): $tail"
+        # started while uv worked: the same cause, the same way out
+        $late = @(Get-JulesLocalHolders $layout $uv.Source)
+        if ($late.Count) { Add-Report 'MISS' "uv tool install jules-local fehlgeschlagen (Code $($r.Code), installiert '$got'), jules-local läuft gerade ($($late -join ', ')): Claude Code schliessen und die Einrichtung nochmals starten. $tail" -Id 'jules-local' -TextKey 'engine.45.laeuft_noch' }
+        else { Add-Report 'MISS' "uv tool install jules-local fehlgeschlagen (Code $($r.Code), installiert '$got'): $tail" }
     }
     else {
         $rec = Get-StateValue $state 'julesLocal'; $rec.installed = $script:Today; Save-SetupState $state
