@@ -42,7 +42,7 @@ type Controller struct {
 	notify   func(ViewModel)
 	quit     func()
 	logw     io.Writer
-	start    PageID
+	resume   bool
 }
 
 // Options configures a Controller.
@@ -50,9 +50,8 @@ type Options struct {
 	Notify func(ViewModel) // called after every change, outside the lock
 	Quit   func()          // closes the window
 	Log    io.Writer       // engine lines that are not ##JS lines, and errors
-	// Resume is the page a resumed run starts on (--resume, contracts.md section 5): a page after the consent
-	// page, taken only when her consent is in the state (State.Consent.Given). Empty: page 1.
-	Resume PageID
+	// Resume goes on with her earlier run at once (--resume, contracts.md section 5). Without it page 1 offers it.
+	Resume bool
 }
 
 // NewController starts on page 1.
@@ -68,7 +67,7 @@ func NewController(cat *i18n.Catalog, st *State, drv Driver, o Options) *Control
 		o.Log = io.Discard
 	}
 	return &Controller{cat: cat, st: st, drv: drv, owner: map[PageID]*Updater{}, ctx: ctx, cancel: cancel,
-		notify: o.Notify, quit: o.Quit, logw: o.Log, start: o.Resume}
+		notify: o.Notify, quit: o.Quit, logw: o.Log, resume: o.Resume}
 }
 
 // visible lists the pages of her run: page 9 only if she chose support.
@@ -126,12 +125,12 @@ func (c *Controller) changed() {
 	c.notify(vm)
 }
 
-// Start enters page 1, or a resumed run's page (Options.Resume). A page after the consent page is never entered
-// before her consent is in the state (REQ-GI-003): without it the run starts at page 1.
+// Start enters page 1, or goes on with her earlier run (Options.Resume). Without one it is page 1: a page after the
+// consent page is never entered before her consent is in the state (REQ-GI-003).
 func (c *Controller) Start() {
 	c.mu.Lock()
-	if i := indexOf(c.start); i > consentIndex && c.st.Consent.Given {
-		c.cur = i
+	if c.resume && c.st.Earlier != nil && indexOf(c.st.Earlier.Page) > consentIndex {
+		c.cur = indexOf(c.st.GoOn())
 	}
 	page := Pages[c.cur]
 	c.mu.Unlock()
@@ -150,7 +149,16 @@ func (c *Controller) Act(id, value string) error {
 			c.mu.Unlock()
 			return ErrNotYet
 		}
+		c.st.Earlier = nil // she starts anew: page 4 asks her again
 		next := c.nextLocked()
+		c.mu.Unlock()
+		return c.goTo(next)
+	case ActWeitermachen:
+		if page != PageWillkommen || c.st.Earlier == nil || indexOf(c.st.Earlier.Page) <= consentIndex {
+			c.mu.Unlock()
+			return ErrNotYet
+		}
+		next := indexOf(c.st.GoOn())
 		c.mu.Unlock()
 		return c.goTo(next)
 	case ActWeiter:

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,36 @@ func TestUpdateMergesStagesAndKeepsConsent(t *testing.T) {
 	}
 	if vals["stages"] != `{"programme":"partial","pruefen":"done"}` { // the program writes its stages sorted by name
 		t.Errorf("stages %s", vals["stages"])
+	}
+}
+
+// What f empties leaves the file: her consent and the marks after a full «Rückgängig machen». The engine's properties
+// and an unreadable consent f never saw stay.
+func TestUpdateTakesOutWhatIsEmptied(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "setup-state.json")
+	write := func(s string) {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear := func(r *Record) error {
+		r.Consent, r.Stages = nil, map[string]string{}
+		return nil
+	}
+	write(`{"version":1,"toolchainInstalled":["Git.Git"],"installer":"1.0.0+a","consent":{"at":"2026-12-13T09:30:00Z","catalog":"abc","support":"nicht","leaves_pc_shown":true},"stages":{"programme":"done"}}`)
+	if _, err := Update(p, clear); err != nil {
+		t.Fatal(err)
+	}
+	names, vals := members(t, p)
+	if !slices.Equal(names, []string{"version", "toolchainInstalled", "installer"}) || vals["toolchainInstalled"] != `["Git.Git"]` {
+		t.Errorf("left: %v", vals)
+	}
+	write(`{"version":1,"consent":"torn"}`)
+	if _, err := Update(p, clear); err != nil {
+		t.Fatal(err)
+	}
+	if _, vals := members(t, p); vals["consent"] != `"torn"` {
+		t.Errorf("a consent nobody could read went: %v", vals)
 	}
 }
 

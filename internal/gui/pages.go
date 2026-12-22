@@ -70,6 +70,7 @@ const (
 	ActWeiter           = "weiter"
 	ActZurueck          = "zurueck"
 	ActLos              = "los"
+	ActWeitermachen     = "weitermachen" // page 1: go on with her earlier run
 	ActEinverstanden    = "einverstanden"
 	ActAbbrechen        = "abbrechen"
 	ActWahl             = "wahl"     // value: the support mode
@@ -210,6 +211,17 @@ func hasPrimary(as []Action) bool {
 
 func buildWillkommen(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("willkommen.titel")
+	if s.Earlier != nil {
+		text, label := i18n.Key("willkommen.unfertig"), i18n.Key("willkommen.weitermachen")
+		if s.Earlier.Page == PageFertig {
+			text, label = "willkommen.eingerichtet", "willkommen.letzte_seite"
+		}
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, text, nil))
+		vm.Actions = append(vm.Actions,
+			t.action(ActLos, "willkommen.neu_beginnen", false),
+			t.action(ActWeitermachen, label, true))
+		return
+	}
 	if s.Name != "" {
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "willkommen.text", map[string]string{"name": s.Name}))
 	} else {
@@ -634,6 +646,10 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 	if s.Undo != "" && s.Undo != "liste" {
 		appendProgress(t, s, PageFertig, vm)
 	}
+	stays := t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem})
+	if s.Undo == "fertig" {
+		vm.Blocks = append(vm.Blocks, stays)
+	}
 	undo := Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: true, Disabled: s.Undo == "laeuft"}
 	vm.Actions = append(vm.Actions, undo)
 	if !s.NoReport {
@@ -660,7 +676,7 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 		}
 		vm.Dialog = &Dialog{
 			Spans:  Rich(t.k("rueckgaengig.frage")),
-			Blocks: []Block{{Kind: BlockList, Rows: rows}},
+			Blocks: []Block{{Kind: BlockList, Rows: rows}, stays},
 			Actions: []Action{
 				t.action(ActRueckgaengigNein, "common.abbrechen", false),
 				t.action(ActRueckgaengigJa, "common.rueckgaengig", true),

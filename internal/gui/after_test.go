@@ -2,10 +2,13 @@ package gui
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/profile"
 )
 
 // The page states t26 adds build in both variants, every text from the catalog.
@@ -136,25 +139,109 @@ func (d *startDriver) Act(context.Context, PageID, string, string, *Updater) err
 
 // A resumed run starts on its page once her consent is in the state; without it, never past page 1 (REQ-GI-003).
 func TestControllerResumes(t *testing.T) {
+	earlier := func(p PageID) *Earlier {
+		return &Earlier{Page: p, Support: SupportStanding, Profile: &profile.Profile{Client: "beispiel", Name: "Anna", Address: i18n.Du,
+			Support: profile.Support{Offer: true, Modes: []string{SupportOnRequest, SupportStanding}}}}
+	}
 	for _, tc := range []struct {
 		name    string
-		consent bool
-		resume  PageID
+		earlier *Earlier
+		resume  bool
 		want    PageID
 	}{
-		{"resumed", true, PageProfil, PageProfil},
-		{"no consent", false, PageProfil, PageWillkommen},
-		{"not after the consent", true, PagePruefen, PageWillkommen},
-		{"fresh", true, "", PageWillkommen},
+		{"--resume", earlier(PageProfil), true, PageProfil},
+		{"--resume with nothing to go on with", nil, true, PageWillkommen},
+		{"--resume to a page before the consent", earlier(PagePruefen), true, PageWillkommen},
+		{"a plain start offers it", earlier(PageProfil), false, PageWillkommen},
+		{"a plain start", nil, false, PageWillkommen},
 	} {
 		st := NewState(i18n.Sie, "")
-		st.Consent.Given = tc.consent
+		st.Earlier = tc.earlier
 		d := &startDriver{entered: make(chan PageID, 1)}
-		c := NewController(catalog(t), st, d, Options{Resume: tc.resume})
-		c.Start()
-		if got := <-d.entered; got != tc.want || c.Current() != tc.want {
-			t.Errorf("%s: entered %s, current %s; want %s", tc.name, got, c.Current(), tc.want)
+		// Through the host the program opens: that is where --resume can get lost on the way to the controller.
+		h, c, err := installerHost(RunConfig{Catalog: catalog(t), State: st, Driver: d, Resume: tc.resume})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Start()
+		if got := <-d.entered; got != tc.want || c.Current() != tc.want || st.Consent.Given != (tc.want == PageProfil) {
+			t.Errorf("%s: entered %s, current %s, consent %v; want %s", tc.name, got, c.Current(), st.Consent.Given, tc.want)
 		}
 		c.Finish()
+	}
+}
+
+// Page 1 with an earlier run: «Weitermachen» goes on where it stopped, with the consent and the support choice she gave;
+// «Von vorne beginnen» goes to page 2 and asks for her consent again. A finished run leads to page 10.
+func TestWelcomeOffersAnEarlierRun(t *testing.T) {
+	begin := func(page PageID) (*Controller, *State, *startDriver) {
+		st := NewState(i18n.Du, "Anna")
+		st.Earlier = &Earlier{Page: page, Support: SupportNone, Profile: &profile.Profile{Client: "beispiel", Name: "Anna", Address: i18n.Du}}
+		d := &startDriver{entered: make(chan PageID, 4)}
+		c := NewController(catalog(t), st, d, Options{})
+		c.Start()
+		<-d.entered
+		return c, st, d
+	}
+	texts := func(c *Controller) (string, []string) {
+		vm, err := c.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var words strings.Builder
+		for _, b := range vm.Blocks {
+			for _, s := range b.Spans {
+				words.WriteString(s.Text)
+			}
+		}
+		var ids []string
+		for _, a := range vm.Actions {
+			ids = append(ids, a.ID+"="+a.Label)
+		}
+		return words.String(), ids
+	}
+
+	c, st, d := begin(PageProfil)
+	if words, ids := texts(c); !strings.Contains(words, "noch nicht fertig") || !slices.Equal(ids, []string{"los=Von vorne beginnen", "weitermachen=Weitermachen"}) {
+		t.Errorf("page 1 says %q with %v", words, ids)
+	}
+	if err := c.Act(ActWeitermachen, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-d.entered; got != PageProfil || c.Current() != PageProfil || !st.Consent.Given || st.Consent.Support != SupportNone {
+		t.Errorf("«Weitermachen»: page %s, consent %+v", got, st.Consent)
+	}
+	c.Finish()
+
+	c, st, d = begin(PageProfil)
+	if err := c.Act(ActLos, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-d.entered; got != PageAnmelden || st.Consent.Given || st.Earlier != nil {
+		t.Errorf("«Von vorne beginnen»: page %s, consent %v", got, st.Consent.Given)
+	}
+	if err := c.Act(ActWeitermachen, ""); !errors.Is(err, ErrNotYet) {
+		t.Errorf("«Weitermachen» on page 2: %v", err)
+	}
+	c.Finish()
+
+	c, _, d = begin(PageFertig)
+	if words, ids := texts(c); !strings.Contains(words, "schon eingerichtet") || !slices.Contains(ids, "weitermachen=Zur letzten Seite") {
+		t.Errorf("a finished run: page 1 says %q with %v", words, ids)
+	}
+	if err := c.Act(ActWeitermachen, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-d.entered; got != PageFertig {
+		t.Errorf("a finished run goes to %s", got)
+	}
+	c.Finish()
+}
+
+// Without an earlier run page 1 is as it was, and «Weitermachen» does nothing.
+func TestWelcomeWithoutAnEarlierRun(t *testing.T) {
+	c := NewController(catalog(t), NewState(i18n.Sie, ""), nil, Options{})
+	if err := c.Act(ActWeitermachen, ""); !errors.Is(err, ErrNotYet) || c.Current() != PageWillkommen {
+		t.Errorf("«Weitermachen»: %v, page %s", err, c.Current())
 	}
 }

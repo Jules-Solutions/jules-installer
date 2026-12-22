@@ -94,37 +94,39 @@ func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf
 	d.Fertig = &stages.FertigStage{Steps: after, Setup: setup, LogPath: logPath, Installer: exe, Log: logf}
 }
 
-// resumeAt is --resume (contracts.md section 5): the first page after her consent whose stage is not marked done,
-// with her consent and her profile from the earlier run (the state record, her bundle on disk). Nothing to resume:
-// the run starts at page 1, and the reason goes to the log.
-func resumeAt(cfg *gui.RunConfig, logf stages.Logf) {
-	path, err := setupstate.Path()
+// earlierRun looks for a run of hers to go on with (contracts.md section 5): where it goes on, her support choice and
+// her profile, from the state record and her bundle on disk. Without one the run starts at page 1, and the reason
+// goes to the log. installer and catalog are the running program's, as page 4 records them.
+func earlierRun(installer, catalog string, logf stages.Logf) *gui.Earlier {
+	e, at, err := readEarlier(installer, catalog)
 	if err != nil {
 		logf("resume: %v; the run starts at page 1", err)
-		return
+		return nil
+	}
+	logf("resume: her consent of %s; the run can go on at %s", at, e.Page)
+	return e
+}
+
+func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
+	path, err := setupstate.Path()
+	if err != nil {
+		return nil, "", err
 	}
 	rec, err := setupstate.Read(path)
 	if err != nil {
-		logf("resume: %v; the run starts at page 1", err)
-		return
+		return nil, "", err
 	}
-	page, err := stages.ResumePage(rec)
+	page, err := stages.ResumePage(rec, installer, catalog)
 	if err != nil {
-		logf("resume: %v; the run starts at page 1", err)
-		return
+		return nil, "", err
 	}
 	dir, err := stages.ProfileDir()
 	if err != nil {
-		logf("resume: %v; the run starts at page 1", err)
-		return
+		return nil, "", err
 	}
 	disk, err := stages.LoadOnDisk(dir)
 	if err != nil {
-		logf("resume: her profile bundle: %v; the run starts at page 1", err)
-		return
+		return nil, "", fmt.Errorf("her profile bundle: %w", err)
 	}
-	cfg.State.ApplyProfile(disk.Profile)
-	cfg.State.Consent.Given, cfg.State.Consent.Support = true, rec.Consent.Support
-	cfg.Resume = page
-	logf("resume: her consent of %s; the run goes on at %s", rec.Consent.At, page)
+	return &gui.Earlier{Page: page, Support: rec.Consent.Support, Profile: disk.Profile}, rec.Consent.At, nil
 }

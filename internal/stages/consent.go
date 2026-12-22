@@ -309,6 +309,7 @@ func (c *ConsentStage) record(r StateReader) error {
 	res, err := setupstate.Update(p, func(rec *setupstate.Record) error {
 		rec.Installer = c.Installer
 		rec.Consent = setupstate.NewConsent(at, c.Catalog, support, true)
+		forgetAfterConsent(rec) // an earlier run's marks say nothing about what she agreed to now
 		for _, pg := range []gui.PageID{gui.PageAnmelden, gui.PagePruefen, gui.PageEinverstanden} {
 			rec.Stages[string(pg)] = setupstate.StageDone
 		}
@@ -338,7 +339,7 @@ func (c *ConsentStage) afterSteps() ([]Step, error) {
 	if err != nil {
 		return nil, err
 	}
-	prof, err := profilSteps(d, lib, true)
+	prof, err := profilSteps(d, lib, d.ProfileJSON(), true)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -52,10 +53,11 @@ const (
 	SupportNone      = "nicht"
 )
 
-// Stage states in "stages".
+// Stage states in "stages" (contracts.md section 5).
 const (
 	StageDone    = "done"
-	StagePartial = "partial"
+	StagePartial = "partial" // started and not finished
+	StageWaiting = "waiting" // its own part is done; another part waits: for an admin, or for a later version
 )
 
 // Consent is her answer on page 4, as the record keeps it.
@@ -90,7 +92,8 @@ func (c *Consent) check() error {
 	return nil
 }
 
-// Record is the program's three keys. Installer and Stages left empty, and Consent left nil, are not written.
+// Record is the program's three keys. Installer and Stages left empty, and Consent left nil, are not written; one
+// Update had read and f emptied is taken out of the file.
 type Record struct {
 	Installer string
 	Consent   *Consent
@@ -152,6 +155,10 @@ func Update(path string, f func(r *Record) error) (Result, error) {
 	after := r.snapshot()
 	for _, k := range []string{keyInstaller, keyConsent, keyStages} {
 		v, ok := after[k]
+		if _, was := before[k]; !ok && was {
+			members = remove(members, k)
+			continue
+		}
 		if !ok || bytes.Equal(v, before[k]) && has(members, k) {
 			continue // unchanged: the file keeps its own bytes for it
 		}
@@ -226,6 +233,11 @@ func has(ms []member, name string) bool {
 		}
 	}
 	return false
+}
+
+// remove takes a property out.
+func remove(ms []member, name string) []member {
+	return slices.DeleteFunc(ms, func(m member) bool { return m.name == name })
 }
 
 // set replaces a property's value in place, or appends it.

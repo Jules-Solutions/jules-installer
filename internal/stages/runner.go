@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -67,7 +68,12 @@ func (e *Engine) RunStep(ctx context.Context, s Step, line func(string)) (int, s
 	if err != nil {
 		return 0, "", err
 	}
-	env := os.Environ()
+	// Started from PowerShell 7, the program holds that one's module folders, and Windows PowerShell cannot load its own
+	// modules with them. Without the variable it uses its own.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(name, "PSModulePath")
+	})
 	if e.Temp != "" {
 		if err := os.MkdirAll(e.Temp, 0o755); err != nil {
 			return 0, "", fmt.Errorf("stages: temp folder: %w", err)

@@ -35,13 +35,15 @@ const vaultBranch = "main"
 
 // Page 7's notes (drafts for his read at t52).
 const (
-	noteProfilNichtSauber = i18n.Key("profil.nicht_sauber") // the profile's steps ended, but git status is not clean on main
+	noteProfilNichtSauber    = i18n.Key("profil.nicht_sauber")    // the profile's steps ended, but git status is not clean on main
+	noteProfilNichtVerbunden = i18n.Key("profil.nicht_verbunden") // they ended, but step 50 did not say that JS-MCP took her key
 )
 
 // ProfilStage is page 7, «Dein Profil» (flow.md page 7): her GitHub sign-in when the clone needs it; for a client
 // with two machines (vault.two_machines), before the clone, the date of origin's last commit and her «Erledigt,
 // weiter» once she has saved and pushed on the other machine; then the profile's steps and engine step 50 in their
-// number order (30, 40, 50, 60, 70); done when each exits 0 and her vault is clean on main.
+// number order (30, 40, 50, 60, 70); done when each exits 0, step 50 says JS-MCP took her key (HTTP 200) and her vault is
+// clean on main.
 type ProfilStage struct {
 	Steps  Runner
 	Setup  *Setup
@@ -71,7 +73,15 @@ func (p *ProfilStage) Enter(ctx context.Context, u PageUpdater) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	steps, err := profilSteps(d, lib, false)
+	ref, err := p.Setup.KeyRef(ctx)
+	if err != nil {
+		return "", err
+	}
+	profileJSON, err := d.RunProfile(ref)
+	if err != nil {
+		return "", err
+	}
+	steps, err := profilSteps(d, lib, profileJSON, false)
 	if err != nil {
 		return "", err
 	}
@@ -97,11 +107,19 @@ func (p *ProfilStage) Enter(ctx context.Context, u PageUpdater) (string, error) 
 		}
 		u.Update(func(st *gui.State) { st.Profil.Step = step })
 	}
-	connected := &mcpLines{LineUpdater: u, on: func() {
+	connected := false
+	lines := &mcpLines{LineUpdater: u, on: func() {
+		connected = true
 		u.Update(func(st *gui.State) { st.MCPConnected = true })
 	}}
-	if err := runSteps(ctx, p.Steps, steps, connected, before, p.Log); err != nil {
+	if err := runSteps(ctx, p.Steps, steps, lines, before, p.Log); err != nil {
 		return "", err
+	}
+	if !connected {
+		p.Log.printf("profil: step 50 ended without its HTTP 200 line for js-mcp")
+		u.Update(func(st *gui.State) { st.Notes[gui.PageProfil] = gui.T(noteProfilNichtVerbunden) })
+		u.Phase(gui.PhaseFailed)
+		return StagePartial, nil
 	}
 	branch, clean, err := p.Git.Status(ctx, vault)
 	if err != nil {

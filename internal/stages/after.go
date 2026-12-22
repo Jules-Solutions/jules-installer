@@ -17,10 +17,10 @@ import (
 )
 
 // Stage is one page's stage after her consent (flow.md pages 5 to 10). Enter runs it and says how the state record
-// marks it: StageDone, or StagePartial when a part of it is not done (it waits for her, for an admin, or for a part
-// of the installer not built yet). A failed step is an error: the page fails, its mark stays partial, and «Nochmals
-// versuchen» runs the stage again (every step is idempotent). Act takes her clicks on the page; handled is false
-// for anything else.
+// marks it: StageDone; StageWaiting when its own part is done and another part waits (for an admin, or for a part this
+// version does not have); StagePartial when it is not finished. A failed step is an error: the page fails, its mark
+// stays partial, and «Nochmals versuchen» runs the stage again (every step is idempotent). Act takes her clicks on
+// the page; handled is false for anything else.
 type Stage interface {
 	Enter(ctx context.Context, u PageUpdater) (mark string, err error)
 	Act(ctx context.Context, action, value string, u PageUpdater) (handled bool, err error)
@@ -36,6 +36,7 @@ type PageUpdater interface {
 const (
 	StageDone    = setupstate.StageDone
 	StagePartial = setupstate.StagePartial
+	StageWaiting = setupstate.StageWaiting
 )
 
 // ErrStepFailed: a step ended with exit code 1 (its FEHLT lines on the page say what failed).
@@ -130,19 +131,27 @@ func (s *Setup) Mark(page gui.PageID, mark string) error {
 	return nil
 }
 
-// Unmark takes pages' marks out of the state record: after «Rückgängig machen», their stages run again.
-func (s *Setup) Unmark(pages ...gui.PageID) error {
+// Withdraw takes her consent out of the state record after a full «Rückgängig machen», with page 4's mark and the
+// marks of the stages after it: nothing runs again before she has consented again (REQ-GI-003).
+func (s *Setup) Withdraw() error {
 	p, err := s.statePath()
 	if err != nil {
 		return err
 	}
 	_, err = setupstate.Update(p, func(r *setupstate.Record) error {
-		for _, pg := range pages {
-			delete(r.Stages, string(pg))
-		}
+		r.Consent = nil
+		delete(r.Stages, string(gui.PageEinverstanden))
+		forgetAfterConsent(r)
 		return nil
 	})
 	return err
+}
+
+// forgetAfterConsent takes out the marks of the stages after page 4.
+func forgetAfterConsent(r *setupstate.Record) {
+	for _, pg := range AfterConsent {
+		delete(r.Stages, string(pg))
+	}
 }
 
 // The engine's steps after her consent, by file name.
@@ -176,14 +185,14 @@ func julesLocalSteps(d *OnDisk, channel string, ref keystore.Ref, whatIf bool) [
 // profilSteps is page 7: the profile's steps and engine step 50 in their number order (30, 40, 50, 60, 70). Step 50
 // writes .mcp.json into her vault, so it runs after step 30 has made or cloned it; with -KeyItem it writes her key's
 // reference into her client file, which step 70's launcher reads. whatIf is page 4's pass: 50 without -KeyItem and
-// -TestKey, so nothing in her 1Password is read before her consent.
-func profilSteps(d *OnDisk, lib string, whatIf bool) ([]Step, error) {
+// -TestKey, so nothing in her 1Password is read before her consent. profileJSON is the profile's steps' -ProfileJson.
+func profilSteps(d *OnDisk, lib, profileJSON string, whatIf bool) ([]Step, error) {
 	ps, err := d.ProfileSteps()
 	if err != nil {
 		return nil, err
 	}
 	for i := range ps {
-		ps[i].Args = append([]string{"-Client", d.Client, "-EngineLib", lib, "-ProfileJson", d.ProfileJSON()}, ps[i].Args...)
+		ps[i].Args = append([]string{"-Client", d.Client, "-EngineLib", lib, "-ProfileJson", profileJSON}, ps[i].Args...)
 		if whatIf {
 			ps[i].Args = append(ps[i].Args, "-WhatIf")
 		}

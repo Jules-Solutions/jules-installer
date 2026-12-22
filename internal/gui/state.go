@@ -87,6 +87,7 @@ type State struct {
 	Phases  map[PageID]Phase
 	Notes   map[PageID]Text // one status sentence per page, set by its stage
 	Consent Consent
+	Earlier *Earlier // an earlier run of hers that page 1 offers to go on with; nil: none
 
 	SignIn SignIn
 	Check  []CheckRow // the preview's rows of page 3; the program shows step 00's lines (Progress) instead
@@ -112,6 +113,22 @@ type State struct {
 	// Undo is «Rückgängig machen» on page 10: "" (not asked), "liste" (the list to confirm), "laeuft", "fertig",
 	// "teilweise" (a step failed).
 	Undo string
+}
+
+// Earlier is an earlier run of hers, from the state record and her bundle on disk (contracts.md section 5).
+type Earlier struct {
+	Page    PageID // where it goes on: a page after the consent page; PageFertig when nothing is left to do
+	Support string // her support choice, as her consent records it
+	Profile *profile.Profile
+}
+
+// GoOn takes the earlier run up: her profile and the consent it holds.
+func (s *State) GoOn() PageID {
+	e := s.Earlier
+	s.Earlier = nil
+	s.ApplyProfile(e.Profile)
+	s.Consent.Given, s.Consent.Support = true, e.Support
+	return e.Page
 }
 
 // Consent is her answer on page 4.
@@ -165,6 +182,7 @@ type FertigInfo struct {
 	Folder   string
 	Shortcut string
 	LogPath  string
+	KeyItem  string // her key's item in 1Password, which «Rückgängig machen» leaves there
 	// CanDelete: the question whether the downloaded installer goes is asked (the installed copy is there, and the
 	// running program is her download).
 	CanDelete bool

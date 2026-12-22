@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,14 +24,14 @@ var claudeServers = []string{"JS-MCP", "jules-local"}
 type Claude interface {
 	// Open starts Windows Terminal in dir with argv (the launcher's `claude`, or claude itself).
 	Open(dir string, argv []string) error
-	// Servers runs `claude mcp list` in dir, under op run with refs, and returns its servers and whether each is
-	// connected.
-	Servers(ctx context.Context, dir string, refs map[string]string) (map[string]bool, error)
+	// Servers runs argv with `mcp list` in dir and returns the servers and whether each is connected.
+	Servers(ctx context.Context, dir string, argv []string) (map[string]bool, error)
 }
 
 // ClaudeStage is page 8, «Claude» (flow.md page 8): Windows Terminal opens in her vault with Claude Code, through her
 // launcher (step 70), which reads her key from 1Password; she signs in to claude.ai and trusts the folder. The
-// program then asks `claude mcp list` until JS-MCP and jules-local are both connected.
+// program then asks the same command for `mcp list`, until JS-MCP and jules-local are both connected: a check under a
+// key of its own would call a Claude connected that has none.
 type ClaudeStage struct {
 	Setup  *Setup
 	Claude Claude
@@ -59,26 +60,18 @@ func (c *ClaudeStage) Enter(ctx context.Context, u PageUpdater) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	ref, err := c.Setup.KeyRef(ctx)
-	if err != nil {
-		return "", err
-	}
-	vault := d.VaultDir()
+	vault, argv := d.VaultDir(), c.argv(d)
 	c.mu.Lock()
 	open := !c.opened
 	c.opened = true
 	c.mu.Unlock()
 	if open {
-		if err := c.Claude.Open(vault, c.argv(d)); err != nil {
+		if err := c.Claude.Open(vault, argv); err != nil {
 			c.mu.Lock()
 			c.opened = false
 			c.mu.Unlock()
 			return "", err
 		}
-	}
-	keyVar := d.setting("PlatformKeyEnv", "JULES_API_KEY")
-	if !envName.MatchString(keyVar) {
-		return "", errors.New("stages: the profile's PlatformKeyEnv is not a variable name")
 	}
 	poll := c.Poll
 	if poll <= 0 {
@@ -94,7 +87,7 @@ func (c *ClaudeStage) Enter(ctx context.Context, u PageUpdater) (string, error) 
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
-		got, err := c.Claude.Servers(ctx, vault, map[string]string{keyVar: string(ref)})
+		got, err := c.Claude.Servers(ctx, vault, argv)
 		if err != nil {
 			c.Log.printf("claude: claude mcp list: %v", err)
 		} else {
@@ -161,26 +154,18 @@ func (ClaudeCLI) Open(dir string, argv []string) error {
 	return nil
 }
 
-// Servers implements Claude: `op run -- claude mcp list` in dir.
-func (cl ClaudeCLI) Servers(ctx context.Context, dir string, refs map[string]string) (map[string]bool, error) {
-	claude, err := lookFresh("claude")
-	if err != nil {
-		return nil, err
-	}
-	op, err := lookOp()
-	if err != nil {
-		return nil, err
-	}
-	cmd := proc.Command(ctx, op, "run", "--", claude, "mcp", "list")
-	cmd.Dir = dir
-	env := os.Environ()
-	for k, v := range refs {
-		if !strings.HasPrefix(v, "op://") {
-			return nil, errors.New("stages: a reference for op run is not op://")
+// Servers implements Claude: `<argv> mcp list` in dir.
+func (cl ClaudeCLI) Servers(ctx context.Context, dir string, argv []string) (map[string]bool, error) {
+	exe := argv[0]
+	if !filepath.IsAbs(exe) {
+		p, err := lookFresh(exe)
+		if err != nil {
+			return nil, err
 		}
-		env = withEnv(env, k, v)
+		exe = p
 	}
-	cmd.Env = env
+	cmd := proc.Command(ctx, exe, append(slices.Clone(argv[1:]), "mcp", "list")...)
+	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err

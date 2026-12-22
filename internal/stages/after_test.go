@@ -4,9 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -86,6 +88,7 @@ type fakeRunner struct {
 	mu    sync.Mutex
 	out   map[string][]string // by mode(step)
 	exit  map[string]int
+	fail  map[string]error // a step that does not start
 	runs  []Step
 	block map[string]chan struct{} // a step that waits until the channel closes or the run ends
 }
@@ -105,8 +108,11 @@ func mode(s Step) string {
 func (f *fakeRunner) RunStep(ctx context.Context, s Step, line func(string)) (int, string, error) {
 	f.mu.Lock()
 	f.runs = append(f.runs, s)
-	out, exit, wait := f.out[mode(s)], f.exit[mode(s)], f.block[mode(s)]
+	out, exit, wait, fail := f.out[mode(s)], f.exit[mode(s)], f.block[mode(s)], f.fail[mode(s)]
 	f.mu.Unlock()
+	if fail != nil {
+		return 0, "", fail
+	}
 	if wait != nil {
 		select {
 		case <-wait:
@@ -228,7 +234,7 @@ func TestProfilStepsOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	steps, err := profilSteps(d, `C:\engine\lib`, false)
+	steps, err := profilSteps(d, `C:\engine\lib`, d.ProfileJSON(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +254,7 @@ func TestProfilStepsOrder(t *testing.T) {
 	if s50.Script != step50 || argAfter(s50.Args, "-KeyItem") != keystore.ItemTitle || !slices.Contains(s50.Args, "-TestKey") {
 		t.Errorf("step 50: %+v", s50)
 	}
-	plan, err := profilSteps(d, `C:\engine\lib`, true)
+	plan, err := profilSteps(d, `C:\engine\lib`, d.ProfileJSON(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,8 +272,27 @@ func TestProfilStepsOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := profilSteps(db, `C:\engine\lib`, false); err == nil {
+		if _, err := profilSteps(db, `C:\engine\lib`, db.ProfileJSON(), false); err == nil {
 			t.Errorf("profile refused nothing: %s", bad)
+		}
+	}
+}
+
+// PowerShell takes -Forc for -Force: every beginning of a reserved parameter's name is refused with it, in any case,
+// and the names the real steps take are not.
+func TestReservedArguments(t *testing.T) {
+	for _, r := range reservedArgs {
+		for n := 1; n <= len(r); n++ {
+			if !reserved(r[:n]) || !reserved(strings.ToUpper(r[:n])) {
+				t.Errorf("-%s passes, and PowerShell may take it for -%s", r[:n], r)
+			}
+		}
+	}
+	// The parameters of jules-setup's steps 30, 40, 60 and 70 that a profile may set (main, 20 December 2026).
+	for _, name := range []string{"Mode", "Adopt", "CreateRemote", "GitEmail", "GitName", "VaultParent", "NoCommit", "FontFace",
+		"ProfilePath", "SkipTools", "WtSettingsPath", "BinDir", "NoPath", "NoTask", "ShortcutDir", "StateDir"} {
+		if reserved(name) {
+			t.Errorf("-%s is refused", name)
 		}
 	}
 }
@@ -293,13 +318,22 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 			}
 			d.setStage(page, st)
 		}
+		// Pages 5 and 9 as this program has them: the machine part and the support setup are not built yet, so neither
+		// ever says done. A stub that did would hide where a restart goes.
+		if kill > 0 {
+			setup.Memory = func() *downloads.Bundle { return afterBundle(t, afterProfile(false), nil) }
+			d.Programmes = &ProgrammeStage{Steps: &fakeRunner{}, Setup: setup, ProgramInstalled: func() bool { return false }}
+		}
+		if order[kill] != gui.PageFernwartung {
+			d.Support = SupportNotBuilt{}
+		}
 		for i, page := range order[:kill+1] {
 			c, cancel := context.WithCancel(context.Background())
-			st := d.stage(page).(*stubStage)
+			st := d.stage(page)
 			done := make(chan error, 1)
-			go func() { done <- d.enterStage(c, page, st, nil) }()
+			go func() { done <- d.enterStage(c, page, st, newLineUpdater()) }()
 			if i == kill {
-				<-st.entered
+				<-st.(*stubStage).entered
 				if got := stagesOf(t, state)[string(page)]; got != StagePartial {
 					t.Errorf("kill at %s: mark %q while its step runs, want partial", page, got)
 				}
@@ -318,7 +352,7 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		at, err := ResumePage(rec)
+		at, err := ResumePage(rec, "", "cafe01")
 		if err != nil || at != order[kill] {
 			t.Errorf("killed at %s: resumes at %q (%v); stages %v", order[kill], at, err, rec.Stages)
 		}
@@ -363,8 +397,9 @@ func (d *Driver) setStage(page gui.PageID, s *stubStage) {
 	}
 }
 
-// --resume starts at the first page after her consent not marked done; page 9 only when she chose support; all
-// done: page 10. Without her consent there is nothing to resume.
+// An earlier run goes on at the first page after her consent that is not finished, then at the first that waits for
+// another part; page 9 only when she chose support; nothing left: page 10. Without her consent there is nothing to go
+// on with, and with a consent for another program or other texts only page 10, which runs no step.
 func TestResumePage(t *testing.T) {
 	consent := func(support string) *setupstate.Consent {
 		return setupstate.NewConsent(time.Now(), "cafe01", support, true)
@@ -374,6 +409,10 @@ func TestResumePage(t *testing.T) {
 		for _, p := range pages {
 			m[string(p)] = StageDone
 		}
+		return m
+	}
+	with := func(m map[string]string, p gui.PageID, mark string) map[string]string {
+		m[string(p)] = mark
 		return m
 	}
 	for _, c := range []struct {
@@ -392,16 +431,29 @@ func TestResumePage(t *testing.T) {
 			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, gui.PageFertig},
 		{"all done", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
 			Stages: done(AfterConsent...)}, gui.PageFertig},
+		{"a waiting part does not hold up the rest", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: with(done(gui.PageJulesLocal), gui.PageProgramme, StageWaiting)}, gui.PageProfil},
+		{"killed on the last page, a part waits", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: with(with(done(AfterConsent...), gui.PageProgramme, StageWaiting), gui.PageFertig, StagePartial)}, gui.PageFertig},
+		{"finished, two parts wait", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: with(with(done(AfterConsent...), gui.PageProgramme, StageWaiting), gui.PageFernwartung, StageWaiting)}, gui.PageProgramme},
 	} {
-		got, err := ResumePage(c.rec)
+		c.rec.Installer = "1.0.0+a"
+		got, err := ResumePage(c.rec, "1.0.0+a", "cafe01")
 		if err != nil || got != c.want {
 			t.Errorf("%s: %q, %v; want %s", c.name, got, err, c.want)
 		}
+		for name, p := range map[string][2]string{"another version": {"1.1.0+b", "cafe01"}, "other texts": {"1.0.0+a", "beef02"}} {
+			got, err := ResumePage(c.rec, p[0], p[1])
+			if c.want == gui.PageFertig && (err != nil || got != gui.PageFertig) || c.want != gui.PageFertig && !errors.Is(err, ErrOtherConsent) {
+				t.Errorf("%s, %s: %q, %v; only page 10 needs no new consent", c.name, name, got, err)
+			}
+		}
 	}
-	if _, err := ResumePage(setupstate.Record{Stages: done(gui.PageProgramme)}); !errors.Is(err, ErrNothingToResume) {
+	if _, err := ResumePage(setupstate.Record{Stages: done(gui.PageProgramme)}, "", ""); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("no consent: %v", err)
 	}
-	if _, err := ResumePage(setupstate.Record{Consent: consent(setupstate.SupportNone), Stages: map[string]string{}}); !errors.Is(err, ErrNothingToResume) {
+	if _, err := ResumePage(setupstate.Record{Consent: consent(setupstate.SupportNone), Stages: map[string]string{}}, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("consent without page 4 marked done: %v", err)
 	}
 }
@@ -429,8 +481,8 @@ func TestProgrammeStage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mark != StagePartial || u.st.Programmes.Part != "ohne_admin" || !slices.Equal(u.st.Programmes.Missing, []string{"node", "tailscale"}) {
-		t.Errorf("mark %q, part %q, missing %v; want partial, ohne_admin, node and tailscale", mark, u.st.Programmes.Part, u.st.Programmes.Missing)
+	if mark != StageWaiting || u.st.Programmes.Part != "ohne_admin" || !slices.Equal(u.st.Programmes.Missing, []string{"node", "tailscale"}) {
+		t.Errorf("mark %q, part %q, missing %v; want waiting, ohne_admin, node and tailscale", mark, u.st.Programmes.Part, u.st.Programmes.Missing)
 	}
 	if got := r.modes(); !slices.Equal(got, []string{"20", "10", "20"}) {
 		t.Errorf("steps %v, want 20 (1Password), 10, 20", got)
@@ -504,8 +556,8 @@ func TestProgrammeMachinePart(t *testing.T) {
 	if handled, err := no.Act(ctx(t), gui.ActSpaeter, "", u2); !handled || err != nil {
 		t.Fatalf("Später: %v %v", handled, err)
 	}
-	if mark := <-res; mark != StagePartial {
-		t.Errorf("without the admin: %q, want partial", mark)
+	if mark := <-res; mark != StageWaiting {
+		t.Errorf("without the admin: %q, want waiting", mark)
 	}
 }
 
@@ -632,7 +684,10 @@ func TestProfilWithoutTheQuestion(t *testing.T) {
 	vault := filepath.Join(t.TempDir(), "Beispiel.Life")
 	t.Setenv("BEISPIEL_VAULT", vault)
 	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
-	r := &fakeRunner{}
+	took := func(code string) map[string][]string {
+		return map[string][]string{"50": {js("50", "check", "js-mcp", "engine.50.mcp_mit_schluessel", map[string]string{"code": code})}}
+	}
+	r := &fakeRunner{out: took("200")}
 	gh := &fakeGitHub{signedIn: true}
 	p := &ProfilStage{Steps: r, Setup: setup, GitHub: gh, Git: fakeGit{"main", true}}
 	if mark, err := p.Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone {
@@ -643,18 +698,85 @@ func TestProfilWithoutTheQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup2, _ := newSetup(t, afterBundle(t, afterProfile(true), nil))
-	p2 := &ProfilStage{Steps: &fakeRunner{}, Setup: setup2, GitHub: &fakeGitHub{}, Git: fakeGit{"main", true}}
+	p2 := &ProfilStage{Steps: &fakeRunner{out: took("200")}, Setup: setup2, GitHub: &fakeGitHub{}, Git: fakeGit{"main", true}}
 	if mark, err := p2.Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone {
 		t.Errorf("cloned already: %q, %v", mark, err)
 	}
 	// Not clean.
 	u := newLineUpdater()
-	p3 := &ProfilStage{Steps: &fakeRunner{}, Setup: setup, GitHub: gh, Git: fakeGit{"main", false}}
+	p3 := &ProfilStage{Steps: &fakeRunner{out: took("200")}, Setup: setup, GitHub: gh, Git: fakeGit{"main", false}}
 	if mark, err := p3.Enter(ctx(t), u); err != nil || mark != StagePartial || u.last() != gui.PhaseFailed {
 		t.Errorf("dirty vault: %q, %v, phase %v; want partial and failed", mark, err, u.last())
 	}
 	if u.st.Notes[gui.PageProfil].Key != noteProfilNichtSauber {
 		t.Errorf("note %+v", u.st.Notes[gui.PageProfil])
+	}
+	// Step 50 ends well, but the platform did not take her key: the page is not done.
+	for name, out := range map[string]map[string][]string{"no line": nil, "a 401": took("401")} {
+		u := newLineUpdater()
+		p := &ProfilStage{Steps: &fakeRunner{out: out}, Setup: setup, GitHub: gh, Git: fakeGit{"main", true}}
+		mark, err := p.Enter(ctx(t), u)
+		if err != nil || mark != StagePartial || u.last() != gui.PhaseFailed || u.st.MCPConnected || u.st.Notes[gui.PageProfil].Key != noteProfilNichtVerbunden {
+			t.Errorf("%s: %q, %v, phase %v, connected %v, note %+v", name, mark, err, u.last(), u.st.MCPConnected, u.st.Notes[gui.PageProfil])
+		}
+	}
+}
+
+// The profile's steps get her key's reference, made on her PC, in a profile.json of their own: step 70 builds the
+// launcher with it. The bundle's file and a reference the profile already has stay.
+func TestRunProfile(t *testing.T) {
+	read := func(p string) map[string]any {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	d, err := setup.Disk()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := read(d.ProfileJSON())
+	p, err := d.RunProfile("op://v/i/f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := read(p)
+	settings, _ := got["settings"].(map[string]any)
+	if p == d.ProfileJSON() || settings["PlatformKeyRef"] != "op://v/i/f" {
+		t.Errorf("%s holds the reference %v", p, settings["PlatformKeyRef"])
+	}
+	delete(settings, "PlatformKeyRef")
+	if was, _ := before["settings"].(map[string]any); was != nil {
+		delete(was, "PlatformKeyRef")
+	} else if len(settings) == 0 {
+		delete(got, "settings")
+	}
+	if !reflect.DeepEqual(got, before) {
+		t.Errorf("beside the reference the file changed: %v, was %v", got, before)
+	}
+	d.Profile.Settings = map[string]any{"PlatformKeyRef": "op://his/own/ref"}
+	if p, err := d.RunProfile("op://v/i/f"); err != nil || p != d.ProfileJSON() {
+		t.Errorf("a reference of the profile's own: %q, %v", p, err)
+	}
+	// Page 7 hands it to its steps.
+	t.Setenv("BEISPIEL_VAULT", filepath.Join(t.TempDir(), "Beispiel.Life"))
+	setup, _ = newSetup(t, afterBundle(t, afterProfile(false), nil))
+	r := &fakeRunner{out: map[string][]string{"50": {js("50", "check", "js-mcp", "engine.50.mcp_mit_schluessel", map[string]string{"code": "200"})}}}
+	if _, err := (&ProfilStage{Steps: r, Setup: setup, GitHub: &fakeGitHub{signedIn: true}, Git: fakeGit{"main", true}}).Enter(ctx(t), newLineUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	s70, ok := r.run("70")
+	if !ok {
+		t.Fatal("step 70 did not run")
+	}
+	if set, _ := read(argAfter(s70.Args, "-ProfileJson"))["settings"].(map[string]any); set["PlatformKeyRef"] != "op://v/i/f" {
+		t.Errorf("step 70 gets the reference %v", set["PlatformKeyRef"])
 	}
 }
 
@@ -664,7 +786,7 @@ type fakeClaude struct {
 	opened  [][]string
 	answers []map[string]bool
 	calls   int
-	refs    map[string]string
+	asked   []string
 }
 
 func (c *fakeClaude) Open(_ string, argv []string) error {
@@ -674,17 +796,17 @@ func (c *fakeClaude) Open(_ string, argv []string) error {
 	return nil
 }
 
-func (c *fakeClaude) Servers(_ context.Context, _ string, refs map[string]string) (map[string]bool, error) {
+func (c *fakeClaude) Servers(_ context.Context, _ string, argv []string) (map[string]bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.refs = refs
+	c.asked = argv
 	a := c.answers[min(c.calls, len(c.answers)-1)]
 	c.calls++
 	return a, nil
 }
 
 // Page 8 opens the terminal through her launcher and waits until JS-MCP and jules-local are both connected; the
-// check gets her key as a reference under the profile's variable name.
+// check goes through the same launcher, so it has the key her own Claude has, or none.
 func TestClaudeStage(t *testing.T) {
 	local := t.TempDir()
 	t.Setenv("LOCALAPPDATA", local)
@@ -706,8 +828,8 @@ func TestClaudeStage(t *testing.T) {
 	if len(cl.opened) != 1 || !slices.Equal(cl.opened[0], []string{shim, "claude"}) {
 		t.Errorf("terminal %v, want her launcher's claude", cl.opened)
 	}
-	if cl.calls != 2 || cl.refs["JULES_API_KEY"] != "op://v/i/f" {
-		t.Errorf("calls %d, refs %v", cl.calls, cl.refs)
+	if cl.calls != 2 || !slices.Equal(cl.asked, []string{shim, "claude"}) {
+		t.Errorf("calls %d, asked %v; want her launcher's claude", cl.calls, cl.asked)
 	}
 	for _, s := range u.st.Servers {
 		if !s.Checked || !s.Connected {
@@ -744,6 +866,12 @@ func TestUndoReverseOrder(t *testing.T) {
 		}
 	}
 	marked := len(AfterConsent) + 1
+	if _, err := setupstate.Update(state, func(r *setupstate.Record) error {
+		r.Consent = setupstate.NewConsent(time.Now(), "cafe01", setupstate.SupportNone, true)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	r := &fakeRunner{out: map[string][]string{"45uw": {js("45", "plan", "jules-local", "engine.45.installieren", nil)}}}
 	f := &FertigStage{Steps: r, Setup: setup}
 	u := newLineUpdater()
@@ -777,8 +905,16 @@ func TestUndoReverseOrder(t *testing.T) {
 			t.Errorf("step %s ran with -Force", s.ID)
 		}
 	}
-	if got := stagesOf(t, state); u.st.Undo != "fertig" || len(got) != 1 || got[string(gui.PageEinverstanden)] != StageDone {
-		t.Errorf("after the revert: undo %q, stages %v; want fertig and only her consent's mark", u.st.Undo, got)
+	// Her consent went with it: nothing runs again before she has given a new one.
+	rec, err := setupstate.Read(state)
+	if err != nil || u.st.Undo != "fertig" || len(rec.Stages) != 0 || rec.Consent != nil {
+		t.Errorf("after the revert: undo %q, stages %v, consent %+v, %v; want fertig and neither", u.st.Undo, rec.Stages, rec.Consent, err)
+	}
+	if _, err := ResumePage(rec, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
+		t.Errorf("after the revert a start goes on: %v", err)
+	}
+	if err := setup.Mark(gui.PageEinverstanden, StageDone); err != nil {
+		t.Fatal(err)
 	}
 	// A failed step: the others still run, the marks stay, the page says which.
 	for _, p := range AfterConsent {
@@ -797,6 +933,15 @@ func TestUndoReverseOrder(t *testing.T) {
 	}
 	if u2.st.Undo != "teilweise" || u2.st.Notes[gui.PageFertig].Vars["schritte"] != "50" || len(stagesOf(t, state)) != marked {
 		t.Errorf("failed step: undo %q, note %+v, stages %v", u2.st.Undo, u2.st.Notes[gui.PageFertig], stagesOf(t, state))
+	}
+	// A step that does not even start stops the others as little.
+	r4 := &fakeRunner{fail: map[string]error{"50u": errors.New("powershell.exe is gone")}}
+	u4 := newLineUpdater()
+	if _, err := (&FertigStage{Steps: r4, Setup: setup}).Act(ctx(t), gui.ActRueckgaengigJa, "", u4); err != nil {
+		t.Fatal(err)
+	}
+	if got := r4.modes(); !slices.Equal(got, wu) || u4.st.Undo != "teilweise" || u4.st.Notes[gui.PageFertig].Vars["schritte"] != "50" {
+		t.Errorf("a step did not start: ran %v, undo %q, note %+v", got, u4.st.Undo, u4.st.Notes[gui.PageFertig])
 	}
 	// Nothing recorded: the list says so instead of an empty dialog.
 	f3 := &FertigStage{Steps: &fakeRunner{}, Setup: setup}
@@ -901,7 +1046,7 @@ func TestAfterTextsInCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	for k, vars := range map[i18n.Key][]string{
-		noteProfilNichtSauber: {"zweig"}, noteUndoFertig: nil, noteUndoTeilweise: {"schritte"},
+		noteProfilNichtSauber: {"zweig"}, noteProfilNichtVerbunden: nil, noteUndoFertig: nil, noteUndoTeilweise: {"schritte"},
 		noteUndoNichts: nil, noteUndoListe: nil, noteKeinSchluessel: nil,
 	} {
 		if !cat.Has(k) {
@@ -930,6 +1075,7 @@ func TestEngineRunStep(t *testing.T) {
 		envs = append(envs, env)
 		return 0, "", nil
 	}}
+	t.Setenv("PSMODULEPATH", `C:\Program Files\PowerShell\7\Modules`) // the program was started from PowerShell 7
 	ps := filepath.Join(root, "Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	file := filepath.Join(root, "bundle", "setup", "steps", "30-New-Vault.ps1")
 	if _, _, err := e.RunStep(ctx(t), Step{ID: "30", File: file, Args: []string{"-Mode", "clone"}}, func(string) {}); err != nil {
@@ -939,6 +1085,11 @@ func TestEngineRunStep(t *testing.T) {
 		"-Report", "json", "-Scope", "User", "-Mode", "clone"}
 	if !slices.Equal(calls[0], want) {
 		t.Errorf("profile step ran %q\nwant %q", calls[0], want)
+	}
+	for _, kv := range envs[0] {
+		if strings.HasPrefix(strings.ToUpper(kv), "PSMODULEPATH=") {
+			t.Errorf("the step gets PowerShell 7's modules: %s", kv)
+		}
 	}
 	if _, _, err := e.RunStep(ctx(t), Step{ID: "45", Script: step45, Args: []string{"-KeyEnv", keyEnv},
 		Refs: map[string]string{keyEnv: "op://v/i/f"}}, func(string) {}); err != nil {

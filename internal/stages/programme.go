@@ -100,7 +100,7 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 	if p.Machine == nil {
 		p.Log.printf("programme: the elevated phase is not built in this version; waiting for it: %s", strings.Join(machine, ", "))
 		u.Update(func(st *gui.State) { st.Programmes.Part, st.Programmes.Missing = "ohne_admin", machine })
-		return StagePartial, nil
+		return StageWaiting, nil
 	}
 	u.Update(func(st *gui.State) { st.Programmes.Part = "admin" })
 	cancelled, err := p.Machine.Run(ctx, MachineNeeds{Packages: machine, Support: support}, u.Line)
@@ -124,7 +124,7 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 		return "", ctx.Err()
 	}
 	u.Phase(gui.PhaseRunning)
-	return StagePartial, nil
+	return StageWaiting, nil
 }
 
 // Act implements Stage: «Später mit Administrator» goes on without the machine part.

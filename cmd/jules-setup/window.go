@@ -31,8 +31,8 @@ var windowFlag = flag.Bool("window", false, "Open the guided installer's window 
 
 // runWindow opens the guided installer's window and blocks until it closes:
 // the program's default on Windows (useWindow). Its log goes to stderr and to
-// %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt; resume starts at the
-// first stage after her consent not marked done (resumeAt).
+// %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt. Page 1 offers to go
+// on with an earlier run of hers (earlierRun); resume goes on at once.
 func runWindow(stderr io.Writer, resume bool) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -44,9 +44,7 @@ func runWindow(stderr io.Writer, resume bool) error {
 	if err != nil {
 		return err
 	}
-	if resume {
-		resumeAt(&cfg, func(format string, args ...any) { fmt.Fprintf(logw, format+"\n", args...) })
-	}
+	cfg.Resume = resume
 	return gui.Run(cfg)
 }
 
@@ -90,13 +88,17 @@ func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 		before.Temp = filepath.Join(idir, "temp")
 	}
 	check := &stages.CheckStage{Steps: before, Bundle: si.Bundle, Log: logf} // no report sender: jules-api has no route yet
-	consent := &stages.ConsentStage{Steps: before, Bundle: si.Bundle, Catalog: cat.Version(),
-		Installer: version.Version + "+" + version.Commit, Log: logf}
+	installer := version.Version + "+" + version.Commit
+	consent := &stages.ConsentStage{Steps: before, Bundle: si.Bundle, Catalog: cat.Version(), Installer: installer, Log: logf}
 	drv := &stages.Driver{SignIn: si, Check: check, Consent: consent, Key: key, Next: stages.Unbuilt{}}
 	afterConsent(drv, exe, logw, logf) // pages 5 to 10 (after.go)
+	st := gui.NewState(addr, hint.Name)
+	if st.Earlier = earlierRun(installer, cat.Version(), logf); st.Earlier != nil {
+		st.Address, st.Name = st.Earlier.Profile.Address, st.Earlier.Profile.Name // page 1 knows her
+	}
 	return gui.RunConfig{
 		Catalog:   cat,
-		State:     gui.NewState(addr, hint.Name),
+		State:     st,
 		Driver:    drv,
 		Log:       logw,
 		Clipboard: clip,

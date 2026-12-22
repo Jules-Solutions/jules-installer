@@ -7,23 +7,39 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
 )
 
-// ErrNothingToResume: --resume found no consent in the state record; the run starts at page 1.
+// ErrNothingToResume: the state record holds no consent to go on after; the run starts at page 1.
 var ErrNothingToResume = errors.New("stages: the state record holds no consent to resume after")
 
-// ResumePage is where --resume starts (contracts.md section 5): the first page after her consent whose stage is not
-// marked done; page 9 only when she chose support. All done: page 10, where «Rückgängig machen» is. Without her
-// consent (and pages 2 to 4 marked done with it) there is nothing to resume.
-func ResumePage(rec setupstate.Record) (gui.PageID, error) {
+// ErrOtherConsent: her consent is for another version of the program, or for other texts; the run starts at page 1
+// and asks her again.
+var ErrOtherConsent = errors.New("stages: her consent is for another version of the program")
+
+// ResumePage is where an earlier run goes on (contracts.md section 5): the first page after her consent whose stage
+// is not finished; without one, the first whose stage waits for another part; without one, page 10, where
+// «Rückgängig machen» is. Page 9 counts only when she chose support.
+//
+// Without her consent, with page 4 marked done, there is nothing to resume. Every page but page 10 runs steps, so it
+// also needs a consent for this program (installer, as the record names it) and its texts (catalog).
+func ResumePage(rec setupstate.Record, installer, catalog string) (gui.PageID, error) {
 	if rec.Consent == nil || rec.Stages[string(gui.PageEinverstanden)] != StageDone {
 		return "", ErrNothingToResume
 	}
+	page := gui.PageFertig
 	for _, p := range AfterConsent {
 		if p == gui.PageFernwartung && !supportChosen(rec.Consent.Support) {
 			continue
 		}
-		if rec.Stages[string(p)] != StageDone {
-			return p, nil
+		mark := rec.Stages[string(p)]
+		if mark == StageWaiting && page == gui.PageFertig {
+			page = p
+		}
+		if mark != StageDone && mark != StageWaiting {
+			page = p
+			break
 		}
 	}
-	return gui.PageFertig, nil
+	if page != gui.PageFertig && (rec.Installer != installer || rec.Consent.Catalog != catalog) {
+		return "", ErrOtherConsent
+	}
+	return page, nil
 }

@@ -13,11 +13,13 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
 	"github.com/Jules-Solutions/jules-installer/internal/engine"
+	"github.com/Jules-Solutions/jules-installer/internal/keystore"
 	"github.com/Jules-Solutions/jules-installer/internal/profile"
 )
 
@@ -34,6 +36,43 @@ type OnDisk struct {
 
 // ProfileJSON is the unpacked profile.json, the -ProfileJson of the profile's steps.
 func (d *OnDisk) ProfileJSON() string { return filepath.Join(d.Root, "profile.json") }
+
+// keyRefSetting is the profile's setting step 70 builds her launcher with: where in her 1Password her key is.
+const keyRefSetting = "PlatformKeyRef"
+
+// RunProfile is the -ProfileJson of a run after page 5a: profile.json with her key's reference filled in. The bundle
+// cannot know it, because the item is made on her PC; without it her launcher starts Claude with no key. A reference
+// the profile has already stays. The file sits beside the unpacked bundle, whose own files are never changed.
+func (d *OnDisk) RunProfile(ref keystore.Ref) (string, error) {
+	if d.setting(keyRefSetting, "") != "" {
+		return d.ProfileJSON(), nil
+	}
+	data, err := os.ReadFile(d.ProfileJSON())
+	if err != nil {
+		return "", err
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return "", fmt.Errorf("stages: profile.json: %w", err)
+	}
+	settings := map[string]json.RawMessage{}
+	if raw, ok := doc["settings"]; ok {
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			return "", fmt.Errorf("stages: profile.json settings: %w", err)
+		}
+	}
+	if settings[keyRefSetting], err = json.Marshal(string(ref)); err != nil {
+		return "", err
+	}
+	if doc["settings"], err = json.Marshal(settings); err != nil {
+		return "", err
+	}
+	if data, err = json.MarshalIndent(doc, "", "  "); err != nil {
+		return "", err
+	}
+	p := filepath.Join(filepath.Dir(d.Root), "profile-run.json")
+	return p, writeIfChanged(p, append(data, '\n'))
+}
 
 // Script is the absolute path of a profile step's script, which must be a file of the bundle.
 func (d *OnDisk) Script(rel string) (string, error) {
@@ -210,7 +249,7 @@ func (d *OnDisk) ProfileSteps() ([]Step, error) {
 		}
 		names := make([]string, 0, len(ps.Args))
 		for k := range ps.Args {
-			if !argName.MatchString(k) || reservedArg[strings.ToLower(k)] {
+			if !argName.MatchString(k) || reserved(k) {
 				return nil, fmt.Errorf("stages: profile step %s: argument %q is not allowed", ps.ID, k)
 			}
 			names = append(names, k)
@@ -229,10 +268,20 @@ func (d *OnDisk) ProfileSteps() ([]Step, error) {
 var (
 	stepID  = regexp.MustCompile(`^[0-9]{2}$`)
 	argName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
-	// reservedArg are the protocol's parameters and the switches the program sets itself: a profile never sets them.
-	reservedArg = map[string]bool{"report": true, "scope": true, "enginelib": true, "profilejson": true, "client": true,
-		"uninstall": true, "whatif": true, "force": true, "confirm": true, "targetusersid": true, "targetprofile": true}
+	// reservedArgs are the protocol's parameters, the switches the program sets itself, and PowerShell's common
+	// parameters with their aliases: a profile never sets them.
+	reservedArgs = []string{"report", "scope", "enginelib", "profilejson", "client", "uninstall", "force", "targetusersid",
+		"targetprofile", "whatif", "wi", "confirm", "cf", "verbose", "vb", "debug", "db", "erroraction", "ea",
+		"warningaction", "wa", "informationaction", "infa", "progressaction", "proga", "errorvariable", "ev",
+		"warningvariable", "wv", "informationvariable", "iv", "outvariable", "ov", "outbuffer", "ob",
+		"pipelinevariable", "pv"}
 )
+
+// reserved: PowerShell takes any beginning of a parameter's name for the parameter (-Forc is -Force), so a name that
+// begins a reserved one is refused with it.
+func reserved(name string) bool {
+	return slices.ContainsFunc(reservedArgs, func(r string) bool { return strings.HasPrefix(r, strings.ToLower(name)) })
+}
 
 // stepLess orders step numbers.
 func stepLess(a, b string) bool {

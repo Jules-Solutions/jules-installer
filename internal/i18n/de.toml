@@ -181,6 +181,28 @@ sie = "Guten Tag. Dieses Programm richtet Ihren Computer für die Arbeit mit Cla
 du = "Los geht's"
 sie = "Beginnen"
 
+# Drafts of t26 (his read at t52): an earlier run of hers is on this PC. The
+# first two: it is not finished. The next two: it is, and page 10 undoes it.
+[willkommen.unfertig]
+du = "Die Einrichtung ist noch nicht fertig. Klick auf «Weitermachen», dann geht es dort weiter, wo sie aufgehört hat."
+sie = "Die Einrichtung ist noch nicht fertig. Klicken Sie auf «Weitermachen», dann geht es dort weiter, wo sie aufgehört hat."
+
+[willkommen.weitermachen]
+du = "Weitermachen"
+sie = "Weitermachen"
+
+[willkommen.eingerichtet]
+du = "Dein Laptop ist schon eingerichtet. Auf der letzten Seite kannst du alles rückgängig machen."
+sie = "Ihr Computer ist schon eingerichtet. Auf der letzten Seite können Sie alles rückgängig machen."
+
+[willkommen.letzte_seite]
+du = "Zur letzten Seite"
+sie = "Zur letzten Seite"
+
+[willkommen.neu_beginnen]
+du = "Von vorne beginnen"
+sie = "Von vorne beginnen"
+
 [willkommen.was_wird_installiert]
 du = "Was wird installiert?"
 sie = "Was wird installiert?"
@@ -890,6 +912,10 @@ sie = "Ihr Arbeitsbereich ist bereit."
 du = "Gib auf der Seite von GitHub diesen Code ein: **{code}**"
 sie = "Geben Sie auf der Seite von GitHub diesen Code ein: **{code}**"
 
+[profil.nicht_verbunden]
+du = "Dein Arbeitsbereich ist eingerichtet, aber Jules Solutions hat deinen Schlüssel noch nicht bestätigt. Versuch es nochmals. Geht es wieder nicht, ruf Jules an."
+sie = "Ihr Arbeitsbereich ist eingerichtet, aber Jules Solutions hat Ihren Schlüssel noch nicht bestätigt. Versuchen Sie es nochmals. Geht es wieder nicht, rufen Sie Jules an."
+
 [profil.nicht_sauber]
 du = "Dein Arbeitsbereich ist eingerichtet, aber git meldet noch Änderungen oder einen anderen Zweig als «{zweig}». Ruf Jules an, bevor du weitermachst."
 sie = "Ihr Arbeitsbereich ist eingerichtet, aber git meldet noch Änderungen oder einen anderen Zweig als «{zweig}». Rufen Sie Jules an, bevor Sie weitermachen."
@@ -1066,6 +1092,10 @@ sie = "Behalten Sie das Programm in «Downloads»: Mit ihm machen Sie die Einric
 [rueckgaengig.frage]
 du = "Das wird rückgängig gemacht. Dein Arbeitsbereich, dein Repository auf GitHub und deine eigenen Dateien bleiben."
 sie = "Das wird rückgängig gemacht. Ihr Arbeitsbereich, Ihr Repository auf GitHub und Ihre eigenen Dateien bleiben."
+
+[rueckgaengig.bleibt]
+du = "Das bleibt: der Eintrag «{eintrag}» in deinem 1Password und deine Anmeldung bei GitHub auf diesem Laptop. Soll der Schlüssel im Eintrag gesperrt werden, ruf Jules an."
+sie = "Das bleibt: der Eintrag «{eintrag}» in Ihrem 1Password und Ihre Anmeldung bei GitHub auf diesem Computer. Soll der Schlüssel im Eintrag gesperrt werden, rufen Sie Jules an."
 
 [rueckgaengig.fertig]
 du = "Alles, was dieses Programm eingerichtet hat, ist rückgängig gemacht. Dein Arbeitsbereich bleibt erhalten."

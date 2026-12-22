@@ -63,7 +63,9 @@ Welcome → Tier pick → Auth → Audit → [Tier 1: Setup questions → Vault 
                                     → [Tier 2:                                   → MCP write                      → Done]
 ```
 
-Re-run (no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Exit.
+Re-run of the terminal installer (`--headless` on Windows; no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Exit.
+
+The window has a resume of its own (platform repo `docs/units/guided-installer/contracts.md` section 5): a plain start that finds her consent in `setup-state.json` offers «Weitermachen» on page 1, `--resume` goes on without asking. It goes on at the first stage marked neither `done` nor `waiting` (`internal/stages/resume.go`), and only when the consent is for this version and its texts. `waiting` is a stage whose own part is done while another part waits for an administrator or a later version.
 
 ## Auth Flow
 

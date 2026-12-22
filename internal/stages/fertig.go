@@ -12,6 +12,7 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/keystore"
 	"github.com/Jules-Solutions/jules-installer/internal/proc"
 )
 
@@ -23,8 +24,7 @@ const (
 	noteUndoListe     = i18n.Key("rueckgaengig.liste_fehler") // the -WhatIf pass failed: nothing was changed
 )
 
-// AfterConsent are the pages whose stages run after her consent, in order: their marks go when «Rückgängig machen»
-// has reverted them.
+// AfterConsent are the pages whose stages run after her consent, in order.
 var AfterConsent = []gui.PageID{gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude,
 	gui.PageFernwartung, gui.PageFertig}
 
@@ -64,7 +64,7 @@ func (f *FertigStage) Enter(_ context.Context, u PageUpdater) (string, error) {
 		return "", err
 	}
 	info := gui.FertigInfo{Folder: d.VaultDir(), Shortcut: d.setting("ShortcutName", ""), LogPath: f.LogPath,
-		CanDelete: f.canDelete()}
+		KeyItem: keystore.ItemTitle, CanDelete: f.canDelete()}
 	u.Update(func(st *gui.State) {
 		st.Fertig = info
 		st.NoReport = f.Report == nil
@@ -191,7 +191,7 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 		})
 		return nil
 	}
-	if err := f.Setup.Unmark(AfterConsent...); err != nil {
+	if err := f.Setup.Withdraw(); err != nil {
 		return err
 	}
 	u.Update(func(st *gui.State) { st.Undo, st.Notes[gui.PageFertig] = "fertig", gui.T(noteUndoFertig) })
@@ -288,8 +288,7 @@ func RecycleAfterExit(path string) error {
 func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 // SupportNotBuilt is page 9 until part 2 wires the support stage (t30 to t32): the page says the support access
-// comes with the next version of the installer, and its stage stays partial, so a resumed run of a later version
-// sets it up.
+// comes with the next version of the installer, and its stage waits for it.
 type SupportNotBuilt struct{ Log Logf }
 
 var _ Stage = SupportNotBuilt{}
@@ -298,7 +297,7 @@ var _ Stage = SupportNotBuilt{}
 func (s SupportNotBuilt) Enter(_ context.Context, u PageUpdater) (string, error) {
 	s.Log.printf("fernwartung: the support stage is not built in this version")
 	u.Update(func(st *gui.State) { st.Support.Step = "nicht_gebaut" }) // the page says so (fernwartung.nicht_gebaut)
-	return StagePartial, nil
+	return StageWaiting, nil
 }
 
 // Act implements Stage: nothing to do on the page yet.

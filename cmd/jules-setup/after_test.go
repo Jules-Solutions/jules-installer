@@ -139,33 +139,53 @@ func resumeBundle(t *testing.T) {
 	}
 }
 
-// --resume: the window starts at the first stage after her consent not marked done, with her consent and her
-// profile from the earlier run; without a consent it starts at page 1.
-func TestResumeAt(t *testing.T) {
+// An earlier run of hers is offered on page 1, in her form of address, with where it goes on; --resume goes on at once.
+// Without one, or with one of another version of the program, the run starts as the first.
+func TestEarlierRun(t *testing.T) {
 	local := t.TempDir()
 	t.Setenv("LOCALAPPDATA", local)
 	t.Setenv(setupstate.EnvOverride, "")
 	resumeBundle(t)
-	state := filepath.Join(local, "JulesSolutions", "setup-state.json")
-	cfg := gui.RunConfig{State: gui.NewState(i18n.Sie, "")}
-	resumeAt(&cfg, func(string, ...any) {})
-	if cfg.Resume != "" || cfg.State.Consent.Given {
-		t.Errorf("no record: resume %q, consent %v; want page 1", cfg.Resume, cfg.State.Consent.Given)
-	}
-	if _, err := setupstate.Update(state, func(r *setupstate.Record) error {
-		r.Consent = setupstate.NewConsent(time.Now(), "cafe01", setupstate.SupportStanding, true)
-		for _, p := range []gui.PageID{gui.PageAnmelden, gui.PagePruefen, gui.PageEinverstanden, gui.PageProgramme} {
-			r.Stages[string(p)] = setupstate.StageDone
+	config := func() gui.RunConfig {
+		t.Helper()
+		cfg, err := windowConfig(exeFile(t), io.Discard)
+		if err != nil {
+			t.Fatal(err)
 		}
-		r.Stages[string(gui.PageJulesLocal)] = setupstate.StagePartial
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		return cfg
 	}
-	cfg = gui.RunConfig{State: gui.NewState(i18n.Sie, "")}
-	resumeAt(&cfg, func(string, ...any) {})
-	if cfg.Resume != gui.PageJulesLocal || !cfg.State.Consent.Given || cfg.State.Consent.Support != setupstate.SupportStanding ||
-		cfg.State.Profile == nil || cfg.State.Name != "Anna" || cfg.State.Address != i18n.Du {
-		t.Errorf("resumed: page %q, consent %+v, profile %v, name %q, address %q", cfg.Resume, cfg.State.Consent, cfg.State.Profile != nil, cfg.State.Name, cfg.State.Address)
+	cfg := config()
+	if cfg.State.Earlier != nil || cfg.Resume || cfg.State.Address != i18n.Sie {
+		t.Errorf("no record: earlier %+v, resume %v, address %q", cfg.State.Earlier, cfg.Resume, cfg.State.Address)
+	}
+	// Her consent as page 4 of this very program records it: the match of version and texts is the real one.
+	d := cfg.Driver.(*stages.Driver)
+	record := func(installer string) {
+		t.Helper()
+		if _, err := setupstate.Update(filepath.Join(local, "JulesSolutions", "setup-state.json"), func(r *setupstate.Record) error {
+			r.Installer = installer
+			r.Consent = setupstate.NewConsent(time.Now(), d.Consent.Catalog, setupstate.SupportStanding, true)
+			for _, p := range []gui.PageID{gui.PageAnmelden, gui.PagePruefen, gui.PageEinverstanden} {
+				r.Stages[string(p)] = setupstate.StageDone
+			}
+			r.Stages[string(gui.PageProgramme)] = setupstate.StageWaiting
+			r.Stages[string(gui.PageJulesLocal)] = setupstate.StagePartial
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(d.Consent.Installer)
+	cfg = config()
+	e := cfg.State.Earlier
+	if e == nil || e.Page != gui.PageJulesLocal || e.Support != setupstate.SupportStanding || e.Profile == nil {
+		t.Fatalf("earlier run %+v; want page 6 with her support choice and her profile", e)
+	}
+	if cfg.State.Name != "Anna" || cfg.State.Address != i18n.Du || cfg.State.Consent.Given {
+		t.Errorf("page 1: name %q, address %q, consent %v; want hers, and her consent only when she goes on", cfg.State.Name, cfg.State.Address, cfg.State.Consent.Given)
+	}
+	record("0.9.0+old")
+	if cfg = config(); cfg.State.Earlier != nil || cfg.State.Address != i18n.Sie {
+		t.Errorf("a consent for another version: earlier %+v", cfg.State.Earlier)
 	}
 }

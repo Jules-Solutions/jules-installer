@@ -365,7 +365,8 @@ func TestConsentPlansWithWhatIfOnly(t *testing.T) {
 func TestConsentRecordsAtHerClick(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "setup-state.json")
-	if err := os.WriteFile(state, []byte(`{"version":1,"created":"2026-12-01","toolchainInstalled":["Git.Git"]}`), 0o644); err != nil {
+	if err := os.WriteFile(state, []byte(`{"version":1,"created":"2026-12-01","toolchainInstalled":["Git.Git"],`+
+		`"stages":{"programme":"done","jules_local":"waiting","fertig":"done"}}`), 0o644); err != nil { // the marks of an earlier run go
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 13, 9, 30, 0, 0, time.UTC)
