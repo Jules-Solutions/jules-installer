@@ -68,7 +68,7 @@ The terminal screens are tested by walking them (`internal/tui/walk_test.go`): t
 
 ## Auth Flow
 
-1. **Browser callback** (primary): start localhost server → open browser → receive API key
+1. **Browser callback** (primary): listen on 127.0.0.1 → open `/installer/authorize` with an S256 `code_challenge` and `state` → receive a one-time code → `POST /api/auth/installer/token` with the code and verifier returns the key (`internal/signin`, shared with the guided window). Refusals become one sentence on the screen; a not-approved account is offered to stop and try later
 2. **API key paste** (`k`): user pastes `dck_...` key manually
 
 A sign-in's result counts only on its own screen: the browser's goes on in the background when the user pastes a key, and its timeout must not end what he does by then. The device code flow (`internal/auth/device.go`) exists, but no terminal screen offers it, because the code is never shown.
@@ -76,7 +76,8 @@ A sign-in's result counts only on its own screen: the browser's goes on in the b
 Auth service base URL: `https://auth.jules.solutions`
 
 Key endpoints:
-- Browser callback redirect: `GET /installer/authorize?redirect_uri=...&state=...`
+- Browser callback redirect: `GET /installer/authorize?redirect_uri=...&state=...&code_challenge=...&code_challenge_method=S256`
+- Code exchange: `POST /api/auth/installer/token` (`{code, verifier}` → `{api_key, user_id}`)
 - Device code: `POST /api/auth/device/code`
 - Device token poll: `GET /api/auth/device/token?device_code=X`
 - API key verify: `GET /api/auth/api-key/verify` (Bearer token)
