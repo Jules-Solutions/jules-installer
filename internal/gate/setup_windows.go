@@ -159,8 +159,9 @@ func AdminMemberSIDs() ([]string, error) { return adminMembers() }
 // StartTypeName is a service start type in the fingerprint's words: manual, automatic, disabled.
 func StartTypeName(t uint32) string { return startTypeName(t) }
 
-// ParseRuleRemote reads a rule's remote addresses from RuleReadScript's answer.
-func ParseRuleRemote(raw []byte) ([]string, error) { return stringOrList(raw) }
+// ParseRuleRemote reads a rule's remote addresses from RuleReadScript's answer, in the spelling the gate writes
+// (remoteList), as the tamper check does.
+func ParseRuleRemote(raw []byte) ([]string, error) { return remoteList(raw) }
 
 // ParseNames reads a JSON list of names that PowerShell 5.1 may have written as a bare string.
 func ParseNames(raw []byte) ([]string, error) { return stringOrList(raw) }

@@ -92,7 +92,10 @@ func TestParseRuleReading(t *testing.T) {
 	cases := map[string]ruleReading{
 		`{"enabled":false,"remote":"100.64.0.0/10","others":[]}`:                                                                            {Enabled: false, Remote: []string{"100.64.0.0/10"}},
 		`{"enabled":true,"shape":"Inbound Block TCP 22","remote":["100.64.0.0/10","fd7a:115c:a1e0::/48"],"others":"OpenSSH-Server-In-TCP"}`: {Enabled: true, Shape: "Inbound Block TCP 22", Remote: []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}, Others: []string{"OpenSSH-Server-In-TCP"}},
-		`{"enabled":false,"remote":null,"others":null}`:                                                                                     {},
+		// Windows reads setup's own list back like this, the IPv4 network with its mask (Windows Server on GitHub's runner, 22 Dec 2026).
+		`{"enabled":true,"remote":["100.64.0.0/255.192.0.0","fd7a:115c:a1e0::/48"],"others":[]}`:              {Enabled: true, Remote: []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}},
+		`{"enabled":true,"remote":["10.0.0.0/255.0.255.0","LocalSubnet","192.0.2.1"],"others":"a/255.0.0.0"}`: {Enabled: true, Remote: []string{"10.0.0.0/255.0.255.0", "LocalSubnet", "192.0.2.1"}, Others: []string{"a/255.0.0.0"}},
+		`{"enabled":false,"remote":null,"others":null}`:                                                       {},
 	}
 	for in, want := range cases {
 		got, err := parseRuleReading(in)

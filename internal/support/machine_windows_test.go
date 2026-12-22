@@ -292,7 +292,7 @@ func TestFirewallScripts(t *testing.T) {
 // Windows' answers, read as Windows gives them.
 func TestParseFirewallAnswers(t *testing.T) {
 	r, err := parseRule(`{"exists":true,"enabled":true,"shape":"x","remote":["100.64.0.0/255.192.0.0","fd7a:115c:a1e0::/48"]}`)
-	if err != nil || !r.Exists || !r.Enabled || !gate.SameRanges(r.Remote, BlockRemote) {
+	if err != nil || !r.Exists || !r.Enabled || !slices.Equal(r.Remote, BlockRemote) {
 		t.Errorf("rule %+v %v", r, err)
 	}
 	for in, want := range map[string][]string{`{"read":3,"off":[]}`: nil, `{"read":3,"off":"Public"}`: {"Public"}, `{"read":3,"off":["Domain","Public"]}`: {"Domain", "Public"}} {
