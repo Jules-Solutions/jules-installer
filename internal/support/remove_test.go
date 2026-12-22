@@ -531,3 +531,25 @@ func TestRemovalTakesOnlySetupsSSHFiles(t *testing.T) {
 		t.Errorf("step 10 passes with the host keys still there: %v", reps[9])
 	}
 }
+
+// The gate's Repair can be interrupted while its stand-in for the block rule is up. The stand-in would keep port 22 shut
+// while the gate is open, and stay on the PC after the removal: the next setup takes it away, and so does the removal.
+func TestALeftStandInOfTheBlockRuleGoes(t *testing.T) {
+	left := RuleState{Exists: true, Enabled: true, Shape: gate.BlockRuleShape, Remote: BlockRemote}
+	f := newFake(t)
+	before := f.state()
+	if _, err := runSetup(t, f, setupArgs()); err != nil {
+		t.Fatal(err)
+	}
+	f.rules[gate.BlockRuleStandInName] = left
+	if _, err := runSetup(t, f, setupArgs()); err != nil {
+		t.Fatalf("setup again: %v", err)
+	}
+	if _, there := f.rules[gate.BlockRuleStandInName]; there || !f.rules[gate.BlockRuleName].Enabled {
+		t.Errorf("after the setup: %+v", f.rules)
+	}
+	f.rules[gate.BlockRuleStandInName] = left
+	if reps, _ := runRemoval(t, f); anyFailed(reps) || f.state() != before {
+		t.Errorf("removal %v\nbefore:\n%s\nafter:\n%s", reps, before, f.state())
+	}
+}

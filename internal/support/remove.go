@@ -483,18 +483,21 @@ func (r *removeRun) userList() (Outcome, error) {
 // if setup found it enabled before the capability install. Tailscale-In is never touched. Read back: both.
 func (r *removeRun) rules() (Outcome, error) {
 	out := Kept
-	block, err := r.m.Rule(gate.BlockRuleName)
-	if err != nil {
-		return Failed, err
-	}
-	if block.Exists {
-		if err := r.m.RemoveRule(gate.BlockRuleName); err != nil {
+	// the stand-in too: a Repair that was interrupted can leave it
+	for _, name := range []string{gate.BlockRuleName, gate.BlockRuleStandInName} {
+		rule, err := r.m.Rule(name)
+		if err != nil {
 			return Failed, err
 		}
-		out = Done
-	}
-	if block, err = r.m.Rule(gate.BlockRuleName); err != nil || block.Exists {
-		return Failed, fmt.Errorf("the block rule is still there (%v)", err)
+		if rule.Exists {
+			if err := r.m.RemoveRule(name); err != nil {
+				return Failed, err
+			}
+			out = Done
+		}
+		if rule, err = r.m.Rule(name); err != nil || rule.Exists {
+			return Failed, fmt.Errorf("the rule %s is still there (%v)", name, err)
+		}
 	}
 	if !r.haveRec || r.rec.OpenSSHRuleBefore == "" {
 		return out, nil

@@ -280,6 +280,7 @@ func (f *fake) CreateBlockRule() error {
 	}
 	f.rules[gate.BlockRuleName] = RuleState{Exists: true, Enabled: true, Shape: gate.BlockRuleShape,
 		Remote: []string{"100.64.0.0/255.192.0.0", "fd7a:115c:a1e0::/48"}}
+	delete(f.rules, gate.BlockRuleStandInName)
 	return nil
 }
 

@@ -485,14 +485,13 @@ func (r *setupRun) blockRule() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	standIn, err := r.m.Rule(gate.BlockRuleStandInName)
+	if err != nil {
+		return false, err
+	}
 	changed := false
 	switch {
-	case !st.Exists || st.Shape != gate.BlockRuleShape || !gate.SameRanges(st.Remote, BlockRemote):
-		if st.Exists {
-			if err := r.m.RemoveRule(gate.BlockRuleName); err != nil {
-				return false, err
-			}
-		}
+	case !st.Exists || st.Shape != gate.BlockRuleShape || !gate.SameRanges(st.Remote, BlockRemote) || standIn.Exists:
 		if err := r.m.CreateBlockRule(); err != nil {
 			return false, err
 		}
@@ -503,6 +502,9 @@ func (r *setupRun) blockRule() (bool, error) {
 			return false, err
 		}
 		changed = true
+	}
+	if standIn, err = r.m.Rule(gate.BlockRuleStandInName); err != nil || standIn.Exists {
+		return changed, fmt.Errorf("the stand-in %s is still there (%v)", gate.BlockRuleStandInName, err)
 	}
 	st, err = r.m.Rule(gate.BlockRuleName)
 	switch {

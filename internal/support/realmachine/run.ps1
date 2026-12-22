@@ -49,6 +49,7 @@ function Get-State {
         gate           = [string](Get-Service JulesSupportGate -ErrorAction Ignore).Status
         opensshRule    = & $rule 'OpenSSH-Server-In-TCP'
         blockRule      = & $rule $blockRule
+        standIn        = & $rule "${blockRule}Ersatz"
         users          = (Get-LocalUser | Sort-Object Name | ForEach-Object Name) -join ', '
         administrators = ((New-Object System.DirectoryServices.DirectoryEntry("WinNT://./$((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]),group")).Invoke('Members') | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) } | Sort-Object) -join ', '
         hidden         = if (Test-Path $hidden) { ((Get-Item $hidden).Property | Sort-Object) -join ', ' } else { '' }
@@ -294,6 +295,7 @@ $folder = Get-TaskFolder $guardFolder
 $evil = "x$([char]0x2019); New-Item injected-by-a-name; $([char]0x2018)y"
 $null = $folder.RegisterTask($evil, (Export-ScheduledTask -TaskPath "$guardFolder\" -TaskName $guardName), 6, 'S-1-5-18', $null, 5)
 Check 'a task with a dangerous name lies in the folder' (@($folder.GetTasks(1) | ForEach-Object Name) -contains $evil) (@($folder.GetTasks(1) | ForEach-Object Name))
+$null = New-NetFirewallRule -Name "${blockRule}Ersatz" -DisplayName 'left by a repair' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -Enabled False
 $supportSid = (Get-LocalUser jules-support).SID.Value
 $r = Invoke-Plan support-entfernen
 $s = Get-State

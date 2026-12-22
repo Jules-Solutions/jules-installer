@@ -66,8 +66,8 @@ type Machine interface {
 
 	Rule(name string) (RuleState, error)
 	SetRuleEnabled(name string, enabled bool) error
-	// CreateBlockRule makes the block rule gate.BlockRuleName: inbound, block, TCP 22 from BlockRemote, profile Any,
-	// enabled.
+	// CreateBlockRule makes the block rule gate.BlockRuleName as the gate's Repair does: inbound, block, TCP 22 from
+	// BlockRemote, profile Any, enabled. One that stands is put right in place, and a stand-in goes.
 	CreateBlockRule() error
 	RemoveRule(name string) error
 	// FirewallOff lists the network profiles (Domain, Private, Public) whose firewall is off.
