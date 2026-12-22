@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,7 +182,7 @@ func parseRuleReading(s string) (ruleReading, error) {
 	if err := json.Unmarshal([]byte(s), &raw); err != nil {
 		return ruleReading{}, fmt.Errorf("rule reading %q: %w", s, err)
 	}
-	remote, err := stringOrList(raw.Remote)
+	remote, err := remoteList(raw.Remote)
 	if err != nil {
 		return ruleReading{}, err
 	}
@@ -190,6 +191,34 @@ func parseRuleReading(s string) (ruleReading, error) {
 		return ruleReading{}, err
 	}
 	return ruleReading{Enabled: raw.Enabled, Shape: raw.Shape, Remote: remote, Others: others}, nil
+}
+
+// remoteList reads a rule's remote addresses in the spelling the gate writes.
+// Windows answers an IPv4 network with its mask, "100.64.0.0/255.192.0.0" for
+// the "100.64.0.0/10" it was given. Unchanged, a rule as setup made it would
+// drift from setup's own list, and Repair would refuse the recorded baseline
+// (ValidAddressSpec).
+func remoteList(b json.RawMessage) ([]string, error) {
+	list, err := stringOrList(b)
+	for i, s := range list {
+		list[i] = maskToPrefix(s)
+	}
+	return list, err
+}
+
+// maskToPrefix writes an IPv4 network "a.b.c.d/m.m.m.m" with its prefix
+// length; anything else stays as it is.
+func maskToPrefix(s string) string {
+	addr, mask, ok := strings.Cut(s, "/")
+	ip, m := net.ParseIP(addr).To4(), net.ParseIP(mask).To4()
+	if !ok || ip == nil || m == nil {
+		return s
+	}
+	ones, bits := net.IPMask(m).Size()
+	if bits == 0 { // no prefix: 255.0.255.0
+		return s
+	}
+	return fmt.Sprintf("%s/%d", ip, ones)
 }
 
 func stringOrList(b json.RawMessage) ([]string, error) {

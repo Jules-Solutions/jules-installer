@@ -38,7 +38,10 @@ Invoke-Expression "function New-NetFirewallRule { [CmdletBinding()] param([Param
 
 function Copy-Fake($Rule, $Given) {
     foreach ($k in $Given.Keys) {
-        if ($common -contains $k -and $Rule.Stuck -ne $k) { $Rule.$k = $Given[$k] }
+        if ($common -notcontains $k -or $Rule.Stuck -eq $k) { continue }
+        $Rule.$k = $Given[$k]
+        # As Windows does: an IPv4 network is kept with its mask.
+        if ($k -eq 'RemoteAddress') { $Rule.$k = @($Given[$k] | ForEach-Object { $_ -replace '^([\d.]+)/10$', '$1/255.192.0.0' }) }
     }
 }
 function Set-Fake($Given) {

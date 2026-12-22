@@ -371,7 +371,8 @@ func plainRule(name, action string, port string) fakeRule {
 
 func blockRule() fakeRule {
 	r := plainRule(BlockRuleName, "Block", "22")
-	r["DisplayName"], r["RemoteAddress"] = BlockRuleDisplayName, ruleWant.RuleRemote
+	// Windows keeps ruleWant's addresses in this spelling.
+	r["DisplayName"], r["RemoteAddress"] = BlockRuleDisplayName, []string{"100.64.0.0/255.192.0.0", "fd7a:115c:a1e0::/48"}
 	return r
 }
 
@@ -386,10 +387,14 @@ func observedRule(t *testing.T, w *winSystem) Fingerprint {
 }
 
 // The rule's narrowings (r3 finding 3), each of which leaves a block rule
-// that blocks less than it says, and what shows each one.
-var narrowings = []struct {
+// that blocks less than it says, and what shows each one. Windows refuses
+// some of them together (a user list with a service, for one), so the two
+// halves are applied one after the other on the runner's firewall.
+type narrowing struct {
 	prop, value, field string
-}{
+}
+
+var narrowings = [][]narrowing{{
 	{"RemotePort", "1", "rule_shape"}, // the finding's own case: only connections from source port 1
 	{"LocalPort", "2222", "rule_shape"},
 	{"Protocol", "UDP", "rule_shape"},
@@ -400,59 +405,65 @@ var narrowings = []struct {
 	{"Package", "S-1-15-2-1", "rule_shape"},
 	{"Service", "x", "rule_shape"},
 	{"InterfaceType", "Wireless", "rule_shape"},
-	{"InterfaceAlias", "x", "rule_shape"},
+	{"InterfaceAlias", anAlias, "rule_shape"},
 	{"LocalAddress", "192.0.2.1", "rule_shape"},
-	{"LocalUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
-	{"RemoteUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
-	{"RemoteMachine", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
 	{"Platform", "6.0", "rule_shape"},
 	{"Owner", "S-1-5-19", "rule_shape"},
 	{"RemoteAddress", "192.0.2.1", "rule_remote"},
 	{"Enabled", "False", "block_enabled"},
-}
+}, {
+	{"LocalUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
+	{"Authentication", "Required", "rule_shape"},
+	{"Encryption", "Required", "rule_shape"},
+	{"RemoteUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
+	{"RemoteMachine", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
+}}
+
+// anAlias stands for an interface's name; Windows takes only one it has.
+const anAlias = "an interface"
 
 // Each narrowing alone is a drift on its field, and Repair takes all of them
 // off in place, together with a foreign rule it leaves as it was.
 func TestRuleNarrowingsShowAndRepair(t *testing.T) {
 	// One rule per narrowing, each read by the gate's own text under its Name.
-	rules, names := []fakeRule{}, []string{"plain"}
 	all := blockRule()
-	for _, n := range narrowings {
-		all[n.prop] = n.value
-		names = append(names, "narrowed-"+n.prop)
-	}
-	var texts []string
-	for i, name := range names {
-		r := blockRule()
-		r["Name"] = name
-		if i > 0 {
-			r[narrowings[i-1].prop] = narrowings[i-1].value
+	for _, half := range narrowings {
+		names, rules, texts := []string{"plain"}, []fakeRule{}, []string{}
+		for _, n := range half {
+			all[n.prop] = n.value
+			names = append(names, "narrowed-"+n.prop)
 		}
-		rules = append(rules, r)
-		texts = append(texts, fmt.Sprintf(ruleScript, name, name))
-	}
-	w, _ := newFakeFirewall(t, rules...)
-	out, err := w.ps(time.Minute, strings.Join(texts, "\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.ReplaceAll(out, "\r", ""), "\n")
-	if len(lines) != len(names) {
-		t.Fatalf("%d readings, want %d:\n%s", len(lines), len(names), out)
-	}
-	for i, line := range lines {
-		r, err := parseRuleReading(line)
+		for i, name := range names {
+			r := blockRule()
+			r["Name"] = name
+			if i > 0 {
+				r[half[i-1].prop] = half[i-1].value
+			}
+			rules = append(rules, r)
+			texts = append(texts, fmt.Sprintf(ruleScript, name, name))
+		}
+		w, _ := newFakeFirewall(t, rules...)
+		out, err := w.ps(time.Minute, strings.Join(texts, "\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := Compare(ruleWant, Fingerprint{BlockEnabled: r.Enabled, RuleShape: r.Shape, RuleRemote: r.Remote})
-		switch {
-		case i == 0:
-			if len(d) != 0 {
-				t.Errorf("the rule as setup makes it drifts: %+v", d)
+		lines := strings.Split(strings.ReplaceAll(out, "\r", ""), "\n")
+		if len(lines) != len(names) {
+			t.Fatalf("%d readings, want %d:\n%s", len(lines), len(names), out)
+		}
+		for i, line := range lines {
+			r, err := parseRuleReading(line)
+			if err != nil {
+				t.Fatal(err)
 			}
-		case len(d) != 1 || d[0].Field != narrowings[i-1].field:
-			t.Errorf("%s %s: drift %+v, want one on %s", narrowings[i-1].prop, narrowings[i-1].value, d, narrowings[i-1].field)
+			d := Compare(ruleWant, Fingerprint{BlockEnabled: r.Enabled, RuleShape: r.Shape, RuleRemote: r.Remote})
+			if i == 0 {
+				if len(d) != 0 {
+					t.Errorf("the rule as setup makes it drifts: %+v", d)
+				}
+			} else if n := half[i-1]; len(d) != 1 || d[0].Field != n.field {
+				t.Errorf("%s %s: drift %+v, want one on %s", n.prop, n.value, d, n.field)
+			}
 		}
 	}
 
@@ -579,50 +590,54 @@ func TestBlockRuleOnTheRunnersFirewall(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	baseline := observedRule(t, w)
-	t.Logf("as created: %+v", baseline)
 	if !baseline.BlockEnabled || baseline.RuleShape != BlockRuleShape || !slices.Contains(baseline.OtherPort22Rules, foreign) {
 		t.Fatalf("as created: %+v, want enabled, shape %q and %s among the others", baseline, BlockRuleShape, foreign)
 	}
 	if d := Compare(Fingerprint{BlockEnabled: true, RuleShape: BlockRuleShape, RuleRemote: ruleWant.RuleRemote, OtherPort22Rules: baseline.OtherPort22Rules}, baseline); len(d) != 0 {
 		t.Errorf("as created, against setup's own addresses: %+v", d)
 	}
-	// On and off, by the gate's own switch.
-	if err := w.Block(false); err != nil {
-		t.Fatal(err)
-	}
-	if observedRule(t, w).BlockEnabled {
-		t.Error("Block(false) left the rule on")
-	}
-
-	// Narrowed in one way after the other: each one Windows takes changes
-	// the reading, and Repair takes them all off again in place, back to the
-	// recorded baseline.
-	var steps []string
-	for _, n := range narrowings {
-		steps = append(steps, fmt.Sprintf("try { Set-NetFirewallRule -Name '%s' -%s '%s' -ErrorAction Stop; '%[2]s taken' } catch { '%[2]s refused: ' + ($_.Exception.Message -replace '\\s+', ' ') }\n", BlockRuleName, n.prop, n.value)+
-			fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
-	}
-	lines := strings.Split(strings.ReplaceAll(run(strings.Join(steps, "\n")), "\r", ""), "\n")
-	if len(lines) != 2*len(narrowings) {
-		t.Fatalf("%d lines, want two per narrowing:\n%s", len(lines), strings.Join(lines, "\n"))
-	}
-	for i, last := 0, baseline; i < len(narrowings); i++ {
-		r, err := parseRuleReading(lines[2*i+1])
-		if err != nil {
+	// Off and on, by the gate's own switch.
+	for _, on := range []bool{false, true} {
+		if err := w.Block(on); err != nil {
 			t.Fatal(err)
 		}
-		now := Fingerprint{BlockEnabled: r.Enabled, RuleShape: r.Shape, RuleRemote: r.Remote, OtherPort22Rules: r.Others}
-		t.Logf("%s\n  %+v", lines[2*i], now)
-		if taken := strings.HasSuffix(lines[2*i], " taken"); taken != (len(Compare(last, now)) == 1) {
-			t.Errorf("%s: drift %+v", lines[2*i], Compare(last, now))
+		if observedRule(t, w).BlockEnabled != on {
+			t.Errorf("Block(%t) left the rule at %t", on, !on)
 		}
-		last = now
 	}
-	if err := w.repairRule(baseline); err != nil {
-		t.Fatalf("repair with the recorded baseline: %v", err)
-	}
-	if d := Compare(baseline, observedRule(t, w)); len(d) != 0 {
-		t.Errorf("drift after the repair: %+v", d)
+
+	// Narrowed in one way after the other: Windows takes each, each shows,
+	// and Repair takes them all off again in one call, back to the recorded
+	// baseline.
+	alias := run("(Get-NetAdapter | Select-Object -First 1).Name")
+	for _, half := range narrowings {
+		var steps []string
+		for _, n := range half {
+			steps = append(steps, fmt.Sprintf("try { Set-NetFirewallRule -Name '%s' -%s '%s' -ErrorAction Stop; '%[2]s taken' } catch { '%[2]s refused: ' + ($_.Exception.Message -replace '\\s+', ' ') }\n",
+				BlockRuleName, n.prop, strings.Replace(n.value, anAlias, alias, 1))+fmt.Sprintf(ruleScript, BlockRuleName, BlockRuleName))
+		}
+		lines := strings.Split(strings.ReplaceAll(run(strings.Join(steps, "\n")), "\r", ""), "\n")
+		if len(lines) != 2*len(half) {
+			t.Fatalf("%d lines, want two per narrowing:\n%s", len(lines), strings.Join(lines, "\n"))
+		}
+		last := baseline
+		for i, n := range half {
+			r, err := parseRuleReading(lines[2*i+1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := Fingerprint{BlockEnabled: r.Enabled, RuleShape: r.Shape, RuleRemote: r.Remote, OtherPort22Rules: r.Others}
+			if d := Compare(last, now); lines[2*i] != n.prop+" taken" || len(d) != 1 || d[0].Field != n.field {
+				t.Errorf("%s: drift %+v, want one on %s", lines[2*i], d, n.field)
+			}
+			last = now
+		}
+		if err := w.repairRule(baseline); err != nil {
+			t.Fatalf("repair with the recorded baseline: %v", err)
+		}
+		if d := Compare(baseline, observedRule(t, w)); len(d) != 0 {
+			t.Errorf("drift after the repair: %+v", d)
+		}
 	}
 	if got := run("(Get-NetFirewallRule -Name '" + foreign + "').Enabled"); got != "True" {
 		t.Errorf("the foreign rule is %q after the repair", got)
