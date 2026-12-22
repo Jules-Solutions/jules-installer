@@ -146,8 +146,8 @@ du = "Windows warnt dich vielleicht: «Der Computer wurde durch Windows geschüt
 sie = "Windows warnt Sie vielleicht: «Der Computer wurde durch Windows geschützt». Das ist bei neuen Programmen normal. Klicken Sie auf «Weitere Informationen» und dann auf «Trotzdem ausführen». Solange das Programm noch nicht signiert ist, steht dort «Unbekannter Herausgeber», danach «{publisher}»."
 
 [download.uac_gelb]
-du = "Danach fragt Windows in einem gelben Fenster, ob das Programm Änderungen vornehmen darf. Dort steht «Herausgeber: Unbekannt». Das stimmt so, solange das Programm noch nicht signiert ist."
-sie = "Danach fragt Windows in einem gelben Fenster, ob das Programm Änderungen vornehmen darf. Dort steht «Herausgeber: Unbekannt». Das stimmt so, solange das Programm noch nicht signiert ist."
+du = "Danach fragt Windows in einem gelben Fenster, ob das Programm Änderungen vornehmen darf. Dort steht «Herausgeber: Unbekannt». Das stimmt so, solange das Programm noch nicht signiert ist. Klick auf «Ja»."
+sie = "Danach fragt Windows in einem gelben Fenster, ob das Programm Änderungen vornehmen darf. Dort steht «Herausgeber: Unbekannt». Das stimmt so, solange das Programm noch nicht signiert ist. Klicken Sie auf «Ja»."
 
 [download.sac_pruefen]
 du = "Bevor du beginnst, schau bitte nach, ob die Intelligente App-Steuerung eingeschaltet ist: Windows-Sicherheit › App- und Browsersteuerung › Intelligente App-Steuerung."
