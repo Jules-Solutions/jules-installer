@@ -387,9 +387,10 @@ func observedRule(t *testing.T, w *winSystem) Fingerprint {
 }
 
 // The rule's narrowings (r3 finding 3), each of which leaves a block rule
-// that blocks less than it says, and what shows each one. Windows refuses
-// some of them together (a user list with a service, for one), so the two
-// halves are applied one after the other on the runner's firewall.
+// that blocks less than it says, and what shows each one. On the runner's
+// firewall each half is applied in its order: Windows takes no user list
+// beside a service, and takes authentication, encryption and remote users
+// only on a rule that allows.
 type narrowing struct {
 	prop, value, field string
 }
@@ -413,6 +414,7 @@ var narrowings = [][]narrowing{{
 	{"Enabled", "False", "block_enabled"},
 }, {
 	{"LocalUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
+	{"Action", "Allow", "rule_shape"},
 	{"Authentication", "Required", "rule_shape"},
 	{"Encryption", "Required", "rule_shape"},
 	{"RemoteUser", "D:(A;;CC;;;S-1-5-19)", "rule_shape"},
