@@ -1204,6 +1204,13 @@ du = "Plan gespeichert"
 sie = "Plan gespeichert"
 
 # ---------------------------------------------------------------------------
+# Engine lines that any step can send.
+
+[engine.schritt.kundenprofil_fehlt]
+du = "Dein Profil lässt sich nicht lesen. Ruf Jules an."
+sie = "Ihr Profil lässt sich nicht lesen. Rufen Sie Jules an."
+
+# ---------------------------------------------------------------------------
 # Engine lines, step 20 (the toolchain): the status after a program's name.
 # Keys and args from gi-engine-1 (t21, feat/gi-engine-protocol 2c199c3).
 

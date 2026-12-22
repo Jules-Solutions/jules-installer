@@ -123,7 +123,7 @@ func plantRecord(t *testing.T) string {
 
 // recordLine is step 00's line naming its record.
 func recordLine(rec string) string {
-	return js("00", "check", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec})
+	return js("00", "change", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec})
 }
 
 // checkLines is step 00's output: its rows, then the line naming its record (none when rec is "").

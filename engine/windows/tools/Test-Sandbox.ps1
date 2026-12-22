@@ -22,6 +22,7 @@ param(
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'TestRuns.ps1')   # the test names every harness leaves out, one run per console
+. (Join-Path $PSScriptRoot 'ProtocolRules.ps1')   # $keptIds: the changes a step keeps on -Uninstall
 Assert-OneRunPerConsole 'Test-Sandbox'
 $exe = if ($Edition -eq '5') { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } else { (Get-Command pwsh).Source }
 $sb = Join-Path $Root "sandbox-ps$Edition"
@@ -255,20 +256,18 @@ function Invoke-EngineStep([string]$Name, [string[]]$StepArgs) {
     $allRuns.Add($res)
     return $res
 }
-$allRuns = New-Object System.Collections.Generic.List[object]   # every step run of this harness: section 6 checks their rows
-# The changes a step deliberately keeps on -Uninstall (contracts.md section 1: a kept change carries no undo, and the
-# window lists it as "bleibt"); every other change line names its undo, a command line.
-$keptIds = @{ '10' = @('winget-quellen'); '50' = @('plattform-schluessel', 'vault-git', 'ms365-anmeldung') }
+$allRuns = New-Object System.Collections.Generic.List[object]   # every step run of this harness: section 5 checks their rows
 function Test-ProtocolLines($R, [string]$Step) {
     # Every machine line: JSON, ASCII, v 1, this step, a known kind; a PLAN label is a plan; a change, check and plan
     # line names its row (id); a change carries its undo, a command line, unless its row is one of the step's kept
-    # changes, which carry none. One for one: the labelled lines before Write-Summary's repeat ("==== ...
+    # changes, or the run is -Uninstall: those carry none (contracts.md section 1). One for one: the labelled lines before Write-Summary's repeat ("==== ...
     # Zusammenfassung ====") match the machine lines in number, and each machine line's label and text is one of them.
     $kept = @($keptIds[$Step])
+    $un = "$($R.Name) " -match ' -Uninstall '
     $wrong = @($R.Lines | Where-Object { $_.v -ne 1 -or $_.step -ne $Step -or $protoKinds -notcontains $_.kind -or ($_.label -eq 'PLAN' -and $_.kind -ne 'plan') -or
         ($_.kind -in 'change', 'check', 'plan' -and -not "$($_.id)") -or
-        ($_.kind -eq 'change' -and $kept -contains $_.id -and $_.undo) -or
-        ($_.kind -eq 'change' -and $kept -notcontains $_.id -and "$($_.undo)" -notmatch '^\S+\s+\S') })
+        ($_.kind -eq 'change' -and ($un -or $kept -contains $_.id) -and $_.undo) -or
+        ($_.kind -eq 'change' -and -not $un -and $kept -notcontains $_.id -and "$($_.undo)" -notmatch '^\S+\s+\S') })
     $body = ($R.Out -split '(?m)^==== [^\r\n]*Zusammenfassung ====', 2)[0]
     $labelledLines = @([regex]::Matches($body, '(?m)^  (OK|HINWEIS|FEHLT|PLAN|INFO) +(\S[^\r\n]*)') | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[2].Value.TrimEnd())" })
     $labelled = $labelledLines.Count
@@ -336,6 +335,32 @@ $idOff = & $exe -NoProfile -ExecutionPolicy Bypass -Command $idProbe -args (Join
 $idPath = & $exe -NoProfile -ExecutionPolicy Bypass -Command $idProbe -args (Join-Path $repo 'lib\Common.ps1'), $pbRoot, '..\clients\test'
 Assert ("$idOn" -eq 'ok:test') "permit: -Client test is found in JULES_PROFILE_BUNDLE ($idOn)"
 Assert ("$idOff" -eq 'refused' -and "$idPath" -eq 'refused') "deny: without the bundle, and with a path for an id, nothing is read ($idOff, $idPath)"
+# The #10 r1 review's finding 7: the id is judged before the disk is asked, so a folder of that name where the step runs
+# does not stand in for the client; ids and paths are literal, so a bundle under "profile [1]" is found; an id with a
+# newline behind it, and a path that does not start at a root, are refused as such, whatever the disk holds.
+$pbOdd = Join-Path $sb 'profile [1]'; $cwdOdd = Join-Path $sb 'cwd'
+[void][IO.Directory]::CreateDirectory((Join-Path $pbOdd 'clients')); [void][IO.Directory]::CreateDirectory((Join-Path $cwdOdd 'test')); [void][IO.Directory]::CreateDirectory((Join-Path $cwdOdd 'clients'))
+foreach ($d in $pbOdd, $cwdOdd) { [IO.File]::Copy($client, (Join-Path $d 'clients\test.psd1')) }
+$idProbe2 = {
+    param($c, $bundle, $cwd)
+    [IO.Directory]::SetCurrentDirectory($cwd); Set-Location -LiteralPath $cwd
+    $env:JULES_PROFILE_BUNDLE = $bundle
+    . $c
+    foreach ($id in @('test', (Join-Path $bundle 'clients\test.psd1'), "test`n", 'clients\test.psd1', '.\clients\test.psd1', 'te[s]t')) {
+        try { "ok:$((Import-ClientProfile $id).ClientId)" } catch { if ("$($_.Exception.Message)" -match 'weder ein K.rzel') { 'refused as no id and no path' } else { "other: $($_.Exception.Message)" } }
+    }
+}
+$ids2 = @(& $exe -NoProfile -ExecutionPolicy Bypass -Command $idProbe2 -args (Join-Path $repo 'lib\Common.ps1'), $pbOdd, $cwdOdd | ForEach-Object { "$_" })
+Assert ($ids2.Count -eq 6 -and $ids2[0] -eq 'ok:test' -and $ids2[1] -eq 'ok:test') "permit: an id with a folder of its name in the current folder, and a full path, both in a bundle named 'profile [1]' ($($ids2[0]), $($ids2[1]))"
+Assert (@($ids2 | Select-Object -Skip 2 | Where-Object { $_ -ne 'refused as no id and no path' }).Count -eq 0) "deny: a newline behind the id, two relative paths that exist, and a wildcard ($(@($ids2 | Select-Object -Skip 2 | Select-Object -Unique) -join ' | '))"
+# A client the step cannot read is its FEHLT line, keyed, and exit 1; step 20 -Uninstall goes on and says what stays
+foreach ($s in @(@('00-Preflight.ps1', '00'), @('20-Install-Toolchain.ps1', '20'), @('45-Install-JulesLocal.ps1', '45'), @('50-Set-McpConfig.ps1', '50'))) {
+    $r = Invoke-EngineStep $s[0] @('-Client', 'gibt-es-nicht', '-Report', 'json', '-WhatIf')
+    $t = Test-ProtocolLines $r $s[1]
+    Assert ($r.Code -eq 1 -and $t.Ok -and $r.Lines.Count -eq 1 -and $r.Lines[0].kind -eq 'miss' -and $r.Lines[0].text_key -eq 'engine.schritt.kundenprofil_fehlt') "deny: step $($s[1]) with an unknown client is one keyed miss line and exit 1 (exit $($r.Code), $($r.Lines.Count) line(s): $($r.Lines[0].kind) $($r.Lines[0].text_key))"
+}
+$r20c = Invoke-EngineStep '20-Install-Toolchain.ps1' @('-Client', 'gibt-es-nicht', '-Report', 'json', '-WhatIf', '-Uninstall')
+Assert ($r20c.Code -eq 0 -and (Test-ProtocolLines $r20c '20').Ok -and @($r20c.Lines | Where-Object { $_.id -eq 'kundenprofil' -and $_.kind -eq 'note' }).Count -eq 1) "step 20 -Uninstall with an unknown client goes on and says so (exit $($r20c.Code), $(@($r20c.Lines | ForEach-Object { "$($_.kind) $($_.id)" }) -join ', '))"
 $m20 = @($userRuns['20'].Lines | Where-Object { $_.args.scope -eq 'Machine' })
 Assert ($m20.Count -eq 2 -and @($m20 | ForEach-Object { $_.id }) -contains 'node' -and @($m20 | ForEach-Object { $_.id }) -contains 'tailscale') "step 20 in user scope names the two machine-wide packages, node and tailscale ($(@($m20 | ForEach-Object { "$($_.id)=$($_.text_key)" }) -join ', '))"
 # machine scope: steps 45 and 50 have nothing to do; 00 adds what needs an administrator; 20 refuses unelevated
@@ -646,6 +671,7 @@ $chT = & $exe -NoProfile -ExecutionPolicy Bypass -Command {
     $port = $null; for ($i = 0; $i -lt 50 -and -not $port; $i++) { Start-Sleep -Milliseconds 200; $l = Get-Content (Join-Path $root 'stub.out') -ErrorAction SilentlyContinue; if ("$l" -match 'listening (\d+)') { $port = $Matches[1] } }
     $base = "http://127.0.0.1:$port"
     $env:JL_TEST_KEY = 'test-key'; $env:JL_BAD_KEY = 'wrong'
+    $env:JULES_SETUP_TEST_HTTP = '1'   # the stand-in speaks plain http (Test-KeyedUrl)
     function Try-Fetch([string]$Url, [string]$KeyEnv) { try { $d = Save-JulesLocalFromChannel -Url $Url -KeyEnv $KeyEnv -Dest $dest; "ok:$(Test-Path (Join-Path $d 'constraints.txt'))" } catch { "refused:$($_.Exception.Message)" } }
     $res = [ordered]@{
         good = Try-Fetch "$base/good.zip" 'JL_TEST_KEY'
@@ -657,9 +683,12 @@ $chT = & $exe -NoProfile -ExecutionPolicy Bypass -Command {
         plainhttp = Try-Fetch 'http://example.invalid/x.zip' 'JL_TEST_KEY'
         zipsLeft = @(Get-ChildItem $dest -Filter 'download-*.zip').Count
         evil = (Test-Path (Join-Path $root 'evil.txt')) -or (Test-Path (Join-Path (Split-Path $dest) 'evil.txt'))
-        httpsOk = Test-ChannelUrl 'https://api.jules.solutions/api/downloads/jules-local'
         port = $port
     }
+    Remove-Item Env:JULES_SETUP_TEST_HTTP
+    $res.localhttp = Try-Fetch "$base/good.zip" 'JL_TEST_KEY'   # the fetch that succeeded above, without the test's word
+    $res.httpsOk = Test-KeyedUrl 'https://api.jules.solutions/api/downloads/jules-local'
+    $res.newline = Test-KeyedUrl "x`nhttps://api.jules.solutions/api/downloads/jules-local"
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
     [pscustomobject]$res
 } -args $repo, $chRoot, $chSrv, $chDest
@@ -667,7 +696,8 @@ Assert ($chT.port -and $chT.good -eq 'ok:True') "the download with her key: fetc
 Assert ($chT.badsha -match '^refused:.*weicht ab' -and $chT.nosha -match '^refused:.*X-Sha256 fehlt') "deny: a wrong and a missing X-Sha256 are refused ($($chT.badsha.Substring(0, [Math]::Min(60, $chT.badsha.Length))) ...)"
 Assert ($chT.nokey -match '^refused:.*Umgebungsvariable JL_NO_SUCH_KEY' -and $chT.wrongkey -match '^refused:.*HTTP 401') "deny: no key, and a wrong key (HTTP 401), fetch nothing"
 Assert ($chT.slip -match '^refused:.*ausserhalb' -and -not $chT.evil) "deny: a zip entry leaving its folder is refused and writes nothing outside"
-Assert ($chT.plainhttp -match '^refused:.*nur https' -and $chT.httpsOk) "plain http elsewhere is refused; an https URL passes (permit)"
+Assert ($chT.plainhttp -match '^refused:.*nur https' -and $chT.httpsOk -and -not $chT.newline) "plain http elsewhere is refused; an https URL passes (permit); one behind a line break does not"
+Assert ($chT.localhttp -match '^refused:.*nur https') "deny: plain http to 127.0.0.1 is refused too, unless a test asks for it ($($chT.localhttp))"
 Assert ($chT.zipsLeft -eq 0) "no downloaded zip is left behind ($($chT.zipsLeft))"
 
 # ---------------------------------------------------------------- 1d2. her key never follows a redirect (Invoke-KeyedWebRequest)
@@ -709,6 +739,7 @@ $rdPort = $null; $rdOther = $null
 for ($i = 0; $i -lt 50 -and -not $rdPort; $i++) { Start-Sleep -Milliseconds 200; $l = Get-Content (Join-Path $rdRoot 'redirect.out') -ErrorAction SilentlyContinue; if ("$l" -match 'listening (\d+) (\d+)') { $rdPort = $Matches[1]; $rdOther = $Matches[2] } }
 $rdBase = "http://127.0.0.1:$rdPort"
 $rdKey = 'dck_test_redirect_key'
+$env:JULES_SETUP_TEST_HTTP = '1'   # the stand-ins speak plain http (Test-KeyedUrl); step 50's last run below goes without it
 try { $null = Invoke-WebRequest -Uri "http://localhost:$rdOther/control" -Method Post -Body 'control' -Headers @{ 'X-API-Key' = 'control' } -UseBasicParsing -TimeoutSec 20 } catch { Write-Host "control request: $($_.Exception.Message)" }
 $rdT = & $exe -NoProfile -ExecutionPolicy Bypass -Command {
     param($r, $base, $dest)
@@ -728,6 +759,13 @@ foreach ($st in 302, 307) {
     [IO.File]::WriteAllText($rdClient, $rdText, (New-Object Text.UTF8Encoding($true)))
     $rd50["$st"] = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rdClient, '-Report', 'json', '-WhatIf', '-TestKey', '-VaultParent', $vaultParent)
 }
+# without the test's word: a platform URL on plain http gets no key, here the very server that records what reaches it
+Remove-Item Env:JULES_SETUP_TEST_HTTP
+$rdPlain = Join-Path $rdRoot 'plain-http.psd1'
+[IO.File]::WriteAllText($rdPlain, ($clientText -replace "PlatformMcpUrl\s*=\s*'[^']*'", "PlatformMcpUrl = 'http://127.0.0.1:$rdOther/mcp/'" -replace "PlatformHealthUrl\s*=\s*'[^']*'", "PlatformHealthUrl = '$rdBase/health'" -replace "PlatformKeyEnv\s*=\s*'[^']*'", "PlatformKeyEnv = 'JL_REDIRECT_KEY'"), (New-Object Text.UTF8Encoding($true)))
+$rdHttp = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rdPlain, '-Report', 'json', '-WhatIf', '-TestKey', '-VaultParent', $vaultParent)
+$rdHttpMiss = @($rdHttp.Lines | Where-Object { $_.id -eq 'js-mcp' -and $_.kind -eq 'miss' })
+Assert ($rdHttp.Code -eq 1 -and $rdHttpMiss.Count -eq 1 -and "$($rdHttpMiss[0].text)" -match 'nur https') "deny: step 50 -TestKey sends no key to a platform URL on plain http (exit $($rdHttp.Code), $($rdHttpMiss[0].text))"
 Remove-Item Env:JL_REDIRECT_KEY -ErrorAction SilentlyContinue
 $rdSeen = @()
 try { $rdSeen = @(((Invoke-WebRequest -Uri "$rdBase/seen" -UseBasicParsing -TimeoutSec 10).Content | ConvertFrom-Json) | ForEach-Object { $_ }) } catch { Write-Host "the stand-in's record: $($_.Exception.Message)" }
@@ -778,7 +816,7 @@ Assert ($elOff -eq "root=$(Split-Path $repo -Parent)|client=NOTFOUND|palette=NOT
 
 # ---------------------------------------------------------------- 1f. real runs: every write is a change line
 # Steps 45 and 50 run for real in the sandbox under -Report json (contracts.md section 1: a change line carries its
-# undo, or "bleibt" when the change stays). A stand-in jules-local that is already installed (a C# program answering
+# undo, and none when she keeps the change), and then with -Uninstall. A stand-in jules-local that is already installed (a C# program answering
 # "jules-local 9.9.9", compiled by Windows PowerShell's Add-Type, with its record and package files) lets step 45 reach
 # its configuration file and glow without installing anything; a stand-in winget installs glow; step 50 writes .mcp.json,
 # JS-MCP and jules-local into a vault of its own. claude is kept off PATH so nothing reads or writes the real Claude
@@ -787,7 +825,7 @@ $rr = Join-Path $sb 'real'
 $rrParent = Join-Path $rr 'home'; $rrVault = Join-Path $rrParent $testVault
 $rrBin = Join-Path $rr 'jl-bin'; $rrVendor = Join-Path $rr 'vendor'; $rrWg = Join-Path $rr 'fake-winget'
 New-Item -ItemType Directory -Force -Path (Join-Path $rrVault '.claude'), $rrBin, $rrVendor, $rrWg | Out-Null
-[IO.File]::WriteAllText((Join-Path $rrVault '.claude\settings.json'), '{"permissions":{"allow":["Read"],"ask":[],"deny":[]}}', (New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText((Join-Path $rrVault '.claude\settings.json'), '{"permissions":{"allow":["Read","WebFetch"],"ask":[],"deny":[]}}', (New-Object Text.UTF8Encoding($false)))
 $stubCs = 'public static class P { public static int Main(string[] a) { System.Console.WriteLine("jules-local 9.9.9"); return 0; } }'
 & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command { param($s, $o) Add-Type -TypeDefinition $s -OutputAssembly $o -OutputType ConsoleApplication } -args $stubCs, (Join-Path $rrBin 'jules.exe') | Out-Null
 Copy-Item -LiteralPath (Join-Path $rrBin 'jules.exe') -Destination (Join-Path $rrBin 'jules-local-mcp.exe')
@@ -798,7 +836,7 @@ $commit = 'a' * 40
 $man = [ordered]@{ package = 'jules-local'; version = '9.9.9'; commit = $commit; wheel = (Split-Path $whl -Leaf); wheelSha256 = (Get-Sha $whl); constraints = 'constraints.txt'; constraintsSha256 = (Get-Sha $con); python = '3.13' }
 [IO.File]::WriteAllText((Join-Path $rrVendor 'manifest.json'), ($man | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 $rrState = Join-Path $rr 'setup-state.json'
-$st = [ordered]@{ version = 1; created = '2026-11-30'; julesLocal = [ordered]@{ version = '9.9.9'; commit = $commit; binDir = $rrBin; toolDir = $null; installed = '2026-11-30' } }
+$st = [ordered]@{ version = 1; created = '2026-11-30'; julesLocal = [ordered]@{ version = '9.9.9'; commit = $commit; binDir = $rrBin; toolDir = (Join-Path $rr 'uv-tools'); installed = '2026-11-30' } }
 [IO.File]::WriteAllText($rrState, ($st | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
 $rrClient = Join-Path $rr 'test.psd1'
 [IO.File]::WriteAllText($rrClient, $clientText.Replace("VaultParent       = '$vaultParent'", "VaultParent       = '$rrParent'").Replace("JulesLocalBinDir  = '$jlBin'", "JulesLocalBinDir  = '$rrBin'").Replace("PlatformKeyEnv    = 'JULES_API_KEY'", "PlatformKeyEnv    = 'JULES_SANDBOX_NO_KEY'"), (New-Object Text.UTF8Encoding($true)))
@@ -810,7 +848,13 @@ Assert ((Import-PowerShellDataFile $rrClient).JulesLocalBinDir -eq $rrBin -and (
 # of the server installed from the committed lockfile, so nothing is fetched and nobody signs in.
 New-Item -ItemType Directory -Force -Path (Join-Path $rrVault '.git') | Out-Null
 $gitLog = Join-Path $rr 'git-args.txt'; $nodeLog = Join-Path $rr 'node-args.txt'
-[IO.File]::WriteAllText((Join-Path $rrWg 'git.cmd'), "@echo %*>> `"$gitLog`"`r`n@echo %* | findstr /c:`" status `" >nul && echo  M .mcp.json`r`n@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+# With FAKE_GIT_CLEAN set it reports nothing changed. A stand-in uv answers step 45 -Uninstall, and a stand-in op answers
+# step 50 -KeyItem with an item whose ids and value may appear in no line.
+$uvLog = Join-Path $rr 'uv-args.txt'; $opJson = Join-Path $rr 'op-item.json'
+[IO.File]::WriteAllText((Join-Path $rrWg 'uv.cmd'), "@echo %UV_TOOL_DIR% %*>> `"$uvLog`"`r`n@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+[IO.File]::WriteAllText($opJson, '{"id":"itemid0standin","vault":{"id":"vaultid0standin"},"fields":[{"id":"fieldid0standin","type":"CONCEALED","value":"dck_value0standin"}]}', (New-Object Text.ASCIIEncoding))
+[IO.File]::WriteAllText((Join-Path $rrWg 'op.cmd'), "@type `"$opJson`"`r`n@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+[IO.File]::WriteAllText((Join-Path $rrWg 'git.cmd'), "@echo %*>> `"$gitLog`"`r`n@if defined FAKE_GIT_CLEAN exit /b 0`r`n@echo %* | findstr /c:`" status `" >nul && echo  M .mcp.json`r`n@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
 $nodeCs = 'public static class N { public static int Main(string[] a) { System.IO.File.AppendAllText(@"' + $nodeLog + '", string.Join(" ", a) + "\n"); System.Console.WriteLine("{\"success\": true}"); return 0; } }'
 & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command { param($s, $o) Add-Type -TypeDefinition $s -OutputAssembly $o -OutputType ConsoleApplication } -args $nodeCs, (Join-Path $rrWg 'node.exe') | Out-Null
 $rrMcp = Join-Path $rr 'mcp'; $m365Pkg = Join-Path $rrMcp 'ms365\node_modules\@softeria\ms-365-mcp-server'
@@ -832,13 +876,49 @@ try {
     $env:JULES_SETUP_STATE = $rrState
     $env:JULES_SETUP_PATH_EXCLUDE = $hideRR -join ';'
     $env:Path = "$rrWg;$env:Path"
+    # the real uv, op, git, node and winget must not answer these runs: every one resolves to its stand-in, or nothing runs
+    $notOurs = @('uv', 'op', 'git', 'node', 'winget' | Where-Object { "$((Get-Command $_ -ErrorAction SilentlyContinue).Source)" -notlike "$rrWg\*" })
+    if ($notOurs.Count) { throw "stand-ins not first on the PATH: $($notOurs -join ', ')" }
     $r45 = Invoke-EngineStep '45-Install-JulesLocal.ps1' @('-Client', $rrClient, '-Report', 'json', '-VendorDir', $rrVendor, '-BinDir', $rrBin, '-ConfigPath', $rrCfg, '-VaultParent', $rrParent)
     $w50 = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClient, '-Report', 'json', '-WhatIf', '-VaultParent', $rrParent)
     $r50 = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClient, '-Report', 'json', '-VaultParent', $rrParent)
     $w50m = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClientM, '-Report', 'json', '-WhatIf', '-M365Login', '-McpDir', $rrMcp, '-VaultParent', $rrParent)
     $r50m = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClientM, '-Report', 'json', '-M365Login', '-McpDir', $rrMcp, '-VaultParent', $rrParent)
+    # step 00 for real, its record in the sandbox
+    $r00 = Invoke-EngineStep '00-Preflight.ps1' @('-Client', $rrClient, '-Report', 'json', '-OutFile', (Join-Path $rr 'preflight.json'))
+    # -WhatIf once everything is in place: the entries need no write, git still reports .mcp.json as changed, or does not
+    $w50open = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClient, '-Report', 'json', '-WhatIf', '-VaultParent', $rrParent)
+    $env:FAKE_GIT_CLEAN = '1'
+    $w50clean = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClient, '-Report', 'json', '-WhatIf', '-VaultParent', $rrParent)
+    # the key's item in 1Password, planned and for real
+    $rrClientK = Join-Path $rr 'test-key.psd1'; Copy-Item -LiteralPath $rrClient -Destination $rrClientK
+    $w50k = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClientK, '-Report', 'json', '-WhatIf', '-KeyItem', 'Testeintrag', '-VaultParent', $rrParent)
+    $r50k = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClientK, '-Report', 'json', '-KeyItem', 'Testeintrag', '-VaultParent', $rrParent)
+    Remove-Item Env:FAKE_GIT_CLEAN
+    # two versions through -Channel, one after the other: the same package, the second zip with one file more
+    $dlSrv = Join-Path $rr 'dl-srv'; $dlDest = Join-Path $rr 'dl'; New-Item -ItemType Directory -Force -Path $dlSrv | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($z in 'a', 'b') {
+        if ($z -eq 'b') { [IO.File]::WriteAllText((Join-Path $rrVendor 'note.txt'), 'second version') }
+        [IO.Compression.ZipFile]::CreateFromDirectory($rrVendor, (Join-Path $dlSrv "$z.zip"))
+    }
+    $dlProc = Start-Process -FilePath $node.Source -ArgumentList @((Join-Path $chRoot 'stub.js'), $dlSrv) -RedirectStandardOutput (Join-Path $rr 'dl.out') -PassThru -WindowStyle Hidden
+    $dlPort = $null; for ($i = 0; $i -lt 50 -and -not $dlPort; $i++) { Start-Sleep -Milliseconds 200; if ("$(Get-Content (Join-Path $rr 'dl.out') -ErrorAction SilentlyContinue)" -match 'listening (\d+)') { $dlPort = $Matches[1] } }
+    $env:JL_TEST_KEY = 'test-key'; $env:JULES_SETUP_TEST_HTTP = '1'
+    $chRuns = @(foreach ($z in 'a', 'b') { Invoke-EngineStep '45-Install-JulesLocal.ps1' @('-Client', $rrClient, '-Report', 'json', '-Channel', "http://127.0.0.1:$dlPort/$z.zip", '-KeyEnv', 'JL_TEST_KEY', '-DownloadDir', $dlDest, '-BinDir', $rrBin, '-ConfigPath', $rrCfg, '-VaultParent', $rrParent) })
+    Stop-Process -Id $dlProc.Id -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:JL_TEST_KEY, Env:JULES_SETUP_TEST_HTTP
+    $dlState = (Get-Content -Raw -LiteralPath $rrState | ConvertFrom-Json).julesLocalDownload
+    $dlFolders = @(Get-ChildItem -LiteralPath $dlDest -Directory | ForEach-Object { $_.FullName })
+    $written = @($rrCfg, (Join-Path $rrVault '.mcp.json') | Where-Object { Test-Path -LiteralPath $_ })   # before it all goes
+    # everything back: step 50 with the Microsoft 365 parts (its server's folder recorded as installed by it), then step 45
+    $stU = Get-Content -Raw -LiteralPath $rrState | ConvertFrom-Json
+    $stU | Add-Member -NotePropertyName m365InstallDir -NotePropertyValue (Join-Path $rrMcp 'ms365') -Force
+    [IO.File]::WriteAllText($rrState, ($stU | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding($false)))
+    $u50 = Invoke-EngineStep '50-Set-McpConfig.ps1' @('-Client', $rrClientM, '-Report', 'json', '-Uninstall', '-McpDir', $rrMcp, '-VaultParent', $rrParent)
+    $u45 = Invoke-EngineStep '45-Install-JulesLocal.ps1' @('-Client', $rrClient, '-Report', 'json', '-Uninstall', '-BinDir', $rrBin, '-VaultParent', $rrParent)
 }
-finally { $env:JULES_SETUP_STATE = $stateSaved; $env:Path = $pathSaved; Remove-Item Env:JULES_SETUP_PATH_EXCLUDE -ErrorAction SilentlyContinue }
+finally { $env:JULES_SETUP_STATE = $stateSaved; $env:Path = $pathSaved; Remove-Item Env:JULES_SETUP_PATH_EXCLUDE, Env:FAKE_GIT_CLEAN, Env:JL_TEST_KEY, Env:JULES_SETUP_TEST_HTTP -ErrorAction SilentlyContinue }
 foreach ($x in @(@('45', $r45), @('50', $r50), @('50', $r50m))) {
     $t = Test-ProtocolLines $x[1] $x[0]
     $writes = @($x[1].Lines | Where-Object { "$($_.text)" -match $writeVerb -and "$($_.text)" -notmatch $keepWord })
@@ -846,9 +926,9 @@ foreach ($x in @(@('45', $r45), @('50', $r50), @('50', $r50m))) {
     Assert ($t.Ok -and $writes.Count -ge 1 -and $notChange.Count -eq 0) "step $($x[0]) for real: every write is a change line with its undo or kept ($($writes.Count) writes; $($t.Detail)$(if ($notChange.Count) { '; not a change: ' + (@($notChange | ForEach-Object { $_.text }) -join ' / ') }))"
 }
 $c45 = @($r45.Lines | Where-Object { $_.kind -eq 'change' })
-Assert ((Test-Path -LiteralPath $rrCfg) -and @($c45 | Where-Object { $_.id -eq 'jules-local-konfiguration' -and $_.undo -like '45-*-Uninstall' }).Count -eq 1 -and @($c45 | Where-Object { $_.id -eq 'glow' -and $_.undo }).Count -eq 1) "step 45 for real: its configuration file and glow are change lines ($(@($c45 | ForEach-Object { "$($_.id): $($_.text)" }) -join ' / '))"
+Assert ($written -contains $rrCfg -and @($c45 | Where-Object { $_.id -eq 'jules-local-konfiguration' -and $_.undo -like '45-*-Uninstall' }).Count -eq 1 -and @($c45 | Where-Object { $_.id -eq 'glow' -and $_.undo }).Count -eq 1) "step 45 for real: its configuration file and glow are change lines ($(@($c45 | ForEach-Object { "$($_.id): $($_.text)" }) -join ' / '))"
 $c50 = @($r50.Lines | Where-Object { $_.kind -eq 'change' })
-Assert ((Test-Path -LiteralPath (Join-Path $rrVault '.mcp.json')) -and @($c50 | Where-Object { $_.id -eq 'js-mcp' }).Count -eq 1 -and @($c50 | Where-Object { $_.id -eq 'jules-local' }).Count -eq 1 -and @($c50 | Where-Object { $_.id -eq 'jules-local-einstellungen' }).Count -eq 1 -and -not @($c50 | Where-Object { $keptIds['50'] -notcontains $_.id -and $_.undo -ne '50-Set-McpConfig.ps1 -Uninstall' }).Count) "step 50 for real: .mcp.json, its jules-local entry and settings.json are change lines, each undone by -Uninstall ($(@($c50 | ForEach-Object { "$($_.id): $($_.text)" }) -join ' / '))"
+Assert ($written -contains (Join-Path $rrVault '.mcp.json') -and @($c50 | Where-Object { $_.id -eq 'js-mcp' }).Count -eq 1 -and @($c50 | Where-Object { $_.id -eq 'jules-local' }).Count -eq 1 -and @($c50 | Where-Object { $_.id -eq 'jules-local-einstellungen' }).Count -eq 1 -and -not @($c50 | Where-Object { $keptIds['50'] -notcontains $_.id -and $_.undo -ne '50-Set-McpConfig.ps1 -Uninstall' }).Count) "step 50 for real: .mcp.json, its jules-local entry and settings.json are change lines, each undone by -Uninstall ($(@($c50 | ForEach-Object { "$($_.id): $($_.text)" }) -join ' / '))"
 Assert ($r50.Out -notmatch 'claude mcp get') 'control: claude was kept out of the real run, so nothing read or wrote the real Claude configuration'
 # Finding A of the #10 r2 review: the commit into her vault and the Microsoft 365 sign-in are kept change lines (no
 # undo), each planned under -WhatIf on its row. The proof is what the stand-ins saw, not the words of the lines: every
@@ -862,6 +942,38 @@ Assert ($logins -eq 1 -and $signIn.Count -eq 1 -and -not $signIn[0].undo -and @(
 $p50 = @($w50.Lines | Where-Object { $_.kind -eq 'plan' } | ForEach-Object { $_.id }); $p50m = @($w50m.Lines | Where-Object { $_.kind -eq 'plan' } | ForEach-Object { $_.id })
 Assert ($p50 -contains 'js-mcp' -and $p50 -contains 'vault-git' -and $p50m -contains 'ms365' -and $p50m -contains 'ms365-anmeldung' -and $p50m -contains 'vault-git') "step 50 -WhatIf plans the commit into a vault that is a git repository, and the sign-in ($($p50 -join ', ') | $($p50m -join ', '))"
 Assert ($w50.Lines.Count -and $w50m.Lines.Count -and -not @(@($w50.Lines) + @($w50m.Lines) | Where-Object { $_.kind -eq 'change' }).Count) 'control: the -WhatIf runs report no change (a commit they asked for would also break the count of commits above)'
+# Finding G of the #10 r3 review: what git already reports as changed goes with the real run's commit, so -WhatIf plans
+# the commit then too, also when this run writes nothing itself. Control: git reports nothing, nothing is planned.
+$plansOf = { param($run) @($run.Lines | Where-Object { $_.kind -eq 'plan' } | ForEach-Object { $_.id }) }
+$pOpen = & $plansOf $w50open; $pClean = & $plansOf $w50clean
+Assert ($w50open.Code -eq 0 -and "$pOpen" -eq 'vault-git') "step 50 -WhatIf, nothing to write, .mcp.json changed and not committed: the commit is planned ($($pOpen -join ', '))"
+Assert ($w50clean.Code -eq 0 -and $w50clean.Lines.Count -and $pClean.Count -eq 0) "control: with nothing open in git, nothing is planned ($($pClean -join ', '))"
+Assert (@(Get-Content -LiteralPath $gitLog | Where-Object { $_ -match ' status ' -and $_ -notmatch '^--no-optional-locks ' }).Count -eq 0) 'the status git is asked for takes no lock, so -WhatIf changes nothing in her vault'
+# The #10 r1 review's finding 4: the reference holds the ids of her vault and item; it goes into the profile, never into a line
+$idRx = 'op://|0standin'
+Assert ([IO.File]::ReadAllText($rrClientK).Contains("PlatformKeyRef    = 'op://vaultid0standin/itemid0standin/fieldid0standin'")) 'control: step 50 -KeyItem wrote the reference it found into the client profile'
+Assert (@($w50k.Lines | Where-Object { $_.kind -eq 'plan' -and $_.id -eq 'plattform-schluessel' }).Count -eq 1 -and @($r50k.Lines | Where-Object { $_.kind -eq 'change' -and $_.id -eq 'plattform-schluessel' -and -not $_.undo }).Count -eq 1 -and (Test-ProtocolLines $r50k '50').Ok -and $w50k.Out -notmatch $idRx -and $r50k.Out -notmatch $idRx) "step 50 -KeyItem names neither the reference nor an id nor the value, planned or for real ($(@($r50k.Lines | Where-Object { $_.id -eq 'plattform-schluessel' } | ForEach-Object { $_.text }) -join ' / '))"
+# Finding H: step 00's record is a file she keeps, so a change without an undo
+$t00 = Test-ProtocolLines $r00 '00'
+Assert ((Test-Path -LiteralPath (Join-Path $rr 'preflight.json')) -and $t00.Ok -and @($r00.Lines | Where-Object { $_.id -eq 'bestandesaufnahme' -and $_.kind -eq 'change' -and $_.args.path -eq (Join-Path $rr 'preflight.json') }).Count -eq 1) "step 00 for real: its record is a kept change line ($($t00.Detail))"
+# Finding J: the second download keeps the first on record, and -Uninstall removes both folders
+$dlDetail = @($chRuns | ForEach-Object { "exit $($_.Code)" }) -join ', '
+Assert ($chRuns.Count -eq 2 -and @($chRuns | Where-Object { -not (Test-ProtocolLines $_ '45').Ok }).Count -eq 0 -and $dlFolders.Count -eq 2 -and "$($dlState.path)" -ne "$(@($dlState.earlier)[0])" -and @(@($dlState.path) + @($dlState.earlier) | Where-Object { $dlFolders -contains $_ }).Count -eq 2) "step 45 -Channel twice: two folders, both on record ($dlDetail; $($dlFolders.Count) folders; path $(Split-Path "$($dlState.path)" -Leaf), earlier $(@($dlState.earlier | ForEach-Object { Split-Path $_ -Leaf }) -join ', '))"
+Assert (@($dlFolders | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 0 -and @($u45.Lines | Where-Object { "$($_.id)" -like 'jules-local-download*' -and $_.kind -eq 'change' } | ForEach-Object { $_.id } | Sort-Object -Unique).Count -eq 2) "step 45 -Uninstall removes both, each on its own row ($(@($u45.Lines | Where-Object { "$($_.id)" -like 'jules-local-download*' } | ForEach-Object { "$($_.kind) $($_.id)" }) -join ', '))"
+# Finding H: what -Uninstall removes or restores is a change line without an undo. The proof is the disk and what the
+# stand-ins were asked for; the state it leaves names nothing of these any more.
+$ids50 = @('js-mcp', 'jules-local', 'jules-local-einstellungen', 'ms365', 'ms365-server', 'ms365-webfetch'); $ids45 = @('glow', 'jules-local', 'jules-local-konfiguration')
+foreach ($x in @(@('50', $u50, $ids50), @('45', $u45, $ids45))) {
+    $t = Test-ProtocolLines $x[1] $x[0]
+    $got = @($x[1].Lines | Where-Object { $_.kind -eq 'change' } | ForEach-Object { $_.id })
+    $want = $x[2]
+    Assert ($x[1].Code -eq 0 -and $t.Ok -and @($want | Where-Object { $got -notcontains $_ }).Count -eq 0) "step $($x[0]) -Uninstall for real: each removal is a change line without an undo ($($got -join ', '); $($t.Detail))"
+}
+$settingsNow = Get-Content -Raw -LiteralPath (Join-Path $rrVault '.claude\settings.json') | ConvertFrom-Json
+$gone = @((Join-Path $rrVault '.mcp.json'), $rrCfg, (Join-Path $rrMcp 'ms365') | Where-Object { Test-Path -LiteralPath $_ })
+$uvAsked = @(Get-Content -LiteralPath $uvLog -ErrorAction SilentlyContinue | Where-Object { $_ -match ' tool ' }); $wgAsked = @(Get-Content -LiteralPath (Join-Path $rr 'winget-args.txt') | Where-Object { $_ -match '^uninstall ' })
+Assert ($gone.Count -eq 0 -and "$($settingsNow.permissions.allow)" -eq 'Read WebFetch' -and -not $settingsNow.PSObject.Properties['enabledMcpjsonServers']) "control: the files are gone and settings.json is as it was (left: $($gone -join ', '))"
+Assert ($uvAsked.Count -eq 1 -and $uvAsked[0] -match 'tool uninstall jules-local' -and $uvAsked[0].StartsWith((Join-Path $rr 'uv-tools')) -and $wgAsked.Count -eq 1 -and $wgAsked[0] -match 'charmbracelet\.glow') "control: uv and winget were asked to uninstall once each, uv in the sandbox ($($uvAsked -join ' / ') | $($wgAsked -join ' / '))"
 # -WhatIf plans what the real run writes: the configuration file, and glow, with and without -Channel
 # (glow is hidden, as in the real runs, so the glow plan is asserted on every machine, this one included)
 try {
@@ -887,7 +999,7 @@ foreach ($d in @(@('ours', $dlOk), @('odd', $dlOdd))) {
     try { $env:JULES_SETUP_STATE = $sf; $uRuns[$d[0]] = Invoke-EngineStep '45-Install-JulesLocal.ps1' @('-Client', $rrClient, '-Report', 'json', '-Uninstall', '-BinDir', $rrBin, '-VaultParent', $rrParent) }
     finally { $env:JULES_SETUP_STATE = $stateSaved }
 }
-Assert (-not (Test-Path -LiteralPath $dlOk) -and $uRuns['ours'].Code -eq 0 -and @($uRuns['ours'].Lines | Where-Object { $_.id -eq 'jules-local-download' -and $_.kind -eq 'check' -and -not $_.undo }).Count -eq 1) "step 45 -Uninstall: the download folder it unpacked is removed ($(@($uRuns['ours'].Lines | Where-Object { $_.id -eq 'jules-local-download' } | ForEach-Object { $_.text }) -join ' / '))"
+Assert (-not (Test-Path -LiteralPath $dlOk) -and $uRuns['ours'].Code -eq 0 -and @($uRuns['ours'].Lines | Where-Object { $_.id -eq 'jules-local-download' -and $_.kind -eq 'change' -and -not $_.undo }).Count -eq 1 -and (Test-ProtocolLines $uRuns['ours'] '45').Ok) "step 45 -Uninstall: the download folder it unpacked is removed ($(@($uRuns['ours'].Lines | Where-Object { $_.id -eq 'jules-local-download' } | ForEach-Object { $_.text }) -join ' / '))"
 Assert ((Test-Path -LiteralPath (Join-Path $dlOdd 'keep.txt')) -and @($uRuns['odd'].Lines | Where-Object { $_.id -eq 'jules-local-download' -and $_.kind -eq 'note' }).Count -eq 1) 'deny: a download path in the state that -Channel did not name stays'
 # finding 1 of the #10 review: machine scope refuses -RemoveSigning and names no CurrentUser store; user scope does not refuse it
 $rs = Invoke-EngineStep '10-Prepare-Windows.ps1' @('-Report', 'json', '-Scope', 'Machine', '-TargetUserSid', $me, '-TargetProfile', $env:USERPROFILE, '-Uninstall', '-RemoveSigning', '-WhatIf')
@@ -909,7 +1021,7 @@ $sp = & $exe -NoProfile -ExecutionPolicy Bypass -Command {
 } -args $repo, $me, $env:USERPROFILE
 Assert ($sp.Machine -like "$env:ProgramData\*" -and $sp.Machine -notlike "$env:LOCALAPPDATA*" -and $sp.User -like "$env:LOCALAPPDATA\*") "Get-StatePath: machine scope $($sp.Machine), user scope $($sp.User)"
 $rsU = Invoke-EngineStep '10-Prepare-Windows.ps1' @('-Client', $client, '-Report', 'json', '-Uninstall', '-RemoveSigning', '-WhatIf')
-Assert (-not @($rsU.Lines | Where-Object { $_.id -eq 'signatur' -and $_.kind -eq 'miss' }).Count) "permit: in user scope -RemoveSigning is not refused (exit $($rsU.Code))"
+Assert (-not @($rsU.Lines | Where-Object { $_.id -eq 'signatur' -and $_.kind -eq 'miss' }).Count -and (Test-ProtocolLines $rsU '10').Ok) "permit: in user scope -RemoveSigning is not refused (exit $($rsU.Code))"
 
 # ---------------------------------------------------------------- 1g. the elevated phase finds no program through a user's folders
 # The program starts machine-scope steps with JULES_ENGINE_MACHINE (internal/elevate). Then the PATH refresh leaves the
