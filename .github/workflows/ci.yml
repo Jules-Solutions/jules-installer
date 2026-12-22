@@ -21,10 +21,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
         with:
           go-version: "1.26"
           cache: true
@@ -53,7 +53,7 @@ jobs:
     name: Windows engine parse (PowerShell 5.1 and 7)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Test-Parse in Windows PowerShell 5.1
         shell: powershell
@@ -71,10 +71,10 @@ jobs:
     name: Cross-compile matrix (smoke)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
         with:
           go-version: "1.26"
           cache: true
@@ -105,3 +105,65 @@ jobs:
             env CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH"               go build -tags desktop,production -ldflags="-s -w -H windowsgui" -o "$OUT" ./cmd/gi-preview
             ls -la "$OUT"
           done
+
+  release-snapshot:
+    # The release config as a tag would run it, minus publishing: same pinned
+    # GoReleaser, same config. The files a release uploads must keep the
+    # names of v0.4.0 (six archives + checksums.txt), only the version differs.
+    name: Release snapshot (same asset names as v0.4.0)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: goreleaser check
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a  # v6.4.0
+        with:
+          distribution: goreleaser
+          version: "v2.20.6"  # the same as release.yml
+          args: check
+
+      - name: goreleaser release --snapshot
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a  # v6.4.0
+        with:
+          distribution: goreleaser
+          version: "v2.20.6"  # the same as release.yml
+          args: release --snapshot --clean --skip=publish
+
+      - name: Compare asset names with v0.4.0
+        run: |
+          set -euo pipefail
+          # The v0.4.0 release assets, version replaced by VERSION.
+          cat > expected.txt <<'NAMES'
+          checksums.txt
+          jules-setup_VERSION_darwin_amd64.tar.gz
+          jules-setup_VERSION_darwin_arm64.tar.gz
+          jules-setup_VERSION_linux_amd64.tar.gz
+          jules-setup_VERSION_linux_arm64.tar.gz
+          jules-setup_VERSION_windows_amd64.zip
+          jules-setup_VERSION_windows_arm64.zip
+          NAMES
+          sed -i 's/^ *//' expected.txt
+          # Every top-level file in dist/ except GoReleaser's own metadata.
+          find dist -maxdepth 1 -type f \
+            ! -name artifacts.json ! -name metadata.json ! -name config.yaml \
+            -printf '%f\n' | LC_ALL=C sort > produced.txt
+          # The snapshot version (e.g. 0.4.1-SNAPSHOT-abc1234) becomes VERSION.
+          sed -E 's/^jules-setup_[0-9]+\.[0-9]+\.[0-9]+-SNAPSHOT-[0-9a-f]+_/jules-setup_VERSION_/' produced.txt > normalized.txt
+          # checksums.txt must name exactly the six archives.
+          awk '{print $2}' dist/checksums.txt | LC_ALL=C sort > summed.txt
+          grep -v '^checksums.txt$' produced.txt > archives.txt
+          echo "--- produced"; cat produced.txt
+          LC_ALL=C sort -o expected.txt expected.txt
+          diff -u expected.txt normalized.txt
+          diff -u archives.txt summed.txt
+          echo "asset names match v0.4.0"
