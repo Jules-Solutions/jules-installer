@@ -61,6 +61,7 @@ const (
 	keyEntfernenFrage i18n.Key = "gate.fenster.entfernen_frage"
 	keyEntfernenJa    i18n.Key = "gate.fenster.entfernen_ja"
 	keyEntfernt       i18n.Key = "gate.fenster.entfernt"
+	keyEntferntBleibt i18n.Key = "gate.fenster.entfernt_bleibt"
 	keyEntferntBoot   i18n.Key = "gate.fenster.entfernt_neustart"
 	keyNichtEntfernt  i18n.Key = "gate.fenster.nicht_entfernt"
 	keyAbbrechen      i18n.Key = "common.abbrechen"
@@ -91,8 +92,9 @@ type Model struct {
 	Offset  int    // the Verlauf page's offset, newest first
 	Confirm bool   // "Fernwartung entfernen?" is open
 	LastErr string // the error key of her last request, shown once
-	// Removed: the removal is done. The gate is gone, so the page says so and
-	// offers nothing to click; AtBoot adds that a rest goes at the next boot.
+	// Removed: the removal is done. The gate is gone, so the page says so,
+	// names what stays on the PC and offers nothing to click; AtBoot adds
+	// that a rest goes at the next boot.
 	Removed bool
 	AtBoot  bool
 	// Declined: she cancelled the administrator prompt of the removal, so
@@ -224,6 +226,7 @@ func Build(c *i18n.Catalog, m Model) (gui.ViewModel, error) {
 		vm.Page = PageMain
 		vm.Title = t.k(keyTitel)
 		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockLead, Spans: gui.Rich(t.k(keyEntfernt))})
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockText, Spans: gui.Rich(t.k(keyEntferntBleibt))})
 		if m.AtBoot {
 			vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockText, Spans: gui.Rich(t.k(keyEntferntBoot))})
 		}

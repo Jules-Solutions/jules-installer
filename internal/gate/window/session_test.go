@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,8 +303,18 @@ func TestSessionRemoval(t *testing.T) {
 		if want := "Die Fernwartung ist entfernt. Jules kann sich nicht mehr verbinden. Du kannst dieses Fenster schliessen."; lead(vm) != want {
 			t.Errorf("removed: lead %q, want %q", lead(vm), want)
 		}
-		if got := blockText(vm, gui.BlockText); (got == "Ein kleiner Rest wird beim nächsten Neustart gelöscht. Du musst dafür nichts tun.") != atBoot || (got == "") == atBoot {
-			t.Errorf("removed (at boot %t): text %q", atBoot, got)
+		var texts []string
+		for _, b := range vm.Blocks {
+			if b.Kind == gui.BlockText {
+				texts = append(texts, blockText(gui.ViewModel{Blocks: []gui.Block{b}}, gui.BlockText))
+			}
+		}
+		want := []string{"Auf dem PC bleiben nur das Installationsprogramm mit dem Ergebnis dieser Entfernung, PowerShell 7 und ein SSH-Dienst, der schon vorher da war."}
+		if atBoot {
+			want = append(want, "Ein kleiner Rest wird beim nächsten Neustart gelöscht. Du musst dafür nichts tun.")
+		}
+		if !slices.Equal(texts, want) {
+			t.Errorf("removed (at boot %t): texts %q, want %q", atBoot, texts, want)
 		}
 	}
 	if got := g.cmds(); got != "status" {
@@ -431,5 +442,41 @@ func TestSessionViewFallsBack(t *testing.T) {
 	}
 	if vm.Busy || note(vm) != "Etwas hat nicht geklappt. Ruf Jules an." || primary(vm) != ActNochmals {
 		t.Fatalf("without gate.fenster.zu: busy %t note %q primary %q", vm.Busy, note(vm), primary(vm))
+	}
+}
+
+// When the window closes after a removal, it takes its own folder and her helper's log along; WebView2 lets go of its
+// files a moment later. With the gate still on this PC, or when that cannot be read, nothing is touched.
+func TestCleanUpAfterARemoval(t *testing.T) {
+	folder := func() (base, dir, other string) {
+		base = t.TempDir()
+		dir = filepath.Join(base, "JulesSolutions", "gate")
+		other = filepath.Join(base, "JulesSolutions", "installer", "keep")
+		for _, p := range []string{filepath.Join(dir, "webview", "x"), filepath.Join(dir, "helper.log"), other} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return base, dir, other
+	}
+	there := func(p string) bool { _, err := os.Lstat(p); return err == nil }
+	noWait := func(time.Duration) {}
+	is := func(on bool, err error) func() (bool, error) { return func() (bool, error) { return on, err } }
+
+	base, dir, other := folder()
+	if err := cleanUp(base, is(true, nil), noWait); err != nil || !there(dir) {
+		t.Errorf("the gate is installed: %v, folder there %v", err, there(dir))
+	}
+	if err := cleanUp(base, is(false, errors.New("no answer")), noWait); err == nil || !there(dir) {
+		t.Errorf("whether the gate is installed cannot be read: %v, folder there %v", err, there(dir))
+	}
+	if err := cleanUp(base, is(false, nil), noWait); err != nil || there(dir) || !there(other) {
+		t.Errorf("after the removal: %v, folder there %v, the installer's there %v", err, there(dir), there(other))
+	}
+	if err := cleanUp(base, is(false, nil), noWait); err != nil {
+		t.Errorf("a second time: %v", err)
 	}
 }

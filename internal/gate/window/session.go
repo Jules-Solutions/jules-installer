@@ -240,8 +240,38 @@ func NewHost(s *Session) (*gui.Host, error) {
 	return h, nil
 }
 
+// cleanTries and cleanEvery bound the wait for WebView2's own processes, which
+// end a moment after the window and hold files in its folder until then.
+const (
+	cleanTries = 20
+	cleanEvery = 500 * time.Millisecond
+)
+
+// cleanUp removes what the gate's parts wrote below base (%LOCALAPPDATA%):
+// this window's folder and her helper's log, once the gate is gone from this
+// PC. The elevated removal cannot take the files this window still holds, and
+// leaves them to it. It runs with her rights, and never leaves base.
+func cleanUp(base string, installed func() (bool, error), sleep func(time.Duration)) error {
+	if on, err := installed(); err != nil || on {
+		return err
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := filepath.Join("JulesSolutions", "gate")
+	for i := 1; ; i++ {
+		if err = root.RemoveAll(dir); err == nil || i == cleanTries {
+			return err
+		}
+		sleep(cleanEvery)
+	}
+}
+
 // Main runs "jules-installer gate window", the Start-menu entry «Jules
-// Fernwartung»: it opens her window and blocks until she closes it. It
+// Fernwartung»: it opens her window and blocks until she closes it. After a
+// removal it then takes its own files along (cleanUp). It
 // returns the gate's exit codes; a build without the window exits with
 // gate.ExitUnavailable. Its log lines go to stderr. remove is the elevated
 // removal behind «Fernwartung entfernen».
@@ -266,6 +296,11 @@ func Main(stderr io.Writer, remove RemoveFunc) int {
 	if err := h.Run(); err != nil {
 		lg.Println(err)
 		return gate.ExitUnavailable
+	}
+	if base, err := os.UserCacheDir(); err != nil {
+		lg.Println(err)
+	} else if err := cleanUp(base, gate.ServiceInstalled, time.Sleep); err != nil {
+		lg.Println("clean up:", err)
 	}
 	return gate.ExitOK
 }
