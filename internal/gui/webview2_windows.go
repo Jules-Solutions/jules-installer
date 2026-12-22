@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && production
 
 package gui
 
@@ -7,6 +7,11 @@ import (
 
 	"github.com/wailsapp/go-webview2/webviewloader"
 )
+
+// This file is in the window build alone. go-webview2's init sets four
+// WEBVIEW2_* variables in the process, and every program the installer starts
+// would inherit them; a build without the window has no use for them
+// (TestTerminalBuildLeavesWebView2Out).
 
 // webview2Version reads the WebView2 runtime's version the way Wails'
 // preflight does (wv2installer.Process): go-webview2's loader, which only

@@ -46,6 +46,28 @@ func TestRunWailsRefusesWithoutWebView2(t *testing.T) {
 	}
 }
 
+// TestRunWailsChecksTheRuntimeWailsWouldUse (#15 review, finding 8): a window
+// with a fixed runtime folder is checked against that folder, not against the
+// installed runtime.
+func TestRunWailsChecksTheRuntimeWailsWouldUse(t *testing.T) {
+	cat := catalog(t)
+	for _, win := range []*windows.Options{nil, {}, {WebviewBrowserPath: `C:\fixed`}} {
+		stubWails(t)
+		asked := stubWebView2(t, "131.0.2903.70", nil)
+		*asked = "not asked"
+		if err := runWails(cat.For(i18n.Sie), &options.App{Windows: win}); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if win != nil {
+			want = win.WebviewBrowserPath
+		}
+		if *asked != want {
+			t.Errorf("runtime folder %q: runWails checked %q", want, *asked)
+		}
+	}
+}
+
 // TestRunWailsGivesWailsHerTexts (t23): with a usable WebView2, Wails starts
 // once, with every one of its texts from the catalog in her form of address,
 // and the window's other Windows options kept.

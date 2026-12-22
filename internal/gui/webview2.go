@@ -28,7 +28,8 @@ func (noWebView2) Is(target error) bool { return target == ErrNoWindow }
 // Windows message box: before the first page when WebView2 is missing or too
 // old, and when WebView2 crashes. Wails' own are English
 // (windows.DefaultMessages), so every one comes from the catalog, in her form
-// of address. TestWailsMessagesFromCatalog walks the struct by reflection, so
+// of address. One word stays English: Wails titles the box after a WebView2
+// crash "Error" itself and takes no text for it (winc.Errorf). TestWailsMessagesFromCatalog walks the struct by reflection, so
 // a field a new Wails adds cannot stay English unnoticed.
 func wailsMessages(text i18n.View) (*windows.Messages, error) {
 	if text.Catalog() == nil {

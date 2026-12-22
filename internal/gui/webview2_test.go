@@ -85,6 +85,37 @@ func TestWailsMessagesFromCatalog(t *testing.T) {
 	}
 }
 
+// TestWailsMessagesSheCanMeet (#15 review, finding 4): the three texts this
+// build can show her are the right ones. A swap of two would pass
+// TestWailsMessagesFromCatalog, and she would read the crash text when
+// WebView2 is missing. wv2runtime.error shows ContactAdmin under Error; a
+// crash of WebView2 shows WebView2ProcessCrash.
+func TestWailsMessagesSheCanMeet(t *testing.T) {
+	cat := catalog(t)
+	for _, a := range i18n.Addresses {
+		m, err := wailsMessages(cat.For(a))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			field, got string
+			key        i18n.Key
+		}{
+			{"ContactAdmin", m.ContactAdmin, "fenster.webview2.fehlt"},
+			{"Error", m.Error, "fenster.webview2.fehler_titel"},
+			{"WebView2ProcessCrash", m.WebView2ProcessCrash, "fenster.webview2.abgestuerzt"},
+		} {
+			want, err := cat.For(a).T(c.key, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.got != want {
+				t.Errorf("%s: Messages.%s = %q, want %s = %q", a, c.field, c.got, c.key, want)
+			}
+		}
+	}
+}
+
 // A window built without the catalog gets an error, not Wails' English
 // defaults and not a panic.
 func TestWailsMessagesWithoutCatalog(t *testing.T) {
@@ -152,6 +183,28 @@ func TestMinimumIsWails(t *testing.T) {
 	}
 	if got := string(m[1]); got != minWebView2 {
 		t.Errorf("minWebView2 = %s, Wails' MinimumRuntimeVersion = %s (%s)", minWebView2, got, dir)
+	}
+}
+
+// TestTerminalBuildLeavesWebView2Out (#15 review, finding 9): the installer
+// built without the window does not link go-webview2, whose init sets four
+// WEBVIEW2_* variables that every child process inherits.
+func TestTerminalBuildLeavesWebView2Out(t *testing.T) {
+	const loader = "github.com/wailsapp/go-webview2/webviewloader"
+	linked := func(tags string) bool {
+		for _, p := range strings.Fields(goListWindows(t, tags, "-deps", "../../cmd/jules-setup")) {
+			if p == loader {
+				return true
+			}
+		}
+		return false
+	}
+	// Control: the window build links it, so this probe can see it.
+	if !linked(WindowBuildTags) {
+		t.Fatalf("-tags %s does not link %s: this probe is blind", WindowBuildTags, loader)
+	}
+	if linked("") {
+		t.Errorf("the build without the window links %s", loader)
 	}
 }
 
