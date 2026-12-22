@@ -105,3 +105,26 @@ func TestUVInstallCommand(t *testing.T) {
 		t.Errorf("linux: %s %v", name, args)
 	}
 }
+
+// No check offers to make an SSH key: nothing in the install uses one it makes.
+func TestSSHKeysAreNotInstallable(t *testing.T) {
+	for _, tier := range []string{"", "tier1", "tier2"} {
+		if (Check{Name: "SSH Keys", Status: StatusWarn}).InstallableForTier(tier) {
+			t.Errorf("tier %q: the SSH Keys check offers an install", tier)
+		}
+	}
+}
+
+// With no key, the check says so without telling the user to make one.
+func TestCheckSSHWithoutKeys(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	c := CheckSSH()
+	if c.Status != StatusWarn {
+		t.Errorf("status = %q, want warn", c.Status)
+	}
+	if strings.Contains(c.Detail, "ssh-keygen") || strings.Contains(c.Detail, "needed") {
+		t.Errorf("detail %q still asks for a key", c.Detail)
+	}
+}

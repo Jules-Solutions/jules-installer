@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -156,7 +157,7 @@ func LoadConfig() (Config, error) {
 }
 
 // SaveConfig writes cfg to disk, creating the config directory if needed.
-func SaveConfig(cfg Config) error {
+func SaveConfig(cfg Config) (err error) {
 	dir, err := ConfigDir()
 	if err != nil {
 		return err
@@ -171,18 +172,40 @@ func SaveConfig(cfg Config) error {
 		return err
 	}
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	// A temporary file with mode 0600, renamed over config.toml: the file holding the key is readable only by its
+	// owner even when an older config.toml had a wider mode (a write keeps an existing file's mode), and a failed
+	// write leaves the old file whole.
+	f, err := os.CreateTemp(dir, ".config.toml-*")
 	if err != nil {
 		return fmt.Errorf("opening config file for write: %w", err)
 	}
-	defer f.Close()
-
-	if err := toml.NewEncoder(f).Encode(cfg); err != nil {
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if err = f.Chmod(0o600); err != nil {
+		return fmt.Errorf("setting config file mode: %w", err)
+	}
+	if err = encodeConfig(f, cfg); err != nil {
 		return fmt.Errorf("encoding config: %w", err)
 	}
-
+	if err = f.Sync(); err != nil {
+		return fmt.Errorf("writing config file: %w", err)
+	}
+	if err = f.Close(); err != nil {
+		return fmt.Errorf("writing config file: %w", err)
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("replacing config file: %w", err)
+	}
 	return nil
 }
+
+// encodeConfig writes cfg as TOML; a test swaps it to make a write fail.
+var encodeConfig = func(w io.Writer, cfg Config) error { return toml.NewEncoder(w).Encode(cfg) }
 
 // DefaultConfig returns a Config with sensible defaults.
 // Tier is intentionally left empty — the installer must force the user to pick

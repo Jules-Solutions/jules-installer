@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -196,7 +195,6 @@ var installers = map[string]func() error{
 	"Node.js":     installNode,
 	"Claude Code": installClaude,
 	"Editors":     installEditors,
-	"SSH Keys":    installSSHKeys,
 }
 
 // --- Platform install helpers ---
@@ -376,20 +374,4 @@ func installEditors() error {
 		return fmt.Errorf("install Obsidian: https://obsidian.md — VS Code: https://code.visualstudio.com")
 	}
 	return lastErr
-}
-
-func installSSHKeys() error {
-	// Generate an ed25519 key with no passphrase (user can add one later).
-	if !hasCommand("ssh-keygen") {
-		return fmt.Errorf("ssh-keygen not found — install OpenSSH")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return runInstallCmd("ssh-keygen", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, "id_ed25519"))
 }
