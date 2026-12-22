@@ -53,3 +53,6 @@ func lookIn(name, path string) (string, error) {
 	}
 	return "", fmt.Errorf("proc: %s is not on the PATH: %w", name, exec.ErrNotFound)
 }
+
+// LookPath finds the program name in the PATH as it is now (CurrentPath), as Fresh does before it runs one.
+func LookPath(name string) (string, error) { return lookIn(name, CurrentPath()) }

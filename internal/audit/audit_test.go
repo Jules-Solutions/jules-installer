@@ -1,7 +1,10 @@
 // Package audit tests for the tier-aware severity + install filters.
 package audit
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCheck_StatusForTier(t *testing.T) {
 	cases := []struct {
@@ -85,5 +88,17 @@ func TestCountInstallableForTier(t *testing.T) {
 	}
 	if got := CountInstallableForTier(checks, "tier2"); got != 1 {
 		t.Errorf("Tier 2 installable count = %d, want 1 (only Claude Code)", got)
+	}
+}
+
+// uv's installer throws under the execution policy of a new Windows PC (Restricted) unless its process bypasses it.
+func TestUVInstallCommand(t *testing.T) {
+	name, args := uvInstallCommand("windows")
+	line := strings.Join(args, " ")
+	if name != "powershell" || !strings.Contains(line, "-ExecutionPolicy Bypass") || !strings.Contains(line, "https://astral.sh/uv/install.ps1") {
+		t.Errorf("windows: %s %s", name, line)
+	}
+	if name, args := uvInstallCommand("linux"); name != "sh" || !strings.Contains(strings.Join(args, " "), "https://astral.sh/uv/install.sh") {
+		t.Errorf("linux: %s %v", name, args)
 	}
 }

@@ -7,7 +7,6 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/audit"
 	"github.com/Jules-Solutions/jules-installer/internal/config"
-	"github.com/Jules-Solutions/jules-installer/internal/setup"
 )
 
 // renderTier renders the Tier 1 vs Tier 2 picker screen shown right after Welcome.
@@ -425,7 +424,7 @@ func renderSetup(m Model) string {
 		sb.WriteString("  " + mutedStyle.Render("Adds a second MCP server (stdio bridge to jules-local) so Claude Code can"))
 		sb.WriteString("\n  " + mutedStyle.Render("run exec, file, terminal_spawn, and git operations against your machine."))
 		sb.WriteString("\n\n")
-		sb.WriteString("  " + mutedStyle.Render("Default: No. Most users don't need this and remote SSE covers the common case."))
+		sb.WriteString("  " + mutedStyle.Render("Default: No. Most users don't need this and the remote server covers the common case."))
 		sb.WriteString("\n  " + mutedStyle.Render("Power users who want a CC → local-machine bridge should pick Yes."))
 		sb.WriteString("\n\n")
 		if m.setupLocalToolsMCP {
@@ -478,17 +477,29 @@ func renderDownload(m Model) string {
 
 // renderConfig renders the config writing screen.
 func renderConfig(m Model) string {
-	_ = m
 	return "\n" + titleStyle.Render("  Writing Configuration") + "\n\n" +
-		SpinnerWithMessage(0, "Writing config files…") + "\n"
+		"  " + SpinnerWithMessage(m.spinnerFrame, "Installing jules-local and writing config files. This can take a few minutes…") + "\n"
 }
 
 // renderDone renders the completion screen with an honest, tier-aware summary.
 func renderDone(m Model) string {
 	var sb strings.Builder
 	sb.WriteString("\n")
-	sb.WriteString(successStyle.Render("  ✓ Setup Complete"))
+	problems := m.problems()
+	if len(problems) == 0 {
+		sb.WriteString(successStyle.Render("  ✓ Setup Complete"))
+	} else {
+		sb.WriteString(errorStyle.Render("  ✗ Setup incomplete"))
+	}
 	sb.WriteString("\n\n")
+	for _, p := range problems {
+		sb.WriteString("  " + errorStyle.Render("✗") + " " + bodyStyle.Render(p))
+		sb.WriteString("\n")
+	}
+	if len(problems) > 0 {
+		sb.WriteString("    " + mutedStyle.Render("Run the installer again to retry. What worked stays."))
+		sb.WriteString("\n\n")
+	}
 
 	// Tier indicator — makes it crystal clear to the user which path ran.
 	tierLabel := "Full install (Tier 1)"
@@ -545,15 +556,14 @@ func renderDone(m Model) string {
 			sb.WriteString("\n")
 		}
 
-		// jules-local install status (Tier 1 only).
-		if m.installLocalErr != nil {
-			sb.WriteString("  " + warningStyle.Render("⚠") + " " + bodyStyle.Render("jules-local not installed: "+m.installLocalErr.Error()))
+		// jules-local install status (Tier 1 only); a failure is listed at the top.
+		if m.installLocalErr == nil && m.installedLocal.Version != "" {
+			sb.WriteString("  " + successStyle.Render("✓") + " " + bodyStyle.Render("jules-local installed ("+m.installedLocal.Version+")"))
 			sb.WriteString("\n")
-			sb.WriteString("    " + mutedStyle.Render("Install manually: uv tool install git+https://github.com/Jules-Solutions/jules-local.git"))
-			sb.WriteString("\n")
-		} else if setup.JulesLocalVersion() != "" {
-			sb.WriteString("  " + successStyle.Render("✓") + " " + bodyStyle.Render("jules-local installed ("+setup.JulesLocalVersion()+")"))
-			sb.WriteString("\n")
+			if m.installedLocal.Note != "" {
+				sb.WriteString("    " + mutedStyle.Render(m.installedLocal.Note))
+				sb.WriteString("\n")
+			}
 		}
 	}
 	sb.WriteString("\n")

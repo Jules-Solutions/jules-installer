@@ -258,25 +258,37 @@ func installPython() error {
 		if err := runInstallCmd("winget", "install", "--id", "Python.Python.3.13", "-e", "--accept-source-agreements", "--accept-package-agreements"); err != nil {
 			return err
 		}
-		// Install uv
-		return runInstallCmd("powershell", "-Command", "irm https://astral.sh/uv/install.ps1 | iex")
+		return InstallUV()
 	case "darwin":
 		if hasCommand("brew") {
 			if err := runInstallCmd("brew", "install", "python"); err != nil {
 				return err
 			}
 		}
-		// Install uv via curl
-		return runInstallCmd("sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh")
+		return InstallUV()
 	default:
 		if hasCommand("apt-get") {
 			if err := runInstallCmd("sudo", "apt-get", "install", "-y", "python3", "python3-pip"); err != nil {
 				return err
 			}
 		}
-		// Install uv
-		return runInstallCmd("sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh")
+		return InstallUV()
 	}
+}
+
+// InstallUV installs uv for the current user with its own installer (docs.astral.sh/uv).
+func InstallUV() error {
+	name, args := uvInstallCommand(runtime.GOOS)
+	return runInstallCmd(name, args...)
+}
+
+// uvInstallCommand: on Windows the installer refuses to run under the execution policy a new PC has (Restricted), so
+// this one process bypasses it, as uv's documentation does. The PC's policy does not change.
+func uvInstallCommand(goos string) (string, []string) {
+	if goos == "windows" {
+		return "powershell", []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://astral.sh/uv/install.ps1 | iex"}
+	}
+	return "sh", []string{"-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"}
 }
 
 func installNode() error {

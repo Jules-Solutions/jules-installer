@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,16 +12,49 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// The platform's addresses. Every writer and every request takes them from here.
+const (
+	// MCPURL is the remote MCP endpoint, a streamable HTTP server ("type": "http" in an MCP entry). The trailing
+	// slash is part of it: without it the server answers with a redirect, and a request that carries a key follows none.
+	MCPURL = "https://mcp.jules.solutions/mcp/"
+	// APIURL is jules-api.
+	APIURL = "https://api.jules.solutions"
+	// AuthURL is the sign-in service.
+	AuthURL = "https://auth.jules.solutions"
+)
+
+// mcpHost is the host whose retired addresses EffectiveMCPURL replaces.
+const mcpHost = "mcp.jules.solutions"
+
+// EffectiveMCPURL is the MCP address to write for a stored one. Empty gives MCPURL. An address on our own host that
+// serves no MCP client (/sse, /mcp without its slash, the bare host, any of them over http) gives MCPURL too: v0.4.0
+// and earlier saved /sse in config.toml, and it answers 404. Any other address was set by the user and stays.
+func EffectiveMCPURL(stored string) string {
+	stored = strings.TrimSpace(stored)
+	if stored == "" {
+		return MCPURL
+	}
+	u, err := url.Parse(stored)
+	if err != nil || !strings.EqualFold(u.Host, mcpHost) || u.RawQuery != "" || u.User != nil {
+		return stored
+	}
+	switch strings.Trim(u.Path, "/") {
+	case "", "sse", "mcp":
+		return MCPURL
+	}
+	return stored
+}
+
 // Tier identifies which onboarding path the user picked.
 //
 //   - TierFull (tier1): local vault + jules-local CLI installed + .mcp.json in vault root
-//   - TierRemote (tier2): remote MCP only, no vault, .mcp.json in user-global CC config
+//   - TierRemote (tier2): remote MCP only, no vault, the entry in Claude Code's user config
 type Tier string
 
 const (
 	// TierFull is the full local install: vault scaffold/clone + jules-local + vault-root .mcp.json.
 	TierFull Tier = "tier1"
-	// TierRemote is the MCP-only remote install: just writes a CC-global .mcp.json pointing at the SSE endpoint.
+	// TierRemote is the MCP-only remote install: it writes the remote server into Claude Code's user config.
 	TierRemote Tier = "tier2"
 )
 
@@ -40,8 +74,8 @@ type AuthConfig struct {
 	APIKey  string `toml:"api_key"`
 	APIURL  string `toml:"api_url"`
 	AuthURL string `toml:"auth_url"`
-	// MCPURL is the remote MCP SSE endpoint (e.g. "https://mcp.jules.solutions/sse").
-	// Stored in config so re-runs know where to point generated .mcp.json files.
+	// MCPURL is the remote MCP endpoint (the constant MCPURL unless the user set another).
+	// Stored in config so re-runs know where to point generated MCP entries.
 	MCPURL string `toml:"mcp_url"`
 }
 
@@ -58,7 +92,7 @@ type LocalConfig struct {
 	MCPPath string `toml:"mcp_path"`
 	// LocalToolsMCP, when true on Tier 1, adds a second "jules-local" MCP server
 	// (stdio bridge to the installed jules-local CLI) to .mcp.json alongside the
-	// remote "jules" SSE entry. Exposes local-only tools — exec_manage,
+	// remote "jules" entry. Exposes local-only tools — exec_manage,
 	// file_manage, terminal_spawn, git_manage — to Claude Code. Default false
 	// matches the v0.3.0 ship behaviour. Tier 2 ignores this field.
 	LocalToolsMCP bool `toml:"local_tools_mcp"`
@@ -111,6 +145,10 @@ func LoadConfig() (Config, error) {
 	if _, err := toml.Decode(string(data), &cfg); err != nil {
 		return Config{}, fmt.Errorf("parsing config file: %w", err)
 	}
+	// A retired address heals on read, so every reader works with the live one and the next save stores it.
+	if cfg.Auth.MCPURL != "" {
+		cfg.Auth.MCPURL = EffectiveMCPURL(cfg.Auth.MCPURL)
+	}
 
 	return cfg, nil
 }
@@ -150,9 +188,9 @@ func SaveConfig(cfg Config) error {
 func DefaultConfig() Config {
 	return Config{
 		Auth: AuthConfig{
-			APIURL:  "https://api.jules.solutions",
-			AuthURL: "https://auth.jules.solutions",
-			MCPURL:  "https://mcp.jules.solutions/sse",
+			APIURL:  APIURL,
+			AuthURL: AuthURL,
+			MCPURL:  MCPURL,
 		},
 		Local: LocalConfig{
 			VaultPath: DefaultVaultPath(),

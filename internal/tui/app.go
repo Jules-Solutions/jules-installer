@@ -105,6 +105,15 @@ type vaultDownloadMsg struct {
 	err    error
 }
 
+// tier1DoneMsg is sent when the Tier 1 tail has run: jules-local installed and
+// the MCP config written, or the reasons why not.
+type tier1DoneMsg struct {
+	local    setup.LocalInstall
+	localErr error
+	mcpPath  string
+	mcpErr   error
+}
+
 // launchDoneMsg is sent after the Claude Code launch attempt completes.
 type launchDoneMsg struct {
 	err error
@@ -189,8 +198,12 @@ type Model struct {
 	// Non-nil when the installer hits a fatal error.
 	err error
 
-	// jules-local install result.
+	// jules-local install result (Tier 1).
+	installedLocal  setup.LocalInstall
 	installLocalErr error
+
+	// Why the Tier 1 MCP config was not written, nil when it was.
+	mcpWriteErr error
 
 	// Claude Code launch state (Done screen).
 	launchAttempted bool
@@ -320,9 +333,13 @@ func detectResumeState() resumeState {
 		return resumeFromSetup
 	}
 
-	// Vault exists — check for .mcp.json.
-	mcpPath := filepath.Join(vaultPath, ".mcp.json")
-	if _, err := os.Stat(mcpPath); os.IsNotExist(err) {
+	// Vault exists — check for a .mcp.json Claude Code can use. The one of
+	// v0.4.0 and earlier has a dead address and no type: not done.
+	if !setup.MCPEntryCurrent(filepath.Join(vaultPath, ".mcp.json")) {
+		return resumeFromDownload
+	}
+	// A run whose jules-local install failed is not done either.
+	if !julesLocalInstalled() {
 		return resumeFromDownload
 	}
 
@@ -380,8 +397,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case vaultDownloadMsg:
 		m.vaultDownloadMethod = msg.method
 		m.vaultDownloadErr = msg.err
-		// Auto-advance to config writing, then done.
+		// Auto-advance to jules-local and config writing, then done.
 		return m.writeConfigAndFinish()
+
+	case tier1DoneMsg:
+		m.installedLocal, m.installLocalErr = msg.local, msg.localErr
+		m.mcpPathWritten, m.mcpWriteErr = msg.mcpPath, msg.mcpErr
+		m.state = stateDone
+		return m, nil
 
 	case launchDoneMsg:
 		m.launchAttempted = true
@@ -575,11 +598,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				// vault_path / mcp_path on a re-run.
 				cfg, _ := config.LoadConfig()
 				if cfg.Auth.APIURL == "" {
-					cfg.Auth.APIURL = "https://api.jules.solutions"
+					cfg.Auth.APIURL = config.APIURL
 				}
-				if cfg.Auth.MCPURL == "" {
-					cfg.Auth.MCPURL = "https://mcp.jules.solutions/sse"
-				}
+				cfg.Auth.MCPURL = config.EffectiveMCPURL(cfg.Auth.MCPURL)
 				cfg.Auth.APIKey = m.apiKey
 				cfg.Auth.AuthURL = m.authURL
 				cfg.Local.Tier = m.tier
@@ -701,11 +722,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case stateDownload, stateConfig:
-		// Still stubs — skip through.
+		// The work is running; its message moves the screen on. No key skips
+		// it: the Done screen would claim a setup that has not happened.
 		switch msg.String() {
-		case "enter", " ":
-			m.state++
-			return m, nil
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		}
@@ -890,6 +909,12 @@ func (m Model) confirmRerun() (tea.Model, tea.Cmd) {
 			}
 			m.rerunMessage = fmt.Sprintf("local-tools MCP %s. .mcp.json rewritten.", state)
 			m.rerunMessageErr = false
+			if cfg.Local.LocalToolsMCP {
+				if !julesLocalInstalled() {
+					m.rerunMessage += " jules-local is not installed: choose \"Re-run environment audit\" to install it."
+					m.rerunMessageErr = true
+				}
+			}
 		}
 		return m, nil
 
@@ -1027,7 +1052,7 @@ func (m Model) finishSetup() (tea.Model, tea.Cmd) {
 	cfg, _ := config.LoadConfig()
 	cfg.Auth.APIKey = m.apiKey
 	cfg.Auth.AuthURL = m.authURL
-	cfg.Auth.APIURL = "https://api.jules.solutions"
+	cfg.Auth.APIURL = config.APIURL
 	cfg.Local.VaultPath = vaultPath
 	if err := config.SaveConfig(cfg); err != nil {
 		m.err = fmt.Errorf("saving config: %w", err)
@@ -1046,9 +1071,8 @@ func (m Model) runVaultDownloadCmd(vaultPath string) tea.Cmd {
 	params := setup.ScaffoldParams{
 		APIKey: m.apiKey,
 		// Use the production API URL, not the auth URL (they're different services).
-		APIURL: "https://api.jules.solutions",
-		// /sse suffix required — Claude Code's SSE transport reads the full path.
-		MCPURL: defaultMCPURL(m),
+		APIURL: config.APIURL,
+		MCPURL: storedMCPURL(),
 	}
 	// Derive username/vault name from the vault path.
 	params.VaultName = filepath.Base(vaultPath)
@@ -1064,43 +1088,64 @@ func (m Model) runVaultDownloadCmd(vaultPath string) tea.Cmd {
 	}
 }
 
-// writeConfigAndFinish is the Tier 1 tail: write vault-root .mcp.json, install
-// jules-local CLI, and advance to Done. Tier 2 goes through finishTier2 instead.
+// installJulesLocal is setup.InstallJulesLocal and julesLocalInstalled asks
+// whether its MCP server is there; a test replaces them.
+var (
+	installJulesLocal   = setup.InstallJulesLocal
+	julesLocalInstalled = func() bool { _, ok := setup.JulesLocalMCPCommand(); return ok }
+)
+
+// writeConfigAndFinish is the Tier 1 tail: install jules-local (the platform
+// CLI and its MCP server), write the vault-root .mcp.json, advance to Done.
+// The install downloads for up to minutes, so it runs beside the screen.
+// Tier 2 goes through finishTier2 instead.
 func (m Model) writeConfigAndFinish() (tea.Model, tea.Cmd) {
 	vaultPath := ""
 	if m.setupVaultInput != nil {
 		vaultPath = m.setupVaultInput.Value()
 	}
-
-	// Write .mcp.json (direct SSE, per Q5 decision: unified shape across tiers).
-	// Best-effort — don't block on failure.
-	if m.setupConfigMCP && vaultPath != "" {
-		mcpPath, err := setup.WriteMCPConfigForTier(
-			config.TierFull, vaultPath, m.apiKey, defaultMCPURL(m),
-			setup.MCPWriteOptions{LocalToolsMCP: m.setupLocalToolsMCP},
-		)
-		if err == nil {
-			m.mcpPathWritten = mcpPath
-			_ = persistMCPPathAndLocalTools(mcpPath, m.setupLocalToolsMCP)
+	apiKey, writeMCP, localTools := m.apiKey, m.setupConfigMCP && vaultPath != "", m.setupLocalToolsMCP
+	m.state = stateConfig
+	return m, func() tea.Msg {
+		var msg tier1DoneMsg
+		msg.local, msg.localErr = installJulesLocal(apiKey)
+		// The remote entry does not need jules-local: it is written either way.
+		if writeMCP {
+			msg.mcpPath, msg.mcpErr = setup.WriteMCPConfigForTier(
+				config.TierFull, vaultPath, apiKey, storedMCPURL(),
+				setup.MCPWriteOptions{LocalToolsMCP: localTools, LocalMCPCommand: msg.local.MCPCommand},
+			)
+			if msg.mcpErr == nil {
+				_ = persistMCPPathAndLocalTools(msg.mcpPath, localTools)
+			}
 		}
+		return msg
 	}
-
-	// Install jules-local (the platform CLI: `jules`, `js`, vault ops, playgrounds).
-	// Tier 1's whole value proposition is the full local runtime. No tier gating here.
-	if err := setup.InstallJulesLocal(); err != nil {
-		// Non-fatal: user can install manually later. Log the error.
-		m.installLocalErr = err
-	}
-
-	m.state = stateDone
-	return m, nil
 }
 
-// finishTier2 is the Tier 2 tail: write the user-global .mcp.json (embedded
-// X-API-Key pointing at the remote SSE endpoint) and advance to Done. No vault,
-// no jules-local install.
+// problems are the parts of a Tier 1 setup that failed, for the Done screen.
+func (m Model) problems() []string {
+	var out []string
+	for _, p := range []struct {
+		what string
+		err  error
+	}{
+		{"Vault not set up", m.vaultDownloadErr},
+		{"jules-local not installed", m.installLocalErr},
+		{"MCP config not written", m.mcpWriteErr},
+	} {
+		if p.err != nil {
+			out = append(out, fmt.Sprintf("%s: %v", p.what, p.err))
+		}
+	}
+	return out
+}
+
+// finishTier2 is the Tier 2 tail: write the user-global MCP entry (the remote
+// server with the key as X-API-Key) and advance to Done. No vault, no
+// jules-local install.
 func (m Model) finishTier2() (tea.Model, tea.Cmd) {
-	mcpPath, err := setup.WriteMCPConfigForTier(config.TierRemote, "", m.apiKey, defaultMCPURL(m))
+	mcpPath, err := setup.WriteMCPConfigForTier(config.TierRemote, "", m.apiKey, storedMCPURL())
 	if err != nil {
 		m.err = fmt.Errorf("writing MCP config: %w", err)
 		m.state = stateError
@@ -1115,14 +1160,10 @@ func (m Model) finishTier2() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// defaultMCPURL resolves the MCP SSE URL from config (falling back to the
-// canonical production endpoint).
-func defaultMCPURL(m Model) string {
+// storedMCPURL is the MCP address of config.toml, or the platform's.
+func storedMCPURL() string {
 	cfg, _ := config.LoadConfig()
-	if cfg.Auth.MCPURL != "" {
-		return cfg.Auth.MCPURL
-	}
-	return "https://mcp.jules.solutions/sse"
+	return config.EffectiveMCPURL(cfg.Auth.MCPURL)
 }
 
 // persistMCPPath records the written MCP path in config.toml so re-runs can
@@ -1157,12 +1198,8 @@ func (m Model) rewriteMCPFromConfig() error {
 	if cfg.Auth.APIKey == "" {
 		return fmt.Errorf("no API key in config — run installer to authenticate")
 	}
-	mcpURL := cfg.Auth.MCPURL
-	if mcpURL == "" {
-		mcpURL = "https://mcp.jules.solutions/sse"
-	}
 	_, err = setup.WriteMCPConfigForTier(
-		cfg.Local.Tier, cfg.Local.VaultPath, cfg.Auth.APIKey, mcpURL,
+		cfg.Local.Tier, cfg.Local.VaultPath, cfg.Auth.APIKey, cfg.Auth.MCPURL,
 		setup.MCPWriteOptions{LocalToolsMCP: cfg.Local.LocalToolsMCP},
 	)
 	return err

@@ -47,7 +47,7 @@ func TestConfigRoundTrip(t *testing.T) {
 			APIKey:  "dck_test_12345",
 			APIURL:  "https://api.example.test",
 			AuthURL: "https://auth.example.test",
-			MCPURL:  "https://mcp.example.test/sse",
+			MCPURL:  "https://mcp.example.test/sse", // not our host: the user's own address, it stays
 		},
 		Local: LocalConfig{
 			Tier:      TierRemote,
@@ -160,5 +160,48 @@ func TestLocalToolsMCP_RoundTrip(t *testing.T) {
 	}
 	if !reloaded.Local.LocalToolsMCP {
 		t.Error("local_tools_mcp did not survive TOML round-trip")
+	}
+}
+
+func TestEffectiveMCPURL(t *testing.T) {
+	if MCPURL != "https://mcp.jules.solutions/mcp/" {
+		t.Fatalf("MCPURL = %q; the platform serves MCP at /mcp/, with the slash", MCPURL)
+	}
+	// Ours and retired, or empty: the live address.
+	for _, stored := range []string{
+		"", "  ", MCPURL,
+		"https://mcp.jules.solutions/sse", "https://mcp.jules.solutions/sse/", "http://mcp.jules.solutions/sse",
+		"https://mcp.jules.solutions/mcp", "http://mcp.jules.solutions/mcp/", "https://MCP.jules.solutions/sse",
+		"https://mcp.jules.solutions", "https://mcp.jules.solutions/",
+	} {
+		if got := EffectiveMCPURL(stored); got != MCPURL {
+			t.Errorf("EffectiveMCPURL(%q) = %q, want %q", stored, got, MCPURL)
+		}
+	}
+	// Anything else was set by the user: it stays, a /sse of his own server too.
+	for _, stored := range []string{
+		"https://mcp.example.test/sse", "http://127.0.0.1:8765/mcp/", "https://mcp.jules.solutions:8443/sse",
+		"https://mcp.jules.solutions/other", "https://mcp.jules.solutions.example.test/sse", "https://mcp.jules.solutions/mcp/?x=1",
+	} {
+		if got := EffectiveMCPURL(stored); got != stored {
+			t.Errorf("EffectiveMCPURL(%q) = %q, want it unchanged", stored, got)
+		}
+	}
+}
+
+// v0.4.0 saved the retired address in config.toml: a re-run reads the live one, and the next save stores it.
+func TestLoadConfigHealsTheRetiredAddress(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("HOME", dir)
+	cfg := DefaultConfig()
+	cfg.Auth.MCPURL = "https://mcp.jules.solutions/sse"
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadConfig()
+	if err != nil || got.Auth.MCPURL != MCPURL {
+		t.Fatalf("loaded %q, %v; want %s", got.Auth.MCPURL, err, MCPURL)
 	}
 }

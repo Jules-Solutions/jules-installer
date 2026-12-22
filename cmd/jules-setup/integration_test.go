@@ -25,6 +25,8 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Jules-Solutions/jules-installer/internal/config"
 )
 
 // buildBinary compiles jules-setup into a temp dir and returns the absolute
@@ -101,7 +103,8 @@ func withIsolatedHome(t *testing.T) (string, []string) {
 
 // seedConfig writes a realistic config.toml under home/.config/jules/
 // matching the given template. Caller supplies tier + api_key; other fields
-// are filled with sensible defaults.
+// are filled with what v0.4.0 saved, its retired MCP address included: the
+// binary has to write the live one.
 func seedConfig(t *testing.T, home, tier, apiKey string) string {
 	t.Helper()
 	cfgDir := filepath.Join(home, ".config", "jules")
@@ -161,6 +164,7 @@ func TestIntegration_Tier2_Headless(t *testing.T) {
 	}
 	var parsed struct {
 		MCPServers map[string]struct {
+			Type    string            `json:"type"`
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers"`
 		} `json:"mcpServers"`
@@ -173,6 +177,9 @@ func TestIntegration_Tier2_Headless(t *testing.T) {
 	}
 	if parsed.MCPServers["jules"].Headers["X-API-Key"] != "dck_integration_tier2" {
 		t.Errorf("Tier 2 X-API-Key mismatch; got %v", parsed.MCPServers["jules"].Headers)
+	}
+	if e := parsed.MCPServers["jules"]; e.Type != "http" || e.URL != config.MCPURL {
+		t.Errorf("Tier 2 entry = type %q, url %q; want http, %s", e.Type, e.URL, config.MCPURL)
 	}
 }
 

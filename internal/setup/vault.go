@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Jules-Solutions/jules-installer/internal/config"
 )
 
 // ScaffoldParams holds user-specific values substituted into vault templates.
@@ -15,7 +17,7 @@ type ScaffoldParams struct {
 	VaultName string // e.g. "Alice.Life"
 	UserEmail string
 	APIURL   string // e.g. "https://api.jules.solutions"
-	MCPURL   string // e.g. "https://mcp.jules.solutions"
+	MCPURL   string // empty: config.MCPURL
 	APIKey   string // e.g. "dck_..."
 }
 
@@ -44,12 +46,9 @@ func DownloadVaultWithParams(vaultPath string, params ScaffoldParams) (string, e
 
 	// Apply defaults for service URLs.
 	if params.APIURL == "" {
-		params.APIURL = "https://api.jules.solutions"
+		params.APIURL = config.APIURL
 	}
-	if params.MCPURL == "" {
-		// Include the /sse suffix — Claude Code's SSE transport needs the full path.
-		params.MCPURL = "https://mcp.jules.solutions/sse"
-	}
+	params.MCPURL = config.EffectiveMCPURL(params.MCPURL)
 
 	// Strategy 0: vault directory already exists (re-run case).
 	if info, err := os.Stat(vaultPath); err == nil && info.IsDir() {
@@ -370,26 +369,15 @@ Setup complete. Vault scaffolded offline (no git clone available at install time
 
 	// Write .mcp.json — MCP server config.
 	//
-	// Unified direct-SSE shape across tiers (2026-04-24 tier-split decision).
-	// Claude Code opens an SSE connection to the remote MCP endpoint using the
-	// embedded X-API-Key header. No jules-local process needed.
-	//
-	// The file is later overwritten by WriteMCPConfigForTier with the same
-	// format but authoritative values — this scaffold write exists so a vault
-	// cloned/scaffolded without running WriteMCPConfigForTier (e.g. re-run
-	// after manual vault move) still has a usable MCP config.
-	mcpJSON := substituteParams(`{
-  "mcpServers": {
-    "jules": {
-      "url": "{{mcp_url}}",
-      "headers": {
-        "X-API-Key": "{{api_key}}"
-      }
-    }
-  }
-}
-`, p)
-	if err := os.WriteFile(filepath.Join(vaultPath, ".mcp.json"), []byte(mcpJSON), 0o600); err != nil {
+	// The remote entry WriteMCPConfigForTier writes, from the same function:
+	// this scaffold write exists so a vault scaffolded without running
+	// WriteMCPConfigForTier (e.g. re-run after manual vault move) still has a
+	// usable MCP config.
+	mcpJSON, err := mcpFile(map[string]any{remoteServerName: remoteEntry(p.MCPURL, p.APIKey)})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(vaultPath, ".mcp.json"), mcpJSON, 0o600); err != nil {
 		return err
 	}
 

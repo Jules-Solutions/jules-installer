@@ -4,6 +4,7 @@ package runner
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,7 +13,16 @@ import (
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/config"
+	"github.com/Jules-Solutions/jules-installer/internal/setup"
 )
+
+// withLocalInstall replaces the jules-local install: no test of this package downloads or installs anything.
+func withLocalInstall(t *testing.T, fn func(apiKey string) (setup.LocalInstall, error)) {
+	t.Helper()
+	old := installJulesLocal
+	installJulesLocal = fn
+	t.Cleanup(func() { installJulesLocal = old })
+}
 
 // withIsolatedHome points HOME / USERPROFILE / XDG_CONFIG_HOME at a temp
 // directory so the runner's config reads/writes don't touch the user's real
@@ -77,6 +87,7 @@ func TestRun_Tier2_Minimal(t *testing.T) {
 	}
 	var parsed struct {
 		MCPServers map[string]struct {
+			Type    string            `json:"type"`
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers"`
 		} `json:"mcpServers"`
@@ -88,8 +99,8 @@ func TestRun_Tier2_Minimal(t *testing.T) {
 	if jules.Headers["X-API-Key"] != "dck_tier2_runner" {
 		t.Errorf("MCP file missing or wrong X-API-Key; got headers=%v", jules.Headers)
 	}
-	if !strings.HasSuffix(jules.URL, "/sse") {
-		t.Errorf("MCP url should end /sse, got %q", jules.URL)
+	if jules.URL != config.MCPURL || jules.Type != "http" {
+		t.Errorf("MCP entry = type %q, url %q; want http, %s", jules.Type, jules.URL, config.MCPURL)
 	}
 
 	// Config should now record the MCP path.
@@ -108,9 +119,12 @@ func TestRun_Tier2_Minimal(t *testing.T) {
 // overlapping ground but catch different classes of regression.
 func TestRun_Tier2ToTier1_Upgrade(t *testing.T) {
 	if testing.Short() {
-		t.Skip("runs git clone / uv install; slow on cold networks")
+		t.Skip("runs git clone; slow on cold networks")
 	}
 	home := withIsolatedHome(t)
+	withLocalInstall(t, func(string) (setup.LocalInstall, error) {
+		return setup.LocalInstall{Version: "0.0.0"}, nil
+	})
 
 	// Start as Tier 2.
 	seed := config.DefaultConfig()
@@ -126,11 +140,8 @@ func TestRun_Tier2ToTier1_Upgrade(t *testing.T) {
 	var buf strings.Builder
 	err := Run(&buf, Options{Tier: config.TierFull, VaultPath: vault})
 	if err != nil {
-		// Vault download / jules-local install may fail in hermetic test
-		// environments without network. We care that the *config* transition
-		// happened and .mcp.json was written; the install-step error is
-		// acceptable as long as the tier flipped.
-		t.Logf("runner.Run Tier 1 upgrade returned (possibly hermetic failure): %v", err)
+		// Without network the clone fails and the scaffold takes over.
+		t.Errorf("runner.Run Tier 1 upgrade: %v", err)
 	}
 
 	// Reload config — tier must have flipped.
@@ -152,5 +163,52 @@ func TestRun_Tier2ToTier1_Upgrade(t *testing.T) {
 	}
 	if post.Local.MCPPath != wantMCP {
 		t.Errorf("config.local.mcp_path = %q, want %q", post.Local.MCPPath, wantMCP)
+	}
+}
+
+// A jules-local that is not installed is a failed run, never a warning. The remote entry is written all the same.
+func TestRunTier1ReportsAFailedLocalInstall(t *testing.T) {
+	withIsolatedHome(t)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"installed", nil}, {"failed", errors.New("uv tool install: no space left")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			vault := filepath.Join(t.TempDir(), "Test.Life")
+			if err := os.MkdirAll(filepath.Join(vault, "Inbox"), 0o755); err != nil { // an existing vault: no clone
+				t.Fatal(err)
+			}
+			command := filepath.Join(t.TempDir(), "jules-local-mcp")
+			var gotKey string
+			withLocalInstall(t, func(apiKey string) (setup.LocalInstall, error) {
+				gotKey = apiKey
+				if tc.err != nil {
+					return setup.LocalInstall{}, tc.err
+				}
+				return setup.LocalInstall{Version: "9.9.9", MCPCommand: command}, nil
+			})
+			cfg := config.DefaultConfig()
+			cfg.Auth.APIKey = "dck_runner_tier1"
+			cfg.Local = config.LocalConfig{Tier: config.TierFull, VaultPath: vault, LocalToolsMCP: tc.err == nil}
+			var out strings.Builder
+			err := runTier1(&out, &cfg)
+			if gotKey != "dck_runner_tier1" {
+				t.Errorf("the install got key %q", gotKey)
+			}
+			if !setup.MCPEntryCurrent(filepath.Join(vault, ".mcp.json")) {
+				t.Error("the remote entry was not written")
+			}
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) || !strings.Contains(out.String(), "✗ jules-local: ") {
+					t.Errorf("err = %v, output:\n%s", err, out.String())
+				}
+				return
+			}
+			data, _ := os.ReadFile(filepath.Join(vault, ".mcp.json"))
+			quoted, _ := json.Marshal(command)
+			if err != nil || !strings.Contains(out.String(), "✓ jules-local: 9.9.9") || !strings.Contains(string(data), string(quoted)) {
+				t.Errorf("err = %v, output:\n%s\nfile holds the server's path: %v", err, out.String(), strings.Contains(string(data), string(quoted)))
+			}
+		})
 	}
 }
