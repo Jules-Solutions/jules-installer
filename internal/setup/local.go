@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,6 +84,8 @@ func JulesLocalMCPCommand() (string, bool) {
 
 const mcpProgram = "jules-local-mcp"
 
+const closeAndRetry = "Close Claude Code and run the installer again"
+
 // localInstaller holds what a test replaces: the address, the runner of uv and jules, and how uv is found.
 type localInstaller struct {
 	url       string
@@ -90,10 +93,11 @@ type localInstaller struct {
 	run       proc.Runner
 	findUV    func() (string, error)
 	installUV func() error
+	running   func(dirs ...string) []string
 }
 
 func newLocalInstaller() *localInstaller {
-	return &localInstaller{url: julesLocalURL, run: proc.Exec{}, findUV: findUV, installUV: audit.InstallUV}
+	return &localInstaller{url: julesLocalURL, run: proc.Exec{}, findUV: findUV, installUV: audit.InstallUV, running: programsRunningIn}
 }
 
 func (in *localInstaller) install(ctx context.Context, apiKey string) (LocalInstall, error) {
@@ -120,15 +124,35 @@ func (in *localInstaller) install(ctx context.Context, apiKey string) (LocalInst
 	if err != nil {
 		return LocalInstall{}, err
 	}
+	tools, err := in.uvDir(ctx, uv)
+	if err != nil {
+		return LocalInstall{}, err
+	}
 	got := LocalInstall{Version: set.Version, MCPCommand: filepath.Join(bin, exeName(mcpProgram))}
 	if in.version(ctx, bin) == set.Version && isFile(got.MCPCommand) {
 		return got, nil
+	}
+
+	// Windows does not replace a running program, and uv finds out only after it has emptied the old install: `jules`
+	// is then gone (measured with uv 0.11.24). Every open Claude Code session with the local tools runs one.
+	old := []string{filepath.Join(tools, "jules-local")}
+	for _, p := range []string{"jules", "js", "jules-local", mcpProgram} {
+		old = append(old, filepath.Join(bin, exeName(p)))
+	}
+	if names := in.running(old...); len(names) > 0 {
+		slices.Sort(names)
+		return LocalInstall{}, fmt.Errorf("the installed jules-local is running (%s), so it was not updated and still works. %s",
+			strings.Join(slices.Compact(names), ", "), closeAndRetry)
 	}
 
 	// No --force: a `jules` in uv's folder that uv did not put there is someone's own program, and uv says so.
 	ictx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	if _, err := in.run.Run(ictx, uv, []string{"tool", "install", set.wheel, "--constraints", set.constraints, "--python", set.Python}, nil); err != nil {
+		if in.version(ctx, bin) == "" && isDir(old[0]) {
+			// It was started after the look above.
+			return LocalInstall{}, fmt.Errorf("uv tool install: %w. %s", err, closeAndRetry)
+		}
 		return LocalInstall{}, fmt.Errorf("uv tool install: %w", err)
 	}
 	if v := in.version(ctx, bin); v != set.Version {
@@ -280,9 +304,14 @@ func plainName(name string) bool {
 
 // toolBin is the folder uv puts the programs of its tools in.
 func (in *localInstaller) toolBin(ctx context.Context, uv string) (string, error) {
+	return in.uvDir(ctx, uv, "--bin")
+}
+
+// uvDir is what `uv tool dir` answers: the folder of the tools' environments, or with --bin that of their programs.
+func (in *localInstaller) uvDir(ctx context.Context, uv string, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	out, err := in.run.Run(cctx, uv, []string{"tool", "dir", "--bin"}, nil)
+	out, err := in.run.Run(cctx, uv, append([]string{"tool", "dir"}, args...), nil)
 	if err != nil {
 		return "", fmt.Errorf("uv tool dir: %w", err)
 	}
@@ -336,6 +365,11 @@ func exeName(name string) string {
 		return name + ".exe"
 	}
 	return name
+}
+
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
 }
 
 func isFile(path string) bool {

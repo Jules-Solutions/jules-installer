@@ -90,6 +90,7 @@ func serve(t *testing.T, body []byte, sum string) string {
 type fakeUV struct {
 	t          *testing.T
 	uv, bin    string
+	tools      string
 	version    string // what `jules --version` answers
 	installErr error
 	shellErr   error
@@ -106,6 +107,8 @@ func (f *fakeUV) Run(_ context.Context, bin string, args []string, _ []byte) ([]
 		f.t.Errorf("ran %s %v, want only uv and jules", bin, args)
 	case slices.Equal(args, []string{"tool", "dir", "--bin"}):
 		return []byte(f.bin + "\r\n"), nil
+	case slices.Equal(args, []string{"tool", "dir"}):
+		return []byte(f.tools + "\r\n"), nil
 	case slices.Equal(args, []string{"tool", "update-shell"}):
 		return nil, f.shellErr
 	case len(args) > 3 && args[1] == "install":
@@ -144,9 +147,10 @@ func (f *fakeUV) installs() (out [][]string) {
 
 func testInstaller(t *testing.T, url string) (*localInstaller, *fakeUV) {
 	t.Helper()
-	f := &fakeUV{t: t, uv: filepath.Join(t.TempDir(), exeName("uv")), bin: t.TempDir(), version: "9.9.9"}
+	f := &fakeUV{t: t, uv: filepath.Join(t.TempDir(), exeName("uv")), bin: t.TempDir(), tools: t.TempDir(), version: "9.9.9"}
 	return &localInstaller{url: url, run: f, findUV: func() (string, error) { return f.uv, nil },
-		installUV: func() error { t.Error("uv's installer ran although uv is there"); return nil }}, f
+		installUV: func() error { t.Error("uv's installer ran although uv is there"); return nil },
+		running:   programsRunningIn}, f
 }
 
 // The permit: the route as it answers, installed with the set's own files, pins and Python.
@@ -291,6 +295,44 @@ func TestInstallJulesLocalStates(t *testing.T) {
 		}
 		// The fake keeps answering 0.1.0: an install that did not take effect is a failure.
 		if err == nil || !strings.Contains(err.Error(), `answers "0.1.0"`) {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("another version is running: left alone", func(t *testing.T) {
+		in, uv := testInstaller(t, serve(t, z, sum))
+		uv.put()
+		uv.version = "0.1.0"
+		var asked []string
+		in.running = func(paths ...string) []string {
+			asked = paths
+			return []string{"python.exe", "jules-local-mcp.exe", "python.exe"}
+		}
+		_, err := in.install(context.Background(), localKey)
+		if err == nil || !strings.Contains(err.Error(), "is running (jules-local-mcp.exe, python.exe)") || !strings.Contains(err.Error(), closeAndRetry) {
+			t.Errorf("err = %v", err)
+		}
+		if len(uv.installs()) != 0 {
+			t.Errorf("uv ran and would have emptied it: %v", uv.installs())
+		}
+		if !slices.Contains(asked, filepath.Join(uv.tools, "jules-local")) || !slices.Contains(asked, filepath.Join(uv.bin, exeName(mcpProgram))) {
+			t.Errorf("looked at %v; want the tool's environment and its programs", asked)
+		}
+	})
+	t.Run("the served version is running: nothing to do", func(t *testing.T) {
+		in, uv := testInstaller(t, serve(t, z, sum))
+		uv.put()
+		in.running = func(...string) []string { return []string{"jules-local-mcp.exe"} }
+		if got, err := in.install(context.Background(), localKey); err != nil || got.Version != "9.9.9" {
+			t.Errorf("%+v, %v", got, err)
+		}
+	})
+	t.Run("it was started after the look: the same advice", func(t *testing.T) {
+		in, uv := testInstaller(t, serve(t, z, sum))
+		if err := os.Mkdir(filepath.Join(uv.tools, "jules-local"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		uv.installErr = errors.New("Access is denied")
+		if _, err := in.install(context.Background(), localKey); err == nil || !strings.Contains(err.Error(), "Access is denied. "+closeAndRetry) {
 			t.Errorf("err = %v", err)
 		}
 	})
