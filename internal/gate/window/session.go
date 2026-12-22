@@ -262,8 +262,11 @@ func cleanUp(base string, installed func() (bool, error), sleep func(time.Durati
 	defer root.Close()
 	dir := filepath.Join("JulesSolutions", "gate")
 	for i := 1; ; i++ {
-		if err = root.RemoveAll(dir); err == nil || i == cleanTries {
-			return err
+		if err = root.RemoveAll(dir); err == nil {
+			return nil
+		}
+		if i == cleanTries {
+			return fmt.Errorf("remove %s: %w", dir, err)
 		}
 		sleep(cleanEvery)
 	}
@@ -300,7 +303,7 @@ func Main(stderr io.Writer, remove RemoveFunc) int {
 	if base, err := os.UserCacheDir(); err != nil {
 		lg.Println(err)
 	} else if err := cleanUp(base, gate.ServiceInstalled, time.Sleep); err != nil {
-		lg.Println("clean up:", err)
+		lg.Println(err)
 	}
 	return gate.ExitOK
 }

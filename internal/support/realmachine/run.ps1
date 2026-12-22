@@ -1,0 +1,266 @@
+#requires -Version 7
+# The real support setup and removal on GitHub's throw-away Windows machine (.github/workflows/support-machine.yml).
+# It reads every state with Windows' own commands, not with the installer's code, and prints what it read beside each
+# verdict. What only a real PC with a person at it can show (the prompt, the sign-in screen, a restart) stays with the
+# VM list of the review.
+param(
+    [Parameter(Mandatory)][string]$Exe, # internal/support/realmachine, built with a support key made for this run
+    [Parameter(Mandatory)][string]$Key  # the private half
+)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'This script makes accounts and changes the firewall. It runs on a machine hosted by GitHub only.'
+}
+
+$sshDir = Join-Path $env:ProgramData 'ssh'
+$ours = Join-Path $env:ProgramData 'Jules Solutions'
+$gateDir = Join-Path $ours 'gate'
+$guardFolder = '\Jules Fernwartung'
+$guardName = 'Jules Fernwartung Wächter'
+$blockRule = 'JulesFernwartungSSHSperren'
+$work = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'support-real')
+$failed = [Collections.Generic.List[string]]::new()
+
+function Section([string]$name) { Write-Host "`n=== $name  ($((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) UTC)" }
+
+function Check([string]$what, [bool]$ok, $read) {
+    $verdict = if ($ok) { 'ok  ' } else { 'FAIL' }
+    Write-Host "$verdict $what"
+    if ($null -ne $read) { ($read | Out-String).TrimEnd() -split "`n" | ForEach-Object { Write-Host "       $_" } }
+    if (-not $ok) { $failed.Add($what) }
+}
+
+function Get-TaskFolder([string]$path) {
+    $s = New-Object -ComObject Schedule.Service; $s.Connect()
+    try { $s.GetFolder($path) } catch { $null }
+}
+
+function Get-State {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='sshd'"
+    $dep = if ($svc) { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\sshd').DependOnService }
+    $hidden = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+    $rule = { param($n) $r = Get-NetFirewallRule -Name $n -ErrorAction Ignore; if ($r) { "enabled $($r.Enabled)" } else { 'none' } }
+    [ordered]@{
+        capability     = [string](Get-WindowsCapability -Online -Name 'OpenSSH.Server*').State
+        sshd           = if ($svc) { "$($svc.State), $($svc.StartMode), depends on [$($dep -join ', ')]" } else { 'none' }
+        gate           = [string](Get-Service JulesSupportGate -ErrorAction Ignore).Status
+        opensshRule    = & $rule 'OpenSSH-Server-In-TCP'
+        blockRule      = & $rule $blockRule
+        users          = (Get-LocalUser | Sort-Object Name | ForEach-Object Name) -join ', '
+        administrators = ((New-Object System.DirectoryServices.DirectoryEntry("WinNT://./$((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]),group")).Invoke('Members') | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) } | Sort-Object) -join ', '
+        hidden         = if (Test-Path $hidden) { ((Get-Item $hidden).Property | Sort-Object) -join ', ' } else { '' }
+        defaultShell   = [string](Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH' -ErrorAction Ignore).DefaultShell
+        guardFolder    = [bool](Get-TaskFolder $guardFolder)
+        bootTask       = [bool](Get-ScheduledTask -TaskPath '\' -TaskName 'Jules Fernwartung Profil entfernen' -ErrorAction Ignore)
+        sshFiles       = if (Test-Path $sshDir) { 'folder: ' + ((Get-ChildItem $sshDir -Force | Sort-Object Name | ForEach-Object Name) -join ', ') } else { 'no folder' }
+        sshdConfig     = if (Test-Path "$sshDir\sshd_config") { (Get-FileHash "$sshDir\sshd_config").Hash.Substring(0, 16) } else { 'none' }
+        gateFolder     = Test-Path $gateDir
+        startMenu      = Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Jules Fernwartung.lnk"
+        eventLog       = [string](Get-WinEvent -ListLog 'OpenSSH/Operational' -ErrorAction Ignore).IsEnabled
+        profiles       = ((Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList').PSChildName | Sort-Object) -join ', '
+    }
+}
+
+function Compare-State($before, $after, [string[]]$except = @()) {
+    @(foreach ($k in $before.Keys) { if ($except -notcontains $k -and "$($before[$k])" -cne "$($after[$k])") { "${k}: before [$($before[$k])], now [$($after[$k])]" } })
+}
+
+function New-Plan([string]$step, [hashtable]$values) {
+    $plan = Join-Path $work "plan-$step.json"
+    [IO.File]::WriteAllText($plan, (ConvertTo-Json -InputObject @(@{ step = $step; args = $values }) -Compress -Depth 5))
+    $plan
+}
+
+function Read-Result([string]$plan) {
+    $id = (Get-FileHash $plan -Algorithm SHA256).Hash.ToLower().Substring(0, 16)
+    $file = Join-Path $ours "runs\$id.json"
+    if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json }
+}
+
+function Invoke-Plan([string]$step, [hashtable]$values = @{}) {
+    $plan = New-Plan $step $values
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    & $Exe elevated $herSid $herProfile $plan 2>&1 | ForEach-Object { Write-Host "       $_" }
+    $code = $LASTEXITCODE
+    $res = Read-Result $plan
+    Write-Host "       $step exit $code after $([int]$t.Elapsed.TotalSeconds) s"
+    foreach ($s in $res.steps) {
+        foreach ($l in $s.lines) { Write-Host "       $($l.kind.PadRight(6)) $($l.text_key) $($l.args | ConvertTo-Json -Compress)" }
+        if ($s.error) { Write-Host "       error: $($s.error)" }
+    }
+    if ($res.refused) { Write-Host "       refused: $($res.refused | ConvertTo-Json -Compress)" }
+    [pscustomobject]@{ Code = $code; Lines = @($res.steps.lines); Error = "$($res.steps.error)" }
+}
+
+function Get-Gate { & $Exe ask status 2>&1 | Out-String | ConvertFrom-Json }
+
+function Wait-Gate([string]$state, [int]$seconds) {
+    $until = (Get-Date).AddSeconds($seconds)
+    do {
+        $g = try { Get-Gate } catch { $null }
+        if ($g.state -eq $state) { return $g }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $until)
+    $g
+}
+
+$sshArgs = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ConnectTimeout=15', '-o', 'IdentitiesOnly=yes')
+$setupArgs = @{ mode = 'auf-anfrage'; pc = 'privat'; address = 'du' }
+
+Section 'The machine'
+$os = Get-CimInstance Win32_OperatingSystem
+"$($os.Caption) $($os.Version), $((Get-Culture).Name), console code page $([Console]::OutputEncoding.CodePage)" | Write-Host
+$her = 'Änna Müller'
+$pw = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+$herSid = (New-LocalUser -Name $her -Password $pw).SID.Value
+$herProfile = Join-Path $env:SystemDrive 'Users\anna'
+New-Item -ItemType Directory -Force "$herProfile\AppData\Local\JulesSolutions\gate" | Out-Null
+Set-Content "$herProfile\AppData\Local\JulesSolutions\gate\helper.log" 'x'
+Get-NetFirewallProfile | Format-Table Name, Enabled | Out-String | Write-Host
+Set-NetFirewallProfile -All -Enabled True
+if ((Get-Service sshd -ErrorAction Ignore).Status -eq 'Running') { Stop-Service sshd }
+if (Get-Service sshd -ErrorAction Ignore) { Set-Service sshd -StartupType Manual }
+$before = Get-State
+$before | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+$brought = $before.capability -ne 'Installed'
+# On a PC that had OpenSSH, the host keys and the stock settings that a first use makes stay with it.
+$except = if ($brought) { @() } else { @('sshFiles', 'sshdConfig') }
+
+Section 'A PC that is refused stays as it is'
+Set-NetFirewallProfile -Name Public -Enabled False
+$r = Invoke-Plan support $setupArgs
+Check 'the firewall is off: refused' ($r.Code -ne 0 -and $r.Lines.text_key -contains 'engine.support.abgelehnt.firewall_aus') $null
+Set-NetFirewallProfile -Name Public -Enabled True
+New-NetFirewallRule -Name ci-other-22 -DisplayName 'Another SSH' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 | Out-Null
+$r = Invoke-Plan support $setupArgs
+Check 'another rule opens port 22: refused, and the rule is named' ($r.Code -ne 0 -and $r.Lines.text_key -contains 'engine.support.abgelehnt.firewall_regel' -and "$($r.Lines.args.regel)" -match 'Another SSH') $null
+Remove-NetFirewallRule -Name ci-other-22
+$planted = -not (Test-Path $sshDir)
+if ($planted) { New-Item -ItemType Directory $sshDir | Out-Null }
+$acl = Get-Acl $sshDir; $keep = $acl.Owner
+$acl.SetOwner([Security.Principal.SecurityIdentifier]$herSid); Set-Acl $sshDir $acl
+$r = Invoke-Plan support $setupArgs
+Check 'an ordinary user owns %ProgramData%\ssh: refused' ($r.Code -ne 0 -and $r.Lines.text_key -contains 'engine.support.abgelehnt.ssh_ordner') (Get-Acl $sshDir).Owner
+if ($planted) { Remove-Item $sshDir -Recurse -Force } else { $acl.SetOwner([Security.Principal.NTAccount]$keep); Set-Acl $sshDir $acl }
+$diff = Compare-State $before (Get-State)
+Check 'nothing on the PC changed' ($diff.Count -eq 0) $diff
+
+Section 'The setup is killed as soon as the account exists'
+$p = Start-Process $Exe -ArgumentList 'elevated', $herSid, $herProfile, "`"$(New-Plan support $setupArgs)`"" -PassThru -NoNewWindow
+$until = (Get-Date).AddMinutes(40)
+while (-not (Get-LocalUser jules-support -ErrorAction Ignore) -and -not $p.HasExited -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 100 }
+$there = [bool](Get-LocalUser jules-support -ErrorAction Ignore)
+if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+$p.WaitForExit()
+$mid = Get-State
+Check 'the account was there when the setup was killed' $there $null
+Check 'sshd is stopped and cannot start' ($mid.sshd -match '^Stopped, Disabled') $mid.sshd
+$r = Invoke-Plan support-entfernen
+$diff = Compare-State $before (Get-State) $except
+Check 'the removal finishes, and the PC is as before' ($r.Code -eq 0 -and $diff.Count -eq 0) $diff
+
+Section 'The setup, with someone trying port 22 all the while'
+$null = (New-Object -ComObject Schedule.Service | ForEach-Object { $_.Connect(); $_.GetFolder('\').CreateFolder('Jules Fernwartung') })
+$stop = Join-Path $work 'stop'
+$watch = Start-ThreadJob -ArgumentList $stop {
+    param($stop)
+    $tries = 0; $open = @()
+    while (-not (Test-Path $stop)) {
+        $c = [Net.Sockets.TcpClient]::new(); $tries++
+        try { if ($c.ConnectAsync('127.0.0.1', 22).Wait(100)) { $open += (Get-Date).ToString('HH:mm:ss.fff') } } catch { } finally { $c.Dispose() }
+        Start-Sleep -Milliseconds 100
+    }
+    [pscustomobject]@{ Tries = $tries; Open = $open }
+}
+$r = Invoke-Plan support $setupArgs
+New-Item $stop | Out-Null
+$port = $watch | Wait-Job | Receive-Job
+Check 'the setup finishes' ($r.Code -eq 0) $r.Error
+Check "port 22 never answered ($($port.Tries) tries)" ($port.Tries -gt 20 -and $port.Open.Count -eq 0) $port.Open
+$s = Get-State
+$s | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+Check 'sshd is stopped, by hand, and depends on the gate' ($s.sshd -match '^Stopped, Manual, depends on \[JulesSupportGate') $s.sshd
+Check 'the gate runs, the block rule is on, OpenSSH''s own rule is off' ($s.gate -eq 'Running' -and $s.blockRule -eq 'enabled True' -and $s.opensshRule -eq 'enabled False') $null
+$g = Get-Gate
+Check 'the gate says zu, from a healthy watch, and finds nothing changed' ($g.state -eq 'zu' -and $g.healthy -and -not $g.granted -and -not $g.drift) ($g | ConvertTo-Json -Compress -Depth 5)
+Get-NetFirewallRule -Name $blockRule | Get-NetFirewallAddressFilter | ForEach-Object { Write-Host "       the rule's addresses as Windows writes them: $($_.RemoteAddress -join ', ')" }
+$sshdExe = Join-Path $env:SystemRoot 'System32\OpenSSH\sshd.exe'
+foreach ($u in 'jules-support', $her) {
+    $t = & $sshdExe -T -C "user=$u,host=100.64.0.1,addr=100.64.0.1" 2>&1
+    Check "sshd answers for the account '$u'" ($LASTEXITCODE -eq 0 -and $t -match '^allowusers jules-support$') ($t -match '^(port|listenaddress|allowusers|pubkeyauth|passwordauth|kbdinteractive|challenge|disablefor|authorizedkeysfile|trustedusercakeys|authorizedkeyscommand |authorizedprincipals|forcecommand|chrootdir|denyusers|hostbased|gssapiauth|kerberosauth|permitempty)')
+}
+$sddl = (Get-Acl "$sshDir\jules_support_authorized_keys").Sddl
+Check 'the key file belongs to the Administrators, and only they and SYSTEM are in it' ($sddl -match '^O:BA' -and $sddl -match 'D:P' -and @([regex]::Matches($sddl, ';;;([^)]+)\)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notin 'SY', 'BA' }).Count -eq 0) $sddl
+$folder = Get-TaskFolder $guardFolder
+Check 'the guard lies in a folder for administrators only' ($folder.GetSecurityDescriptor(4) -notmatch ';;;(AU|BU|WD|IU)\)') $folder.GetSecurityDescriptor(4)
+Start-ScheduledTask -TaskPath "$guardFolder\" -TaskName $guardName
+Start-Sleep 5
+$i = Get-ScheduledTaskInfo -TaskPath "$guardFolder\" -TaskName $guardName
+Check 'the guard runs' ($i.LastTaskResult -eq 0) "last result $($i.LastTaskResult), last run $($i.LastRunTime)"
+
+Section 'The setup a second time'
+$r = Invoke-Plan support $setupArgs
+$changed = @($r.Lines | Where-Object { $_.kind -eq 'change' -and $_.id -notin 'support-konto', 'support-tor' } | ForEach-Object id)
+Check 'it finishes and changes nothing' ($r.Code -eq 0 -and $changed.Count -eq 0) $changed
+
+Section 'She lets Jules in'
+& $Exe ask open | Write-Host
+$g = Wait-Gate 'offen' 30
+Check 'the gate is open' ($g.state -eq 'offen') ($g | ConvertTo-Json -Compress -Depth 5)
+$who = & ssh @sshArgs jules-support@127.0.0.1 whoami 2>&1
+Check 'Jules logs in with the support key' ("$who" -match '\\jules-support') $who
+$v = & ssh @sshArgs -v "$env:USERNAME@127.0.0.1" whoami 2>&1
+Check 'nobody else gets in, and only a key is asked for' ($LASTEXITCODE -ne 0 -and ($v -match 'Authentications that can continue: publickey$')) ($v -match 'Authentications that can continue|Permission denied')
+$session = Start-Process ssh -ArgumentList (($sshArgs + 'jules-support@127.0.0.1', 'Start-Sleep 900') -join ' ') -PassThru -RedirectStandardOutput (Join-Path $work 'session.txt') -RedirectStandardError (Join-Path $work 'session.err')
+$g = Wait-Gate 'verbunden' 60
+Check 'the gate shows the connection' ($g.state -eq 'verbunden') ($g | ConvertTo-Json -Compress -Depth 5)
+
+Section 'The setup again, while Jules is connected'
+$r = Invoke-Plan support $setupArgs
+Start-Sleep 15
+$g = Get-Gate; $s = Get-State
+Check 'the PC is closed, and stays closed' ($r.Code -eq 0 -and $g.state -eq 'zu' -and $g.healthy -and -not $g.granted -and $s.sshd -match '^Stopped' -and $s.blockRule -eq 'enabled True') ($g | ConvertTo-Json -Compress -Depth 5)
+Check 'the visits are still in the history' ($g.notices_total -ge 1 -or (& $Exe ask history | ConvertFrom-Json).history_total -ge 1) $null
+Stop-Process -Id $session.Id -Force -ErrorAction Ignore
+
+Section 'The removal, while Jules is connected'
+& $Exe ask open | Out-Null
+$null = Wait-Gate 'offen' 60
+$session = Start-Process ssh -ArgumentList (($sshArgs + 'jules-support@127.0.0.1', 'Start-Sleep 900') -join ' ') -PassThru -RedirectStandardOutput (Join-Path $work 'session2.txt') -RedirectStandardError (Join-Path $work 'session2.err')
+$g = Wait-Gate 'verbunden' 60
+Check 'Jules is connected' ($g.state -eq 'verbunden') $null
+$folder = Get-TaskFolder $guardFolder
+$evil = "x$([char]0x2019); New-Item injected-by-a-name; $([char]0x2018)y"
+$null = $folder.RegisterTask($evil, (Export-ScheduledTask -TaskPath "$guardFolder\" -TaskName $guardName), 6, 'S-1-5-18', $null, 5)
+Check 'a task with a dangerous name lies in the folder' (@($folder.GetTasks(1) | ForEach-Object Name) -contains $evil) (@($folder.GetTasks(1) | ForEach-Object Name))
+$supportSid = (Get-LocalUser jules-support).SID.Value
+$r = Invoke-Plan support-entfernen
+$s = Get-State
+Check 'the removal finishes' ($r.Code -eq 0) $r.Error
+$atBoot = @($r.Lines.text_key | Where-Object { $_ -match 'beim_neustart$' })
+$ex = $except
+if ($atBoot -contains 'engine.support_entfernen.3.beim_neustart') {
+    $ex += 'bootTask', 'profiles'
+    Check 'the profile waits for the next start, with a task for it' ($s.bootTask -and $s.profiles -match [regex]::Escape($supportSid)) $s.profiles
+}
+if ($atBoot -contains 'engine.support_entfernen.10.beim_neustart') { $ex += 'capability' }
+$diff = Compare-State $before $s $ex
+Check 'the PC is as before' ($diff.Count -eq 0) $diff
+Check 'nothing ran from the task''s name' (-not (Get-ChildItem . -Filter 'injected-by-a-name' -ErrorAction Ignore)) $null
+Check 'no process of jules-support is left' (@(Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'jules-support' }).Count -eq 0) $null
+Check 'her gate folder is gone' (-not (Test-Path "$herProfile\AppData\Local\JulesSolutions\gate")) $null
+Check 'only this run''s result is left' (@(Get-ChildItem (Join-Path $ours 'runs')).Count -eq 1) (Get-ChildItem $ours -Recurse -Depth 1 | ForEach-Object FullName)
+if (-not $brought) { Write-Host "       left in ${sshDir}: $($s.sshFiles)" }
+
+Section 'The removal a second time'
+$r = Invoke-Plan support-entfernen
+$diff = Compare-State $before (Get-State) $ex
+Check 'there is nothing left to remove' ($r.Code -eq 0 -and $diff.Count -eq 0 -and @($r.Lines | Where-Object { $_.kind -eq 'change' }).Count -eq 0) $diff
+
+Section 'Result'
+if ($failed.Count -gt 0) {
+    Write-Host "$($failed.Count) failed:"; $failed | ForEach-Object { Write-Host "  $_" }
+    exit 1
+}
+Write-Host 'every check passed'
+exit 0
