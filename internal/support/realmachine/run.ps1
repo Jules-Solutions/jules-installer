@@ -264,9 +264,14 @@ $from = Get-Date
 $v = & ssh @sshArgs -v "$env:USERNAME@127.0.0.1" whoami 2>&1
 $code = $LASTEXITCODE
 if ($OpenSSH -ne 'own') { Remove-Item $adminKeys }
-$said = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $from } -ErrorAction Ignore | ForEach-Object Message | Where-Object { $_ -match 'not allowed' })
-Check 'nobody else gets in, not even with a key that fits: AllowUsers' ($code -ne 0 -and $said -match "$env:USERNAME.*AllowUsers") $said
-Check 'and only a key is asked for' ($v -match 'Authentications that can continue: publickey$') ($v -match 'Authentications that can continue|Permission denied')
+for ($i = 0; $i -lt 15; $i++) { # the event log is behind sshd by a moment
+    $log = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $from } -ErrorAction Ignore | ForEach-Object Message)
+    $said = @($log -match "User $env:USERNAME .*not listed in AllowUsers")
+    if ($said.Count -gt 0) { break }
+    Start-Sleep 1
+}
+Check 'nobody else gets in, not even with a key that fits: AllowUsers' ($code -ne 0 -and $said.Count -gt 0) (@("ssh ends with $code") + $(if ($said.Count) { $said } else { $log }))
+Check 'and only a key is asked for' ([bool]($v -match 'Authentications that can continue: publickey$')) ($v -match 'Authentications that can continue|Permission denied')
 $session = Start-Process ssh -ArgumentList (($sshArgs + 'jules-support@127.0.0.1', 'Start-Sleep 900') -join ' ') -PassThru -RedirectStandardOutput (Join-Path $work 'session.txt') -RedirectStandardError (Join-Path $work 'session.err')
 $g = Wait-Gate 'verbunden' 60
 Check 'the gate shows the connection' ($g.state -eq 'verbunden') ($g | ConvertTo-Json -Compress -Depth 5)
