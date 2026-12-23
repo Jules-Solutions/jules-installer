@@ -44,8 +44,9 @@ jobs:
         run: go test -tags integration -timeout 600s ./cmd/jules-setup/
 
       - name: go vet + test (unit) on an arm64 Mac
-        # CI's Mac leg runs on Intel (ci.yml), and the release is built for both.
-        if: matrix.os == 'macos-latest'
+        # CI's Mac leg runs on Intel (ci.yml), and the release is built for both. It runs after failed integration tests
+        # too: they are another question.
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
         run: |
           set -euo pipefail
           test "$(go env GOARCH)" = arm64

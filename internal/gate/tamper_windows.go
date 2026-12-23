@@ -150,8 +150,9 @@ $o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) 
 
 // standInPS looks for a stand-in. The wildcard is what makes the look honest:
 // a Name without one is an error when no rule has it, and hiding that error
-// would hide a firewall that cannot be read as well.
-const standInPS = `$left = [bool]@(Get-NetFirewallRule -Name '` + BlockRuleStandInName + `*')`
+// would hide a firewall that cannot be read as well. A rule whose Name only
+// begins like the stand-in's is not ours.
+const standInPS = `$left = [bool]@(Get-NetFirewallRule -Name '` + BlockRuleStandInName + `*' | Where-Object { $_.Name -eq '` + BlockRuleStandInName + `' })`
 
 // ruleFiltersPS reads the filters of the rule in $r, and ruleShapePS renders
 // its shape from them (BlockRuleShape). The tamper check and Repair's

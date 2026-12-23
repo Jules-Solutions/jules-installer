@@ -622,6 +622,18 @@ func TestRepairReplacesATaggedRule(t *testing.T) {
 			t.Errorf("%s: drift after the repair: %+v", name, d)
 		}
 	}
+	// A rule whose Name only begins like the stand-in's: not shown, not touched.
+	other := blockRule()
+	other["Name"] = BlockRuleStandInName + "2"
+	w, f := newFakeFirewall(t, blockRule(), other)
+	if d := Compare(ruleWant, observedRule(t, w)); len(d) != 0 {
+		t.Errorf("a rule named %s: drift %+v", other["Name"], d)
+	}
+	if err := w.repairRule(ruleWant); err != nil {
+		t.Errorf("a rule named %s: %v", other["Name"], err)
+	}
+	sameRule(t, f.rules()[BlockRuleStandInName+"2"], other)
+
 	// Whether a stand-in is left cannot be told, or it cannot be removed: the
 	// repair says so and does not report success.
 	for _, fail := range []string{"Get-NetFirewallRule " + BlockRuleStandInName + "*", "Remove-NetFirewallRule"} {
