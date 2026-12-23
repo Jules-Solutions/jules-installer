@@ -15,7 +15,7 @@ curl -fsSL https://auth.jules.solutions/install | sh
 **Windows (PowerShell):**
 
 ```powershell
-irm auth.jules.solutions/install | iex
+irm https://auth.jules.solutions/install | iex
 ```
 
 ## Two Install Tiers
