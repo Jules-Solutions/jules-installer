@@ -1,12 +1,16 @@
 // Package workflowpins checks the GitHub workflows: every action they use is
 // pinned to a full commit sha, with the release it is in a comment beside it,
-// and Go and GoReleaser stand at one exact version everywhere, so a workflow
-// runs what was reviewed and nothing newer.
+// Go and GoReleaser stand at one exact version everywhere, so a workflow runs
+// what was reviewed and nothing newer, and a release waits for the tests
+// (gate_test.go).
+//
+// Whether a sha is the commit of the release beside it is not checked here:
+// that needs the network. Whoever changes a pin compares it with the tag.
 package workflowpins
 
 import (
-	"bufio"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,13 +20,23 @@ import (
 
 var (
 	// `uses:` as a step key (`- uses:`) or a job key (reusable workflow).
-	usesLine = regexp.MustCompile(`^\s*(?:-\s+)?uses:\s*(.*)$`)
+	usesLine = regexp.MustCompile(`^(\s*(?:-\s+)?)uses:\s*(.*)$`)
 	// owner/repo[/path]@<40 hex>, whitespace, then `# v1.2.3` (anything may
 	// follow the version).
 	pinnedAction = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?@[0-9a-f]{40}\s+#\s*v\d+(?:\.\d+)*\b`)
 	// docker://image@sha256:<64 hex>
 	pinnedDocker = regexp.MustCompile(`^docker://[^@\s]+@sha256:[0-9a-f]{64}(?:\s|$)`)
 )
+
+// tools are the versions a workflow installs: the action that installs one,
+// the key it takes the version under, and the form of an exact one.
+var tools = []struct {
+	name, action string
+	key, exact   *regexp.Regexp
+}{
+	{"Go", "actions/setup-go@", regexp.MustCompile(`^\s*go-version:\s*["']?([^"'\s#]+)`), regexp.MustCompile(`^\d+\.\d+\.\d+$`)},
+	{"GoReleaser", "goreleaser/goreleaser-action@", regexp.MustCompile(`^\s*version:\s*["']?([^"'\s#]+)`), regexp.MustCompile(`^v\d+\.\d+\.\d+$`)},
+}
 
 // checkUses returns "" when the value of a `uses:` key is pinned, else why not.
 func checkUses(value string) string {
@@ -38,7 +52,7 @@ func checkUses(value string) string {
 	case v == "":
 		return "empty uses"
 	case strings.HasPrefix(v, "./"):
-		return "" // an action or workflow in this repository: reviewed with it
+		return "" // an action or workflow in this repository: read here too
 	case strings.HasPrefix(v, "docker://"):
 		if pinnedDocker.MatchString(v) {
 			return ""
@@ -69,110 +83,174 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-// workflows lists the workflow files, and fails when there are none.
-func workflows(t *testing.T, root string) []string {
-	t.Helper()
-	var files []string
-	for _, pat := range []string{"*.yml", "*.yaml"} {
-		m, err := filepath.Glob(filepath.Join(root, ".github", "workflows", pat))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, m...)
-	}
-	if len(files) == 0 {
-		t.Fatal("no workflow files found: nothing was checked")
-	}
-	return files
+// source is one workflow, or one action of this repository.
+type source struct {
+	name  string // from the root, with slashes
+	lines []string
 }
 
-func TestWorkflowActionsArePinned(t *testing.T) {
-	root := repoRoot(t)
-	files := workflows(t, root)
-	checked := 0
-	for _, f := range files {
-		fh, err := os.Open(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sc := bufio.NewScanner(fh)
-		n := 0
-		for sc.Scan() {
-			n++
-			line := sc.Text()
-			if strings.HasPrefix(strings.TrimSpace(line), "#") {
-				continue
+// sources reads every workflow and every action of the repository at root.
+func sources(root string) ([]source, error) {
+	var out []source
+	for _, dir := range []string{"workflows", "actions"} {
+		err := filepath.WalkDir(filepath.Join(root, ".github", dir), func(p string, d fs.DirEntry, err error) error {
+			if os.IsNotExist(err) {
+				return nil
 			}
+			if err != nil {
+				return err
+			}
+			if ext := filepath.Ext(p); d.IsDir() || ext != ".yml" && ext != ".yaml" {
+				return nil
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			out = append(out, source{filepath.ToSlash(rel), split(string(data))})
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func split(s string) []string { return strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") }
+
+func indent(line string) int { return len(line) - len(strings.TrimLeft(line, " ")) }
+
+func comment(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "#") }
+
+// step is the lines of the step whose `uses:` is at line i, the key in column col.
+func step(lines []string, i, col int) []string {
+	from, to := i, i+1
+	for from > 0 && !strings.HasPrefix(strings.TrimLeft(lines[from], " "), "- ") {
+		from--
+	}
+	for to < len(lines) && (strings.TrimSpace(lines[to]) == "" || indent(lines[to]) >= col) {
+		to++
+	}
+	return lines[from:to]
+}
+
+// pinFaults names every `uses:` that is not pinned, every tool without one
+// exact version, and every tool that stands at two. seen counts what was
+// looked at: "uses" and each tool's name.
+func pinFaults(srcs []source) (faults []string, seen map[string]int) {
+	seen = map[string]int{}
+	first := map[string]string{}
+	for _, s := range srcs {
+		for i, line := range s.lines {
 			m := usesLine.FindStringSubmatch(line)
-			if m == nil {
+			if m == nil || comment(line) {
 				continue
 			}
-			checked++
-			if why := checkUses(m[1]); why != "" {
-				t.Errorf("%s:%d: %s: %s", filepath.ToSlash(rel(root, f)), n, why, strings.TrimSpace(line))
+			seen["uses"]++
+			at := fmt.Sprintf("%s:%d", s.name, i+1)
+			if why := checkUses(m[2]); why != "" {
+				faults = append(faults, fmt.Sprintf("%s: %s: %s", at, why, strings.TrimSpace(line)))
+			}
+			for _, tool := range tools {
+				if !strings.HasPrefix(strings.TrimLeft(m[2], `"'`), tool.action) {
+					continue
+				}
+				seen[tool.name]++
+				version := ""
+				for _, l := range step(s.lines, i, len(m[1])) {
+					if k := tool.key.FindStringSubmatch(l); k != nil {
+						version = k[1]
+					}
+				}
+				if !tool.exact.MatchString(version) {
+					faults = append(faults, fmt.Sprintf("%s: %s has the version %q, not one exact version", at, tool.name, version))
+					continue
+				}
+				if first[tool.name] == "" {
+					first[tool.name] = version
+				}
+				if version != first[tool.name] {
+					faults = append(faults, fmt.Sprintf("%s: %s %s, elsewhere %s", at, tool.name, version, first[tool.name]))
+				}
 			}
 		}
-		if err := sc.Err(); err != nil {
-			t.Fatal(err)
+	}
+	return faults, seen
+}
+
+func TestWorkflowsArePinned(t *testing.T) {
+	srcs, err := sources(repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults, seen := pinFaults(srcs)
+	for _, f := range faults {
+		t.Error(f)
+	}
+	for _, what := range []string{"uses", "Go", "GoReleaser"} {
+		if seen[what] == 0 {
+			t.Errorf("no workflow with %s found: nothing was checked", what)
 		}
-		fh.Close()
-	}
-	if checked == 0 {
-		t.Fatal("no uses: lines found: nothing was checked")
 	}
 }
 
-// tools are the versions a workflow installs: the key it writes them under and
-// the form of an exact one.
-var tools = []struct {
-	name       string
-	key, exact *regexp.Regexp
-}{
-	{"Go", regexp.MustCompile(`^\s*go-version:\s*["']?([^"'\s#]+)`), regexp.MustCompile(`^\d+\.\d+\.\d+$`)},
-	{"GoReleaser", regexp.MustCompile(`^\s*version:\s*["']?([^"'\s#]+)`), regexp.MustCompile(`^v\d+\.\d+\.\d+$`)},
-}
-
-// Go and GoReleaser stand at one exact version in every workflow: the release
-// is built with what CI tested.
-func TestToolVersionsArePinned(t *testing.T) {
-	root := repoRoot(t)
-	files := workflows(t, root)
-	for _, tool := range tools {
-		first := ""
-		for _, f := range files {
-			data, err := os.ReadFile(f)
+// Each fault planted in the repository's own workflows is found.
+func TestPinFaultsAreFound(t *testing.T) {
+	const at = "@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0"
+	for _, c := range []struct{ name, file, old, new, want string }{
+		{"an action at its tag", "release.yml", "setup-go" + at, "setup-go@v5", "not pinned"},
+		{"GoReleaser at latest", "release.yml", `version: "v2.20.6"`, "version: latest", `GoReleaser has the version "latest"`},
+		{"no GoReleaser version", "release.yml", `          version: "v2.20.6"` + "\n", "", `GoReleaser has the version ""`},
+		{"no Go version", "integration.yml", `          go-version: "1.26.12"` + "\n", "", `Go has the version ""`},
+		{"Go without its last number", "integration.yml", `"1.26.12"`, `"1.26"`, `Go has the version "1.26"`},
+		{"another Go in the release", "release.yml", `"1.26.12"`, `"1.26.11"`, "elsewhere"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srcs, err := sources(repoRoot(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i, line := range strings.Split(string(data), "\n") {
-				m := tool.key.FindStringSubmatch(line)
-				if m == nil {
-					continue
-				}
-				at := fmt.Sprintf("%s:%d", filepath.ToSlash(rel(root, f)), i+1)
-				if !tool.exact.MatchString(m[1]) {
-					t.Errorf("%s: %s %s is not one exact version", at, tool.name, m[1])
-				}
-				if first == "" {
-					first = m[1]
-				}
-				if m[1] != first {
-					t.Errorf("%s: %s %s, elsewhere %s", at, tool.name, m[1], first)
+			planted := false
+			for i, s := range srcs {
+				if s.name == ".github/workflows/"+c.file {
+					text := strings.Join(s.lines, "\n")
+					changed := strings.Replace(text, c.old, c.new, 1)
+					planted, srcs[i].lines = changed != text, split(changed)
 				}
 			}
-		}
-		if first == "" {
-			t.Errorf("no workflow names a version of %s: nothing was checked", tool.name)
-		}
+			if !planted {
+				t.Fatalf("%q is not in %s: the fault was not planted", c.old, c.file)
+			}
+			faults, _ := pinFaults(srcs)
+			if !strings.Contains(strings.Join(faults, "\n"), c.want) {
+				t.Errorf("faults %q; want one with %q", faults, c.want)
+			}
+		})
 	}
 }
 
-func rel(root, p string) string {
-	r, err := filepath.Rel(root, p)
-	if err != nil {
-		return p
+// An action of our own is read like a workflow.
+func TestOwnActionsAreRead(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".github", "actions", "build")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	return r
+	if err := os.WriteFile(filepath.Join(dir, "action.yml"), []byte("runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srcs, err := sources(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if faults, _ := pinFaults(srcs); len(faults) != 1 || !strings.HasPrefix(faults[0], ".github/actions/build/action.yml:4: not pinned") {
+		t.Errorf("faults %q; want the one unpinned action", faults)
+	}
 }
 
 func TestCheckUses(t *testing.T) {
