@@ -90,6 +90,9 @@ func TestInstallerHostWiring(t *testing.T) {
 	if h.Title != title || h.InstanceID != singleInstanceID || h.DataDir != "" {
 		t.Errorf("host = %q %q %q; want the catalog's title, the installer's instance, the default data folder", h.Title, h.InstanceID, h.DataDir)
 	}
+	if h.Text != cat.For(i18n.Sie) {
+		t.Errorf("the host's texts are %+v, want the catalog in her form of address", h.Text)
+	}
 	if h.Model != Model(ctl) || h.Start == nil || h.BeforeClose == nil {
 		t.Fatal("the controller is not the host's model, start and close")
 	}

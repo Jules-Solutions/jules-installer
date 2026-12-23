@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,8 +84,12 @@ func TestVerifyAPIKeyRefusesRedirects(t *testing.T) {
 			el := nofollowtest.NewElsewhere(t, valid)
 			srv := httptest.NewServer(nofollowtest.Redirect(status, el.URL))
 			t.Cleanup(srv.Close)
-			if err := verifyAPIKey(srv.URL, testKey); !errors.Is(err, nofollow.ErrRedirect) {
+			err := verifyAPIKey(srv.URL, testKey)
+			if !errors.Is(err, nofollow.ErrRedirect) {
 				t.Errorf("err = %v, want ErrRedirect", err)
+			}
+			if strings.Contains(fmt.Sprint(err), nofollowtest.Marker) {
+				t.Errorf("the error names the redirect's target: %v", err)
 			}
 			if n := len(el.Requests()); n != 0 || el.Carried(testKey) {
 				t.Errorf("%d requests reached Elsewhere, key carried %v", n, el.Carried(testKey))

@@ -34,12 +34,11 @@ func browserFlow(authURL string) (string, error) {
 	}
 	state := hex.EncodeToString(stateBytes)
 
-	// Bind to a random available port on localhost.
+	// Bind to a random available port on this machine.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", fmt.Errorf("starting callback server: %w", err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
 
 	resultCh := make(chan string, 1)
 	errCh := make(chan error, 1)
@@ -51,10 +50,9 @@ func browserFlow(authURL string) (string, error) {
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 
-		// Validate state parameter.
+		// Not the answer to this sign-in: it is refused, and the right one may still come.
 		if q.Get("state") != state {
 			http.Error(w, "state mismatch", http.StatusBadRequest)
-			errCh <- fmt.Errorf("state parameter mismatch — possible CSRF attack")
 			return
 		}
 
@@ -81,7 +79,9 @@ func browserFlow(authURL string) (string, error) {
 	}()
 
 	// Build the full authorization URL.
-	redirectURI := fmt.Sprintf("http://localhost:%d/callback", port)
+	// The callback is the listener's own address, not "localhost": a browser may ask [::1] first for that name, where
+	// another account on this PC could listen on the same port and take the key.
+	redirectURI := "http://" + listener.Addr().String() + "/callback"
 	authorizationURL := fmt.Sprintf(
 		"%s/installer/authorize?redirect_uri=%s&state=%s",
 		authURL,

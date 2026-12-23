@@ -3,6 +3,8 @@ package gui
 import (
 	"errors"
 	"sync"
+
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 )
 
 // Model is what a window shows: a ViewModel to draw and her clicks to take.
@@ -21,6 +23,10 @@ type Model interface {
 // ErrNoWindow.
 type Host struct {
 	Title string // the native window title, from the catalog
+	// Text is the catalog in her form of address, for the boxes Wails shows
+	// by itself outside the page (wailsMessages). Without it Run refuses to
+	// open the window: Wails' own texts are English.
+	Text i18n.View
 	// InstanceID keeps one window of this kind at a time: a second launch
 	// brings the open one to the front.
 	InstanceID string
@@ -104,11 +110,12 @@ func (a *App) Act(id, value string) error {
 // installerHost is the guided installer's window: its Controller is the
 // Model. The caller runs the Host and calls Finish on the Controller after.
 func installerHost(cfg RunConfig) (*Host, *Controller, error) {
-	title, err := cfg.Catalog.For(cfg.State.Address).T("fenster.titel", nil)
+	text := cfg.Catalog.For(cfg.State.Address)
+	title, err := text.T("fenster.titel", nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	h := &Host{Title: title, InstanceID: singleInstanceID, Clipboard: cfg.Clipboard}
+	h := &Host{Title: title, Text: text, InstanceID: singleInstanceID, Clipboard: cfg.Clipboard}
 	ctl := NewController(cfg.Catalog, cfg.State, cfg.Driver, Options{
 		Notify: h.Notify,
 		Quit:   h.Quit,

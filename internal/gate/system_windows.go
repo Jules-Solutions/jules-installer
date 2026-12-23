@@ -29,6 +29,9 @@ const (
 	BlockRuleName = "JulesFernwartungSSHSperren"
 	// BlockRuleDisplayName is what she sees in the firewall's list.
 	BlockRuleDisplayName = "Jules Fernwartung (SSH) sperren"
+	// BlockRuleStandInName is a second block rule that stands only while
+	// Repair puts a new block rule in the place of one it cannot mend.
+	BlockRuleStandInName = "JulesFernwartungSSHSperrenErsatz"
 	// sshdStopWait bounds the wait for sshd to stop.
 	sshdStopWait = 10 * time.Second
 )
@@ -40,6 +43,9 @@ type winSystem struct {
 	exe        string // the gate's own binary, in %ProgramFiles%\Jules Solutions
 	powershell string // Windows PowerShell 5.1 in System32, never a per-user path
 	logPath    string
+	// shell stands in for PowerShell in tests, so they see the very texts
+	// the gate runs; nil runs PowerShell (ps).
+	shell func(timeout time.Duration, command string) (string, error)
 
 	mu      sync.Mutex
 	helpers map[uint32]windows.Handle // her session -> the helper process we started
@@ -166,15 +172,29 @@ func (w *winSystem) Block(on bool) error {
 const (
 	psEffectTimeout  = 15 * time.Second // the rule on or off
 	psObserveTimeout = 75 * time.Second // the firewall reads and the repair
+	psWaitDelay      = 4 * time.Second  // for the output to close once the program has ended
 )
 
-// ps runs one Windows PowerShell 5.1 command from System32 within timeout
-// and returns its output; a timeout is an error.
+// psModule stands before every command. Without it, the first firewall command
+// after the machine starts makes PowerShell search all its module folders:
+// 25 s on GitHub's Windows 11 (ARM), beyond Block's deadline; under 3 s with it.
+const psModule = "Import-Module NetSecurity\n"
+
+// ps runs a command about firewall rules in Windows PowerShell 5.1 within
+// timeout and returns its output; a timeout is an error.
 func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
+	if w.shell != nil {
+		return w.shell(timeout, psModule+command)
+	}
+	return w.runPS(timeout, psModule+command)
+}
+
+// runPS runs one command with the Windows PowerShell of System32.
+func (w *winSystem) runPS(timeout time.Duration, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if ctx.Err() != nil {

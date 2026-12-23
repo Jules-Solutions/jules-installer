@@ -31,4 +31,4 @@ preview:
 # window: the real WebView2 window (Windows); the manifest is embedded first.
 window:
 	go run ./tools/winres -manifest build/windows/jules-installer.exe.manifest cmd/gi-preview
-	CGO_ENABLED=0 go build -tags desktop,production -ldflags "-H windowsgui" -o bin/gi-preview.exe ./cmd/gi-preview
+	CGO_ENABLED=0 go build -tags desktop,production,wv2runtime.error -ldflags "-H windowsgui" -o bin/gi-preview.exe ./cmd/gi-preview
