@@ -37,14 +37,18 @@ type Request struct {
 
 // Response is the gate's answer, one JSON line.
 type Response struct {
-	V       int     `json:"v"`
-	OK      bool    `json:"ok"`
-	ErrKey  string  `json:"err_key,omitempty"`
-	State   State   `json:"state"`
-	Mode    Mode    `json:"mode"`
-	Offered []Mode  `json:"offered,omitempty"`
-	Address string  `json:"address,omitempty"` // her form of address (du|sie), for her helper's texts
-	Granted bool    `json:"granted"`           // access granted by the record, even if the watch is not healthy yet
+	V       int    `json:"v"`
+	OK      bool   `json:"ok"`
+	ErrKey  string `json:"err_key,omitempty"`
+	State   State  `json:"state"`
+	Mode    Mode   `json:"mode"`
+	Offered []Mode `json:"offered,omitempty"`
+	Address string `json:"address,omitempty"` // her form of address (du|sie), for her helper's texts
+	Granted bool   `json:"granted"`           // access granted by the record, even if the watch is not healthy yet
+	// Healthy: the watch has read the machine since the gate started and
+	// reports healthy. Until then the state is zu whatever the record says,
+	// so setup believes a zu only from a healthy gate.
+	Healthy bool    `json:"healthy"`
 	Banner  *Banner `json:"banner,omitempty"`
 	// Notices: the oldest NoticePage pending notices for her "Jules war
 	// verbunden" window; NoticesTotal counts all. absence-ack count=<n>

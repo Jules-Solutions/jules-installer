@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,24 +16,12 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv"
 )
 
-// Names on the machine (support-gate.md, Parts and Machine setup).
-const (
-	SshdService     = "sshd"
-	EventLogService = "EventLog"
-	// BlockRuleName is the block rule's Name, which never changes with the
-	// language; its DisplayName is "Jules Fernwartung (SSH) sperren" (setup
-	// item 6, support-gate.md r5). Enabled means closed.
-	BlockRuleName = "JulesFernwartungSSHSperren"
-	// BlockRuleDisplayName is what she sees in the firewall's list.
-	BlockRuleDisplayName = "Jules Fernwartung (SSH) sperren"
-	// BlockRuleStandInName is a second block rule that stands only while
-	// Repair puts a new block rule in the place of one it cannot mend.
-	BlockRuleStandInName = "JulesFernwartungSSHSperrenErsatz"
-	// sshdStopWait bounds the wait for sshd to stop.
-	sshdStopWait = 10 * time.Second
-)
+// sshdStopWait bounds the wait for sshd to stop. The names on the machine are in names.go.
+const sshdStopWait = 10 * time.Second
 
 // winSystem is the System on Windows. It runs as LocalSystem inside the
 // service JulesSupportGate.
@@ -193,7 +180,11 @@ func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
 func (w *winSystem) runPS(timeout time.Duration, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
+	cmd, done, err := winenv.Command(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
