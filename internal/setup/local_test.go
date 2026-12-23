@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -264,8 +265,12 @@ func TestJulesLocalKeyGoesToOneAddress(t *testing.T) {
 			srv := httptest.NewServer(nofollowtest.Redirect(status, el.URL))
 			t.Cleanup(srv.Close)
 			in, uv := testInstaller(t, srv.URL)
-			if _, err := in.install(context.Background(), localKey); !errors.Is(err, nofollow.ErrRedirect) {
+			_, err := in.install(context.Background(), localKey)
+			if !errors.Is(err, nofollow.ErrRedirect) {
 				t.Errorf("err = %v, want ErrRedirect", err)
+			}
+			if strings.Contains(fmt.Sprint(err), nofollowtest.Marker) {
+				t.Errorf("the error names the redirect's target: %v", err)
 			}
 			if n := len(el.Requests()); n != 0 || el.Carried(localKey) || len(uv.calls) != 0 {
 				t.Errorf("%d requests reached Elsewhere, key carried %v, uv ran %v", n, el.Carried(localKey), uv.calls)

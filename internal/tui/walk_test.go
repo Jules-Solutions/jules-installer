@@ -355,7 +355,7 @@ func TestWalkTheBrowser(t *testing.T) {
 	w.see("Choose Your Install")
 	w.send("2" + enter)
 	w.see("Authenticated successfully", "browser")
-	if u := <-opened; !strings.Contains(u, "/installer/authorize?redirect_uri=http://localhost:") {
+	if u := <-opened; !strings.Contains(u, "/installer/authorize?redirect_uri=http://127.0.0.1:") {
 		t.Errorf("the browser opened %s", u)
 	}
 	w.send(enter)

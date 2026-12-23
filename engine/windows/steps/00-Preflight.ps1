@@ -53,11 +53,11 @@ if (Test-MachineScope) {
     $mfacts = [ordered]@{ when = (Get-Date).ToString('s'); computer = $env:COMPUTERNAME; targetUserSid = $TargetUserSid; smartAppControl = (Get-SacRecord $sac) }
     if (-not $OutFile) { $OutFile = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ("Jules Solutions\engine\preflight-machine-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }   # the known folder, not $env:ProgramData, which her environment can set
     if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
-    else { Write-TextFile $OutFile ($mfacts | ConvertTo-Json -Depth 6) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
+    else { Write-TextFile $OutFile ($mfacts | ConvertTo-Json -Depth 6) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -Kind 'change' -Id 'bestandesaufnahme' -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
     exit (Get-StepExitCode $start)
 }
 
-$p = Import-ClientProfile $Client
+$p = Read-StepClientProfile $Client
 $facts = [ordered]@{ client = $p.ClientId; when = (Get-Date).ToString('s'); computer = $env:COMPUTERNAME; user = $env:USERNAME }
 
 # ---------------------------------------------------------------- system
@@ -271,7 +271,7 @@ if (-not $SkipNetwork) {
 $exit = Get-StepExitCode $start
 if (-not $OutFile) { $OutFile = Join-Path $env:LOCALAPPDATA ("JulesSolutions\preflight-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 if ($WhatIfPreference) { Add-Report 'PLAN' "Bestandesaufnahme speichern unter $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record_plan' -Values @{ path = $OutFile } }
-else { Write-TextFile $OutFile ($facts | ConvertTo-Json -Depth 8) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -Id 'bestandesaufnahme' -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
+else { Write-TextFile $OutFile ($facts | ConvertTo-Json -Depth 8) (New-Object Text.UTF8Encoding($false)); Add-Report 'OK' "Bestandesaufnahme: $OutFile" -Kind 'change' -Id 'bestandesaufnahme' -TextKey 'engine.00.record' -Values @{ path = $OutFile } }
 Write-Host ''
 if ($exit) { Write-Host 'Die Vorprüfung hat ein Hindernis gefunden (FEHLT oben). Vor Schritt 10 beheben oder den Plan anpassen.' -ForegroundColor Red }
 else { Write-Host 'Vorprüfung: kein Hindernis. Lesen Sie die HINWEIS-Zeilen: sie bestimmen den Plan für den Termin.' -ForegroundColor White }

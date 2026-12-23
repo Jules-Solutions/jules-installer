@@ -43,3 +43,12 @@ jobs:
         # cmd/jules-setup/integration_test.go. Timeout generous because
         # each test shells out to `go build`.
         run: go test -tags integration -timeout 600s ./cmd/jules-setup/
+
+      - name: go vet + test (unit) on an arm64 Mac
+        # CI's Mac leg runs on Intel (ci.yml), and the release is built for both.
+        if: matrix.os == 'macos-latest'
+        run: |
+          set -euo pipefail
+          test "$(go env GOARCH)" = arm64
+          go vet ./...
+          go test -short ./...
