@@ -359,7 +359,7 @@ func TestWalkTheBrowser(t *testing.T) {
 		t.Errorf("the browser opened %s", u)
 	}
 	w.send(enter)
-	w.see("Environment Audit")
+	w.see("Environment Audit", "auto-installed") // the question: a key during the scan is dropped
 	w.send("n")
 	w.see("Press Enter to continue")
 	w.send(enter)
@@ -552,7 +552,7 @@ func TestWalkSignInAgain(t *testing.T) {
 	w.send(goodKey + enter)
 	w.see("Authenticated successfully")
 	w.send(enter)
-	w.see("Environment Audit")
+	w.see("Environment Audit", "auto-installed") // the question: a key during the scan is dropped
 	w.send("n")
 	w.see("Press Enter to continue")
 	w.send(enter)
