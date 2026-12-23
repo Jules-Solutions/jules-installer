@@ -1,7 +1,10 @@
 // Package audit tests for the tier-aware severity + install filters.
 package audit
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCheck_StatusForTier(t *testing.T) {
 	cases := []struct {
@@ -85,5 +88,43 @@ func TestCountInstallableForTier(t *testing.T) {
 	}
 	if got := CountInstallableForTier(checks, "tier2"); got != 1 {
 		t.Errorf("Tier 2 installable count = %d, want 1 (only Claude Code)", got)
+	}
+}
+
+// uv's installer throws under the execution policy of a new Windows PC (Restricted) unless its process bypasses it.
+func TestUVInstallCommand(t *testing.T) {
+	command := func(goos string) (string, []string) {
+		return webInstallCommand(goos, "https://astral.sh/uv/install.ps1", "sh", "https://astral.sh/uv/install.sh")
+	}
+	name, args := command("windows")
+	line := strings.Join(args, " ")
+	if name != "powershell" || !strings.Contains(line, "-ExecutionPolicy Bypass") || !strings.Contains(line, "https://astral.sh/uv/install.ps1") {
+		t.Errorf("windows: %s %s", name, line)
+	}
+	if name, args := command("linux"); name != "sh" || !strings.Contains(strings.Join(args, " "), "https://astral.sh/uv/install.sh") {
+		t.Errorf("linux: %s %v", name, args)
+	}
+}
+
+// No check offers to make an SSH key: nothing in the install uses one it makes.
+func TestSSHKeysAreNotInstallable(t *testing.T) {
+	for _, tier := range []string{"", "tier1", "tier2"} {
+		if (Check{Name: "SSH Keys", Status: StatusWarn}).InstallableForTier(tier) {
+			t.Errorf("tier %q: the SSH Keys check offers an install", tier)
+		}
+	}
+}
+
+// With no key, the check says so without telling the user to make one.
+func TestCheckSSHWithoutKeys(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	c := CheckSSH()
+	if c.Status != StatusWarn {
+		t.Errorf("status = %q, want warn", c.Status)
+	}
+	if strings.Contains(c.Detail, "ssh-keygen") || strings.Contains(c.Detail, "needed") {
+		t.Errorf("detail %q still asks for a key", c.Detail)
 	}
 }

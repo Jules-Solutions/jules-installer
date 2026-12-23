@@ -9,7 +9,7 @@ import (
 )
 
 // machineTasks are the Go actions the elevated phase may run beside the engine's scripts. Each validates its own
-// arguments. Another part adds its own in an init of its file (the support gate: cmd/jules-setup/gate.go).
+// arguments. Another part adds its own in an init of its file (the support gate: cmd/jules-setup/support.go).
 var machineTasks = []elevate.MachineTask{elevate.VaultAlias{}}
 
 // runElevated is --elevated <plan>: the one administrator phase (internal/elevate). Its exit code tells the user

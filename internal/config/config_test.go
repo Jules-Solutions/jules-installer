@@ -47,13 +47,13 @@ func TestConfigRoundTrip(t *testing.T) {
 			APIKey:  "dck_test_12345",
 			APIURL:  "https://api.example.test",
 			AuthURL: "https://auth.example.test",
-			MCPURL:  "https://mcp.example.test/sse",
+			MCPURL:  "https://mcp.example.test/sse", // not our host: the user's own address, it stays
 		},
 		Local: LocalConfig{
 			Tier:      TierRemote,
 			VaultPath: "/tmp/test.Life",
 			Shell:     "bash",
-			MCPPath:   "/home/test/.claude/.mcp.json",
+			MCPPath:   "/home/test/.claude.json",
 		},
 	}
 
@@ -101,6 +101,7 @@ func TestConfigPath_Mode(t *testing.T) {
 
 func TestDefaultTier2MCPPath(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
 	} else {
@@ -110,12 +111,16 @@ func TestDefaultTier2MCPPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultTier2MCPPath: %v", err)
 	}
-	want := filepath.Join(home, ".claude", ".mcp.json")
+	// Measured with `claude mcp list` (2.1.355): it lists the servers of ~/.claude.json, and of .claude.json in
+	// CLAUDE_CONFIG_DIR when that is set. It does not list those of ~/.claude/.mcp.json.
+	want := filepath.Join(home, ".claude.json")
 	if got != want {
 		t.Errorf("DefaultTier2MCPPath() = %q, want %q", got, want)
 	}
-	if !strings.HasSuffix(got, ".mcp.json") {
-		t.Errorf("Tier 2 MCP path must end in .mcp.json, got %q", got)
+	moved := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", moved)
+	if got, err := DefaultTier2MCPPath(); err != nil || got != filepath.Join(moved, ".claude.json") {
+		t.Errorf("with CLAUDE_CONFIG_DIR: %q, %v; want .claude.json in %q", got, err, moved)
 	}
 }
 
@@ -160,5 +165,88 @@ func TestLocalToolsMCP_RoundTrip(t *testing.T) {
 	}
 	if !reloaded.Local.LocalToolsMCP {
 		t.Error("local_tools_mcp did not survive TOML round-trip")
+	}
+}
+
+// The MCP address was written in five files and all five were wrong together. The program's Go code holds it once.
+func TestTheMCPAddressIsWrittenOnce(t *testing.T) {
+	root := filepath.Join("..", "..")
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("not at the module root: %v", err)
+	}
+	var files, hits []string
+	for _, dir := range []string{"cmd", "internal", "pkg"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			files = append(files, path)
+			data, err := os.ReadFile(path)
+			if strings.Contains(string(data), `"https://`+mcpHost) {
+				hits = append(hits, filepath.ToSlash(path))
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(files) < 50 || len(hits) != 1 || !strings.HasSuffix(hits[0], "internal/config/config.go") {
+		t.Errorf("of %d files, %v hold the address; want internal/config/config.go alone", len(files), hits)
+	}
+}
+
+func TestEffectiveMCPURL(t *testing.T) {
+	if MCPURL != "https://mcp.jules.solutions/mcp/" {
+		t.Fatalf("MCPURL = %q; the platform serves MCP at /mcp/, with the slash", MCPURL)
+	}
+	// Ours and retired, or empty: the live address.
+	for _, stored := range []string{
+		"", "  ", MCPURL,
+		"https://mcp.jules.solutions/sse", "https://mcp.jules.solutions/sse/", "http://mcp.jules.solutions/sse",
+		"https://mcp.jules.solutions/mcp", "http://mcp.jules.solutions/mcp/", "https://MCP.jules.solutions/sse",
+		"https://mcp.jules.solutions", "https://mcp.jules.solutions/",
+	} {
+		if got := EffectiveMCPURL(stored); got != MCPURL {
+			t.Errorf("EffectiveMCPURL(%q) = %q, want %q", stored, got, MCPURL)
+		}
+	}
+	// Anything else was set by the user: it stays, a /sse of his own server too.
+	for _, stored := range []string{
+		"https://mcp.example.test/sse", "http://127.0.0.1:8765/mcp/", "https://mcp.jules.solutions:8443/sse",
+		"https://mcp.jules.solutions/other", "https://mcp.jules.solutions.example.test/sse", "https://mcp.jules.solutions/mcp/?x=1",
+	} {
+		if got := EffectiveMCPURL(stored); got != stored {
+			t.Errorf("EffectiveMCPURL(%q) = %q, want it unchanged", stored, got)
+		}
+	}
+}
+
+// v0.4.0 saved the retired address in config.toml: a re-run reads the live one, and the next save stores it.
+func TestLoadConfigHealsTheRetiredAddress(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("HOME", dir)
+	cfg := DefaultConfig()
+	cfg.Auth.MCPURL = "https://mcp.jules.solutions/sse"
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadConfig()
+	if err != nil || got.Auth.MCPURL != MCPURL {
+		t.Fatalf("loaded %q, %v; want %s", got.Auth.MCPURL, err, MCPURL)
+	}
+}
+
+// The folder's name starts with a capital, also for a name like ärni.
+func TestDefaultVaultPath(t *testing.T) {
+	for user, want := range map[string]string{"felix": "Felix.Life", "ärni": "Ärni.Life", "Zoë": "Zoë.Life"} {
+		home := filepath.Join(t.TempDir(), user)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("HOME", home)
+		if got := DefaultVaultPath(); got != filepath.Join(home, want) {
+			t.Errorf("%s: %q, want %s", user, got, want)
+		}
 	}
 }

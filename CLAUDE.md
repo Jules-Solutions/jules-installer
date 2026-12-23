@@ -2,7 +2,7 @@
 
 > Cross-platform installer binary for Jules.Solutions
 > Stack: Go 1.26+, Bubbletea, Lipgloss, Bubbles
-> Output: ~10MB static binary per platform (Windows .exe, macOS universal, Linux)
+> Output: one static binary per platform and architecture: about 10 MB for macOS and Linux, about 16 MB for Windows, which carries the window
 
 ## Build
 
@@ -12,6 +12,10 @@ make build                                       # with version info
 make run                                         # build + run
 goreleaser build --snapshot --clean              # cross-compile all platforms
 ```
+
+## Release
+
+A `v*` tag starts `release.yml`: it calls `ci.yml` and `integration.yml` on the tagged commit, then GoReleaser publishes. When GitHub has no arm64 Mac, it drops that job after 15 minutes and the release waits: "Re-run failed jobs" on the run continues it. `internal/workflowpins` holds that gate, and the pins: actions stand at a commit, Go and GoReleaser at one exact version in every workflow. A newer one comes by pull request, and whoever changes a pin compares the commit with the tag on GitHub, because the test sees only its form.
 
 ## Architecture
 
@@ -36,9 +40,16 @@ internal/runner/         →  non-interactive install flow used by --yes. Same l
 internal/auth/           →  3 auth methods (browser, device code, API key paste)
 internal/audit/          →  environment detection, tier-aware severity + install filters
 internal/setup/          →  interactive questions, vault download, tier-aware MCP writer
-                            (supports optional jules-local stdio bridge via MCPWriteOptions)
-internal/config/         →  config types (incl. Tier, MCPPath, MCPURL, LocalToolsMCP),
+                            (supports optional jules-local stdio bridge via MCPWriteOptions),
+                            jules-local from jules-api (local.go)
+internal/config/         →  config types (incl. Tier, MCPPath, LocalToolsMCP), the platform's addresses
+                            (MCPURL, APIURL, AuthURL); MCPURL is written nowhere else in the Go code,
                             file I/O (~/.config/jules/config.toml)
+internal/console/        →  Windows: the console a verb needs. The release is a console program, so a shell waits for it;
+                            a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets what)
+internal/winclip/        →  Windows: empties the clipboard after she pasted her key
+tools/keyscan/           →  looks for the platform key on a PC after an install: files, names, alternate data streams.
+                            Not part of the installer; its exit codes are in main.go
 internal/update/         →  self-update checker (GitHub releases, notify-only)
 pkg/version/             →  build-time version injection via ldflags
 ```
@@ -48,23 +59,28 @@ pkg/version/             →  build-time version injection via ldflags
 The installer forces a tier choice right after the welcome screen (or via `--tier 1|2` flag).
 
 - **Tier 1 (`config.TierFull`)** — local vault, jules-local CLI, `.mcp.json` in vault root
-- **Tier 2 (`config.TierRemote`)** — MCP-only, `.mcp.json` at `~/.claude/.mcp.json`
+- **Tier 2 (`config.TierRemote`)** — MCP-only, the entry in Claude Code's user config `~/.claude.json` (`CLAUDE_CONFIG_DIR` moves it)
 
-Both tiers write the same `.mcp.json` shape: direct SSE URL + embedded `X-API-Key` header. The on-disk location is the only difference. File is mode 0600 (credential).
+Both tiers write the same entry: `"type": "http"`, `config.MCPURL`, embedded `X-API-Key` header. Claude Code skips an entry that has a `url` and no `type`. The writer merges: other servers and other keys in the file stay. File is mode 0600 (credential).
+
+jules-local comes from `GET /api/vault/jules-local` (`internal/setup/local.go`): the API key goes to that one constant address and follows no redirect, and nothing is installed before the sha256 checks pass. A failed install is a failed setup, never a warning.
 
 Flow:
 ```
-Welcome → Tier pick → Auth → Audit → [Tier 1: Setup questions → Vault download → MCP write → Install jules-local → Done]
+Welcome → Tier pick → Auth → Audit → [Tier 1: Setup questions → Vault download → Install jules-local → MCP write → Done]
                                     → [Tier 2:                                   → MCP write                      → Done]
 ```
 
-Re-run (no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Exit.
+Re-run (no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Sign in again / Toggle local-tools MCP (Tier 1) / Exit.
+
+The terminal screens are tested by walking them (`internal/tui/walk_test.go`): the real program in Bubbletea's loop, its input the bytes a terminal sends, its output what a window of 80x24 shows. A new screen or field gets a walk. Bubbletea drops lines from the top when a screen is taller than the window; `fit` breaks lines that are wider.
 
 ## Auth Flow
 
 1. **Browser callback** (primary): start localhost server → open browser → receive API key
-2. **Device code** (fallback): display code → user enters at auth.jules.solutions/device → poll for key
-3. **API key paste** (last resort): user pastes `dck_...` key manually
+2. **API key paste** (`k`): user pastes `dck_...` key manually
+
+A sign-in's result counts only on its own screen: the browser's goes on in the background when the user pastes a key, and its timeout must not end what he does by then. The device code flow (`internal/auth/device.go`) exists, but no terminal screen offers it, because the code is never shown.
 
 Auth service base URL: `https://auth.jules.solutions`
 

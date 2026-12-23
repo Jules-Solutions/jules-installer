@@ -32,7 +32,7 @@ type Session struct {
 	// Remove runs the elevated removal, her one admin prompt, which sends
 	// the gate "remove" itself (t32). Nil: this build has no removal, and
 	// her click shows fernwartung.fehler.intern.
-	Remove func() error
+	Remove RemoveFunc
 	// Notify draws a new view (the host's Notify). Nil draws nothing.
 	Notify func(gui.ViewModel)
 	Now    func() time.Time // nil: time.Now
@@ -46,6 +46,14 @@ type Session struct {
 }
 
 var _ gui.Model = (*Session)(nil)
+
+// RemoveFunc runs the removal and reports whether a rest of it goes at the
+// next boot. It returns ErrRemovalDeclined when she cancelled the
+// administrator prompt: nothing was removed.
+type RemoveFunc func() (atBoot bool, err error)
+
+// ErrRemovalDeclined: she cancelled the administrator prompt.
+var ErrRemovalDeclined = errors.New("window: the administrator prompt was cancelled, nothing was removed")
 
 // Start asks the gate for its state once the window is up. Until the answer
 // the page is busy; the call runs aside, so the window draws at once.
@@ -131,12 +139,19 @@ func (s *Session) send(after Model, in Intent, before Model) Model {
 		after.Resp = resp
 	}
 	if in.Removal {
-		err := ErrNoRemoval
+		atBoot, err := false, ErrNoRemoval
 		if s.Remove != nil {
-			err = s.Remove()
+			atBoot, err = s.Remove()
 		}
 		if err != nil {
 			s.log("removal: " + err.Error())
+		}
+		switch {
+		case err == nil:
+			after.Removed, after.AtBoot = true, atBoot
+		case errors.Is(err, ErrRemovalDeclined):
+			after.Declined = true
+		default:
 			after.LastErr = gate.ErrKeyInternal
 		}
 	}
@@ -212,7 +227,8 @@ func DataDir() (string, error) {
 // in du and Sie), one window at a time, its own WebView2 folder, the
 // installer's size. The session draws through the host.
 func NewHost(s *Session) (*gui.Host, error) {
-	title, err := s.Catalog.For(i18n.Sie).T(keyTitel, nil)
+	text := s.Catalog.For(i18n.Sie) // the gate has not answered yet, so her form of address is not known
+	title, err := text.T(keyTitel, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -220,16 +236,50 @@ func NewHost(s *Session) (*gui.Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &gui.Host{Title: title, InstanceID: InstanceID, DataDir: dir, Model: s, Start: s.Start}
+	h := &gui.Host{Title: title, Text: text, InstanceID: InstanceID, DataDir: dir, Model: s, Start: s.Start}
 	s.Notify = h.Notify
 	return h, nil
 }
 
+// cleanTries and cleanEvery bound the wait for WebView2's own processes, which
+// end a moment after the window and hold files in its folder until then.
+const (
+	cleanTries = 20
+	cleanEvery = 500 * time.Millisecond
+)
+
+// cleanUp removes what the gate's parts wrote below base (%LOCALAPPDATA%):
+// this window's folder and her helper's log, once the gate is gone from this
+// PC. The elevated removal cannot take the files this window still holds, and
+// leaves them to it. It runs with her rights, and never leaves base.
+func cleanUp(base string, installed func() (bool, error), sleep func(time.Duration)) error {
+	if on, err := installed(); err != nil || on {
+		return err
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := filepath.Join("JulesSolutions", "gate")
+	for i := 1; ; i++ {
+		if err = root.RemoveAll(dir); err == nil {
+			return nil
+		}
+		if i == cleanTries {
+			return fmt.Errorf("remove %s: %w", dir, err)
+		}
+		sleep(cleanEvery)
+	}
+}
+
 // Main runs "jules-installer gate window", the Start-menu entry «Jules
-// Fernwartung»: it opens her window and blocks until she closes it. It
+// Fernwartung»: it opens her window and blocks until she closes it. After a
+// removal it then takes its own files along (cleanUp). It
 // returns the gate's exit codes; a build without the window exits with
-// gate.ExitUnavailable. Its log lines go to stderr.
-func Main(stderr io.Writer) int {
+// gate.ExitUnavailable. Its log lines go to stderr. remove is the elevated
+// removal behind «Fernwartung entfernen».
+func Main(stderr io.Writer, remove RemoveFunc) int {
 	lg := log.New(stderr, "gate window: ", 0)
 	cat, err := i18n.Default()
 	if err != nil {
@@ -239,6 +289,7 @@ func Main(stderr io.Writer) int {
 	s := &Session{
 		Catalog: cat,
 		Gate:    func(r gate.Request) (gate.Response, error) { return gate.Call(r, gate.CallTimeout) },
+		Remove:  remove,
 		Log:     func(line string) { lg.Println(line) },
 	}
 	h, err := NewHost(s)
@@ -249,6 +300,11 @@ func Main(stderr io.Writer) int {
 	if err := h.Run(); err != nil {
 		lg.Println(err)
 		return gate.ExitUnavailable
+	}
+	if base, err := os.UserCacheDir(); err != nil {
+		lg.Println(err)
+	} else if err := cleanUp(base, gate.ServiceInstalled, time.Sleep); err != nil {
+		lg.Println(err)
 	}
 	return gate.ExitOK
 }

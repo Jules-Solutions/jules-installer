@@ -3,8 +3,11 @@ package audit
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
+	"slices"
+	"strings"
 )
 
 // Status values for a Check result.
@@ -49,7 +52,7 @@ func (c Check) Installable() bool {
 var tier2Critical = map[string]bool{
 	"Platform":    true, // metadata, always pass
 	"Claude Code": true, // THE consumer of the MCP config we're about to write
-	"Disk Space":  true, // sanity check — ~/.claude/.mcp.json still needs to be writable
+	"Disk Space":  true, // sanity check — ~/.claude.json still needs to be writable
 }
 
 // StatusForTier returns the effective status for display purposes, adjusted
@@ -192,7 +195,6 @@ var installers = map[string]func() error{
 	"Node.js":     installNode,
 	"Claude Code": installClaude,
 	"Editors":     installEditors,
-	"SSH Keys":    installSSHKeys,
 }
 
 // --- Platform install helpers ---
@@ -258,25 +260,57 @@ func installPython() error {
 		if err := runInstallCmd("winget", "install", "--id", "Python.Python.3.13", "-e", "--accept-source-agreements", "--accept-package-agreements"); err != nil {
 			return err
 		}
-		// Install uv
-		return runInstallCmd("powershell", "-Command", "irm https://astral.sh/uv/install.ps1 | iex")
+		return InstallUV()
 	case "darwin":
 		if hasCommand("brew") {
 			if err := runInstallCmd("brew", "install", "python"); err != nil {
 				return err
 			}
 		}
-		// Install uv via curl
-		return runInstallCmd("sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh")
+		return InstallUV()
 	default:
 		if hasCommand("apt-get") {
 			if err := runInstallCmd("sudo", "apt-get", "install", "-y", "python3", "python3-pip"); err != nil {
 				return err
 			}
 		}
-		// Install uv
-		return runInstallCmd("sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh")
+		return InstallUV()
 	}
+}
+
+// InstallUV installs uv for the current user with its own installer (docs.astral.sh/uv).
+func InstallUV() error {
+	name, args := webInstallCommand(runtime.GOOS, "https://astral.sh/uv/install.ps1", "sh", "https://astral.sh/uv/install.sh")
+	return runWebInstaller(name, args)
+}
+
+func runWebInstaller(name string, args []string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Env = withoutPSModulePath(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w\n%s", name, err, out)
+	}
+	return nil
+}
+
+// withoutPSModulePath is env for a Windows PowerShell child. PowerShell 7 puts its own module folders in
+// PSModulePath, and a powershell.exe that inherits them through this program cannot load its own modules: uv's
+// installer then stops at Get-ExecutionPolicy. Without the variable powershell.exe uses its own folders.
+func withoutPSModulePath(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(name, "PSModulePath")
+	})
+}
+
+// webInstallCommand runs a tool's own installer from its address. On Windows uv's refuses to run under the execution
+// policy a new PC has (Restricted), so this one process bypasses it, as uv's documentation does. The PC's policy does
+// not change. Elsewhere shell runs the script at url.
+func webInstallCommand(goos, ps1, shell, url string) (string, []string) {
+	if goos == "windows" {
+		return "powershell", []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm " + ps1 + " | iex"}
+	}
+	return shell, []string{"-c", "curl -LsSf " + url + " | " + shell}
 }
 
 func installNode() error {
@@ -306,12 +340,11 @@ func installNode() error {
 	}
 }
 
+// installClaude installs Claude Code with its own installer (code.claude.com/docs/en/setup), for the current user. It
+// needs neither Node.js nor npm, which a new PC does not have.
 func installClaude() error {
-	// Claude Code is installed via npm globally.
-	if !hasCommand("npm") {
-		return fmt.Errorf("npm required — install Node.js first, then: npm install -g @anthropic-ai/claude-code")
-	}
-	return runInstallCmd("npm", "install", "-g", "@anthropic-ai/claude-code")
+	name, args := webInstallCommand(runtime.GOOS, "https://claude.ai/install.ps1", "bash", "https://claude.ai/install.sh")
+	return runWebInstaller(name, args)
 }
 
 func installEditors() error {
@@ -341,31 +374,4 @@ func installEditors() error {
 		return fmt.Errorf("install Obsidian: https://obsidian.md — VS Code: https://code.visualstudio.com")
 	}
 	return lastErr
-}
-
-func installSSHKeys() error {
-	// Generate an ed25519 key with no passphrase (user can add one later).
-	if hasCommand("ssh-keygen") {
-		home, _ := exec.Command("sh", "-c", "echo $HOME").Output()
-		if runtime.GOOS == "windows" {
-			// Windows ssh-keygen
-			return runInstallCmd("ssh-keygen", "-t", "ed25519", "-N", "", "-f",
-				fmt.Sprintf("%s\\.ssh\\id_ed25519", getHomeDir()))
-		}
-		_ = home
-		return runInstallCmd("ssh-keygen", "-t", "ed25519", "-N", "", "-f",
-			fmt.Sprintf("%s/.ssh/id_ed25519", getHomeDir()))
-	}
-	return fmt.Errorf("ssh-keygen not found — install OpenSSH")
-}
-
-func getHomeDir() string {
-	if h, err := exec.Command("sh", "-c", "echo $HOME").Output(); err == nil {
-		s := string(h)
-		if len(s) > 0 && s[len(s)-1] == '\n' {
-			s = s[:len(s)-1]
-		}
-		return s
-	}
-	return "~"
 }

@@ -3,6 +3,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -13,9 +14,19 @@ import (
 
 // apiKeyVerifyResponse is returned by /api/auth/api-key/verify.
 type apiKeyVerifyResponse struct {
-	Valid  bool   `json:"valid"`
-	Error  string `json:"error"`
-	UserID string `json:"user_id"`
+	Valid bool            `json:"valid"`
+	Error json.RawMessage `json:"error"` // {"message": "...", "code": "..."}, or null
+}
+
+// reason is the service's own word for a refused key, "" when it gives none this program can read.
+func (r apiKeyVerifyResponse) reason() string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(r.Error, &e) != nil {
+		return ""
+	}
+	return e.Message
 }
 
 // apiKeyFlow validates a user-provided API key against the auth service.
@@ -26,15 +37,18 @@ func apiKeyFlow(authURL, key string) (string, error) {
 	key = strings.TrimSpace(key)
 
 	if !strings.HasPrefix(key, "dck_") {
-		return "", fmt.Errorf("API keys must start with dck_ — got %q", truncate(key, 12))
+		return "", fmt.Errorf("API keys start with dck_, and this text does not") // never show it: it may be a password
 	}
 
 	if err := verifyAPIKey(authURL, key); err != nil {
-		return "", fmt.Errorf("key validation failed: %w", err)
+		return "", err
 	}
 
 	return key, nil
 }
+
+// errKeyRefused: the service knows no such key, or it is disabled or expired.
+var errKeyRefused = errors.New("Jules.Solutions refused this key. Copy the whole key and try again")
 
 // verifyAPIKey sends the key to the auth service for server-side validation.
 // The auth service endpoint is POST /api/auth/api-key/verify with JSON body { "key": "dck_..." }.
@@ -53,39 +67,29 @@ func verifyAPIKey(authURL, key string) error {
 	// again on 307 and 308, and the headers on every redirect).
 	resp, err := nofollow.Client(nil, 10*time.Second).Do(req)
 	if err != nil {
-		return fmt.Errorf("calling verify endpoint: %w", err)
+		return fmt.Errorf("Jules.Solutions cannot be reached. Check your internet connection (%w)", nofollow.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("key rejected by server (invalid or revoked)")
+		return errKeyRefused
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("verify endpoint returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("Jules.Solutions could not check the key (HTTP %d). Try again in a minute", resp.StatusCode)
 	}
 
 	var vr apiKeyVerifyResponse
 	if err := json.NewDecoder(resp.Body).Decode(&vr); err != nil {
-		return fmt.Errorf("decoding verify response: %w", err)
+		return fmt.Errorf("Jules.Solutions gave an answer this installer cannot read. Try again in a minute (%w)", err)
 	}
 
 	if !vr.Valid {
-		msg := vr.Error
-		if msg == "" {
-			msg = "key marked invalid by server"
+		if why := vr.reason(); why != "" {
+			return fmt.Errorf("%w: %s", errKeyRefused, why)
 		}
-		return fmt.Errorf("%s", msg)
+		return errKeyRefused
 	}
 
 	return nil
-}
-
-// truncate returns s shortened to at most n runes, appending "..." if cut.
-func truncate(s string, n int) string {
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-	return string(runes[:n]) + "..."
 }
