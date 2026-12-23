@@ -23,10 +23,9 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
-)
 
-// GuardTaskName is the guard task in the task scheduler.
-const GuardTaskName = "Jules Fernwartung Wächter"
+	"github.com/Jules-Solutions/jules-installer/internal/winenv"
+)
 
 // sshDir is %ProgramData%\ssh, where OpenSSH keeps sshd_config and the key files.
 func sshDir() (string, error) {
@@ -155,8 +154,9 @@ $o = @(Get-NetFirewallPortFilter -Protocol TCP | Where-Object { @($_.LocalPort) 
 const standInPS = `$left = [bool]@(Get-NetFirewallRule -Name '` + BlockRuleStandInName + `*' | Where-Object { $_.Name -eq '` + BlockRuleStandInName + `' })`
 
 // ruleFiltersPS reads the filters of the rule in $r, and ruleShapePS renders
-// its shape from them (BlockRuleShape). The tamper check and Repair's
-// read-back use the same two, so they compare like with like.
+// its shape from them (BlockRuleShape). The tamper check, Repair's read-back
+// and setup's reading (RuleReadScript) use the same two, so they compare like
+// with like.
 const ruleFiltersPS = `$a = $r | Get-NetFirewallAddressFilter
 $p = $r | Get-NetFirewallPortFilter
 $app = $r | Get-NetFirewallApplicationFilter
@@ -274,7 +274,11 @@ func guardTaskSHA256() (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), psEffectTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskName, "/xml")
+	cmd, done, err := winenv.Command(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskPath, "/xml")
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.Output()
 	if ctx.Err() != nil {

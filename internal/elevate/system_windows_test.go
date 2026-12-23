@@ -10,6 +10,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv"
 )
 
 func currentUserSID(t *testing.T) string {
@@ -191,7 +193,7 @@ func TestConsoleFindsTheSignedInUser(t *testing.T) {
 }
 
 // Finding 6 of the #10 review: a machine-scope step takes nothing from the environment it was started from but the
-// account facts in accountVars; the system folders, PATH, the module path and TEMP are built, not inherited.
+// account facts in winenv.AccountVars; the system folders, PATH, the module path and TEMP are built, not inherited.
 func TestBuildStepEnvTakesNothingFromHerEnvironment(t *testing.T) {
 	environ := []string{
 		`Path=C:\Users\anna\bin;C:\Windows\System32`, `PSModulePath=C:\Users\anna\Documents\WindowsPowerShell\Modules`,
@@ -199,11 +201,12 @@ func TestBuildStepEnvTakesNothingFromHerEnvironment(t *testing.T) {
 		`JULES_SETUP_PATH_EXCLUDE=C:\Windows\System32`, `ProgramData=C:\Users\anna\pd`, `SystemRoot=C:\Users\anna\win`,
 		`ComSpec=C:\Users\anna\cmd.exe`, `TEMP=C:\Users\anna\tmp`, `PATHEXT=.PS1;.EXE`, `=C:=C:\`,
 	}
-	for _, a := range accountVars { // permit: every account fact the code lets through, from its own list
+	for _, a := range winenv.AccountVars { // permit: every account fact the code lets through, from its own list
 		environ = append(environ, a+"=from-"+strings.ToLower(a))
 	}
 	sys, tmp := `C:\Windows\System32`, `C:\ProgramData\Jules Solutions\engine\tmp`
-	got := buildStepEnv(environ, sys, `C:\Program Files`, `C:\Program Files (x86)`, `C:\Program Files\Common Files`, `C:\ProgramData`, tmp, `C:\Program Files\Jules Solutions`)
+	got := buildStepEnv(environ, winenv.Folders{System: sys, ProgramFiles: `C:\Program Files`, ProgramFilesX86: `C:\Program Files (x86)`,
+		CommonFiles: `C:\Program Files\Common Files`, ProgramData: `C:\ProgramData`}, tmp, `C:\Program Files\Jules Solutions`)
 	vals := map[string]string{}
 	for _, kv := range got {
 		name, val, _ := strings.Cut(kv, "=")
@@ -219,14 +222,14 @@ func TestBuildStepEnvTakesNothingFromHerEnvironment(t *testing.T) {
 			t.Errorf("%s reaches the step", kv)
 		}
 	}
-	for _, a := range accountVars {
+	for _, a := range winenv.AccountVars {
 		if vals[strings.ToUpper(a)] != "from-"+strings.ToLower(a) {
 			t.Errorf("the account fact %s is missing: %q", a, vals[strings.ToUpper(a)])
 		}
 	}
 	want := map[string]string{
 		"PATH":                 `C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Windows\System32\OpenSSH;C:\Program Files\Jules Solutions`,
-		"PSMODULEPATH":         `C:\Windows\System32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules`,
+		"PSMODULEPATH":         `C:\Windows\System32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules\`,
 		"SYSTEMROOT":           `C:\Windows`,
 		"COMSPEC":              `C:\Windows\System32\cmd.exe`,
 		"PROGRAMDATA":          `C:\ProgramData`,

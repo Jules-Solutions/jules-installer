@@ -14,6 +14,9 @@ var errWindowsOnly = errors.New("the support gate runs on Windows only")
 
 func callGate(Request, time.Duration) (Response, error) { return Response{}, errWindowsOnly }
 
+// ServiceInstalled: the gate's service exists on Windows only.
+func ServiceInstalled() (bool, error) { return false, errWindowsOnly }
+
 func runService(stderr io.Writer) int {
 	fmt.Fprintln(stderr, "gate run:", errWindowsOnly)
 	return ExitUnavailable

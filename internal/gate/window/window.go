@@ -60,6 +60,10 @@ const (
 	keyEntfernen      i18n.Key = "gate.fenster.entfernen"
 	keyEntfernenFrage i18n.Key = "gate.fenster.entfernen_frage"
 	keyEntfernenJa    i18n.Key = "gate.fenster.entfernen_ja"
+	keyEntfernt       i18n.Key = "gate.fenster.entfernt"
+	keyEntferntBleibt i18n.Key = "gate.fenster.entfernt_bleibt"
+	keyEntferntBoot   i18n.Key = "gate.fenster.entfernt_neustart"
+	keyNichtEntfernt  i18n.Key = "gate.fenster.nicht_entfernt"
 	keyAbbrechen      i18n.Key = "common.abbrechen"
 	keyZurueck        i18n.Key = "common.zurueck"
 	keyAchtung        i18n.Key = "gate.fenster.achtung"
@@ -88,6 +92,14 @@ type Model struct {
 	Offset  int    // the Verlauf page's offset, newest first
 	Confirm bool   // "Fernwartung entfernen?" is open
 	LastErr string // the error key of her last request, shown once
+	// Removed: the removal is done. The gate is gone, so the page says so,
+	// names what stays on the PC and offers nothing to click; AtBoot adds
+	// that a rest goes at the next boot.
+	Removed bool
+	AtBoot  bool
+	// Declined: she cancelled the administrator prompt of the removal, so
+	// nothing was removed. Shown once, and not as a failure.
+	Declined bool
 	// Busy: a request to the gate is in flight. The page shows it, and its
 	// buttons take no click until the answer is drawn.
 	Busy bool
@@ -111,7 +123,7 @@ func Act(m *Model, id, value string) (Intent, error) {
 	req := func(cmd gate.Command, args map[string]string) (Intent, error) {
 		return Intent{Request: &gate.Request{Cmd: cmd, Args: args}}, nil
 	}
-	m.LastErr = ""
+	m.LastErr, m.Declined = "", false
 	switch id {
 	case ActHereinlassen:
 		return req(gate.CmdOpen, nil)
@@ -206,7 +218,18 @@ func Build(c *i18n.Catalog, m Model) (gui.ViewModel, error) {
 	if m.LastErr != "" {
 		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockNote, Tone: gui.ToneFail, Spans: gui.Rich(t.k(t.or(i18n.Key(m.LastErr), keyIntern)))})
 	}
+	if m.Declined {
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockNote, Tone: gui.ToneNote, Spans: gui.Rich(t.k(keyNichtEntfernt))})
+	}
 	switch {
+	case m.Removed:
+		vm.Page = PageMain
+		vm.Title = t.k(keyTitel)
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockLead, Spans: gui.Rich(t.k(keyEntfernt))})
+		vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockText, Spans: gui.Rich(t.k(keyEntferntBleibt))})
+		if m.AtBoot {
+			vm.Blocks = append(vm.Blocks, gui.Block{Kind: gui.BlockText, Spans: gui.Rich(t.k(keyEntferntBoot))})
+		}
 	case m.Page == PageVerlauf:
 		buildVerlauf(t, m, &vm)
 	case m.Resp.State == "":
@@ -416,7 +439,7 @@ func Keys() []i18n.Key {
 	ks := []i18n.Key{
 		keyTitel, keyZu, keyWirdGeoeffnet, keyOffen, keyOffenStaendig, keyVerbunden,
 		keyHereinlassen, keySperren, keyModus, keyVerlauf, keyEntfernen, keyEntfernenFrage,
-		keyEntfernenJa, keyAbbrechen, keyZurueck, keyAchtung, keyReparieren, keyFremdeRegel,
+		keyEntfernenJa, keyEntfernt, keyEntferntBoot, keyNichtEntfernt, keyAbbrechen, keyZurueck, keyAchtung, keyReparieren, keyFremdeRegel,
 		keyFeldUnbekannt, keyVerlaufLeer, keyAelter, keyNeuer, keyAdmins, keyOhneAnmeldung,
 		keyEndeOhneAnm, keyEndeUnbekannt, keyBefehlUnbek, keyNochmals, keyIntern,
 		helper.KeyNoticeLine, helper.KeyNoticeLineActive,

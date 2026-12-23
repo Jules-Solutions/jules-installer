@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv/winenvtest"
 )
 
 // The gate's three PowerShell texts about firewall rules, tested in three
@@ -166,9 +168,13 @@ func TestEveryCommandOfTheGateIsKnown(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if x, _ := s.X.(*ast.Ident); s.Sel.Name == "ps" || s.Sel.Name == "runPS" || x != nil && x.Name == "exec" && strings.HasPrefix(s.Sel.Name, "Command") {
-					got[s.Sel.Name] = append(got[s.Sel.Name], fn.Name.Name)
+				call := s.Sel.Name
+				if x, _ := s.X.(*ast.Ident); x != nil && (x.Name == "exec" || x.Name == "winenv") && strings.HasPrefix(call, "Command") {
+					call = x.Name + "." + call
+				} else if call != "ps" && call != "runPS" {
+					return true
 				}
+				got[call] = append(got[call], fn.Name.Name)
 				return true
 			})
 		}
@@ -179,7 +185,7 @@ func TestEveryCommandOfTheGateIsKnown(t *testing.T) {
 	want := map[string][]string{
 		"ps":             {"Block", "repairRule", "ruleState"},
 		"runPS":          {"ps"},
-		"CommandContext": {"guardTaskSHA256", "runPS"},
+		"winenv.Command": {"guardTaskSHA256", "runPS"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the gate's calls that run a program: %v, want %v", got, want)
@@ -359,6 +365,7 @@ type fakeFirewall struct {
 
 func newFakeFirewall(t *testing.T, rules ...fakeRule) (*winSystem, *fakeFirewall) {
 	t.Helper()
+	winenvtest.Elevated(t)
 	f := &fakeFirewall{t: t, file: filepath.Join(t.TempDir(), "rules.json")}
 	b, err := json.Marshal(append([]fakeRule{}, rules...))
 	if err != nil {
@@ -718,6 +725,7 @@ func TestRepairNamesEveryCondition(t *testing.T) {
 			}
 		}
 	}
+	winenvtest.Elevated(t)
 	// Reads the cmdlet, runs none.
 	out, err := (&winSystem{powershell: testPowerShell(t)}).ps(time.Minute, `$ErrorActionPreference = 'Stop'
 $common = [Management.Automation.Cmdlet]::CommonParameters + [Management.Automation.Cmdlet]::OptionalCommonParameters
