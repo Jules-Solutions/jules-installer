@@ -87,6 +87,20 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-Parse.ps1
           exit $LASTEXITCODE
 
+      # Step 45 never replaces a jules-local that is running (engine/windows/tools/Test-JulesLocalHolders.ps1): the real
+      # step, a stand-in uv, real running programs.
+      - name: Test-JulesLocalHolders in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalHolders.ps1
+          exit $LASTEXITCODE
+
+      - name: Test-JulesLocalHolders in PowerShell 7
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalHolders.ps1
+          exit $LASTEXITCODE
+
   cross-compile:
     name: Cross-compile matrix (smoke)
     runs-on: ubuntu-latest
@@ -101,17 +115,21 @@ jobs:
 
       - name: Build all targets
         # Mirrors the GoReleaser matrix. Catches cross-platform build
-        # regressions before tag push.
+        # regressions before tag push. Windows is built as it is released, with
+        # the window's tags (TestReleaseConfig compares them).
         run: |
           set -euo pipefail
           for combo in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
             read -r OS ARCH <<< "$combo"
-            EXT=""
-            [ "$OS" = "windows" ] && EXT=".exe"
+            EXT="" TAGS=""
+            if [ "$OS" = "windows" ]; then
+              EXT=".exe"
+              TAGS="desktop,production,wv2runtime.error"
+            fi
             OUT="dist-ci/jules-setup_${OS}_${ARCH}${EXT}"
             echo "--- Building $OS/$ARCH ---"
             env CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" \
-              go build -ldflags="-s -w" -o "$OUT" ./cmd/jules-setup
+              go build -tags "$TAGS" -ldflags="-s -w" -o "$OUT" ./cmd/jules-setup
             ls -la "$OUT"
           done
 
