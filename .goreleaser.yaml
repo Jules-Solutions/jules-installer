@@ -40,6 +40,8 @@ builds:
     binary: jules-setup
     env:
       - CGO_ENABLED=0
+    flags:
+      - -mod=readonly
     goos:
       - windows
     goarch:

@@ -81,7 +81,9 @@ func TestReleaseConfig(t *testing.T) {
 	id, _ := w["id"].(string)
 	shipped := false
 	for _, a := range list(root["archives"]) {
-		shipped = shipped || slices.Contains(strs(a.(map[string]any)["builds"]), id)
+		// "ids" since GoReleaser v2.8 ("builds" is its deprecated spelling).
+		a := a.(map[string]any)
+		shipped = shipped || slices.Contains(strs(a["ids"]), id) || slices.Contains(strs(a["builds"]), id)
 	}
 	if id == "" || !shipped {
 		t.Errorf("the Windows build %q is in no archive", id)
