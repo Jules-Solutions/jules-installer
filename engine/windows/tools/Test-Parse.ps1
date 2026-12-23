@@ -3,9 +3,9 @@
 # editions (CI does, on windows-latest):
 #   powershell -NoProfile -File engine\windows\tools\Test-Parse.ps1
 #   pwsh       -NoProfile -File engine\windows\tools\Test-Parse.ps1
-# It also checks that no script prints in green, and that her platform key never follows a redirect (the web calls of
-# the steps and the library, read from the parser's tree).
-# Exit 0: every file parses and is ASCII (or carries a BOM), and both checks hold. Exit 1: a check failed; the lines
+# It also checks that no script prints in green, that her platform key never follows a redirect (the web calls of the
+# steps and the library, read from the parser's tree), and that every report line's kind and undo fit the protocol.
+# Exit 0: every file parses and is ASCII (or carries a BOM), and the checks hold. Exit 1: a check failed; the lines
 # above name it.
 
 $root = Split-Path $PSScriptRoot -Parent
@@ -124,5 +124,83 @@ foreach ($f in $keyedFiles) {
 $wantCallers = @('lib\JulesLocal.ps1', 'steps\50-Set-McpConfig.ps1')
 if ($helpers -ne 1 -or @($wantCallers | Where-Object { $callers -notcontains $_ }).Count) { $fail++; Write-Host "FAIL  key-redirect control: $helpers Invoke-KeyedWebRequest definitions (want 1), called from $($callers -join ', ') (want $($wantCallers -join ', '))" -ForegroundColor Red }
 else { Write-Host "OK    her key never follows a redirect: $($keyedFiles.Count) files, Invoke-KeyedWebRequest called from $($callers -join ', ')" }
+# Kind and undo of the report lines (contracts.md section 1; the #10 r3 review's findings H and I), read from the source,
+# because the harness cannot run every step for real (step 10 would change this machine): only a change carries an undo;
+# a change she keeps ($keptIds) and every line of an -Uninstall branch carry none, and "bleibt" is not an undo; a line
+# that says something was removed or restored is a change. Step 80 does not speak the protocol (no Set-StepContext); its
+# successor is the program's own support setup.
+. (Join-Path $PSScriptRoot 'ProtocolRules.ps1')
+$reportCmds = @('Add-Report', 'Write-SigningReport')
+$removalRx = '(?i)(entfernt|deinstalliert|zur.ckgestellt|wieder wie vor|wieder erlaubt)'
+$noRemovalRx = '(?i)(\bnicht\b|\bschon\b|\bbleibt\b|\bnoch\b|entfernt sie\b)'
+function Get-ReportLineProblems($Ast, [string]$Where, [string[]]$Kept) {
+    $out = @()
+    foreach ($c in $Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+        if ($reportCmds -notcontains $c.GetCommandName()) { continue }
+        $line = $c.Extent.StartLineNumber; $els = @($c.CommandElements)
+        $named = @{}; $plain = @()
+        for ($i = 1; $i -lt $els.Count; $i++) {
+            $e = $els[$i]
+            if ($e -is [System.Management.Automation.Language.CommandParameterAst]) {
+                $v = $e.Argument; if (-not $v -and $i + 1 -lt $els.Count) { $i++; $v = $els[$i] }
+                $named[$e.ParameterName] = $v
+            }
+            else { $plain += $e }
+        }
+        $lit = { param($a) if ($a -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $a -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) { "$($a.Value)" } else { '' } }
+        $kind = & $lit $named['Kind']; $id = & $lit $named['Id']
+        $status = ''; if ($plain.Count) { $status = & $lit $plain[0] }
+        $text = & $lit $named['Text']; if (-not $text -and $plain.Count -gt 1) { $text = & $lit $plain[1] }
+        $up = $c.Parent; $inUninstall = $false
+        while ($up) {
+            if ($up -is [System.Management.Automation.Language.IfStatementAst] -and "$($up.Clauses[0].Item1.Extent.Text)" -eq '$Uninstall' -and $up.Clauses[0].Item2.Extent.StartOffset -le $c.Extent.StartOffset -and $up.Clauses[0].Item2.Extent.EndOffset -ge $c.Extent.EndOffset) { $inUninstall = $true }
+            $up = $up.Parent
+        }
+        if ($named.ContainsKey('Undo') -and $c.GetCommandName() -eq 'Add-Report' -and "$($named['Undo'].Extent.Text)" -ne '$Undo') {
+            if ((& $lit $named['Undo']) -match '(?i)\bbleibt\b') { $out += "${Where}:$line  -Undo 'bleibt': a change she keeps carries no undo" }
+            if ($kind -ne 'change') { $out += "${Where}:$line  -Undo on a line that is no change (-Kind '$kind')" }
+            if ($id -and $Kept -contains $id) { $out += "${Where}:$line  -Undo on '$id', a change she keeps" }
+            if ($inUninstall) { $out += "${Where}:$line  -Undo in the -Uninstall branch" }
+        }
+        if ($status -in 'OK', 'NOTE' -and $text -match $removalRx -and $text -notmatch $noRemovalRx -and $kind -ne 'change') { $out += "${Where}:$line  says it removed or restored something and is no change (-Kind '$kind'): $text" }
+    }
+    return $out
+}
+$lineSamples = [ordered]@{
+    'permit: a change with its undo'              = @(0, "Add-Report 'OK' 'glow installiert' -Kind 'change' -Id 'glow' -Undo '45-Install-JulesLocal.ps1 -Uninstall'")
+    'permit: a kept change without one'           = @(0, "Add-Report 'OK' 'gesichert' -Kind 'change' -Id 'kept-row'")
+    'permit: a removal as a change'               = @(0, "if (`$Uninstall) { Add-Report 'OK' `"glow deinstalliert (`$id)`" -Kind 'change' -Id 'glow' }")
+    'permit: nothing left to remove'              = @(0, "if (`$Uninstall) { Add-Report 'OK' 'der Server wurde nicht installiert, schon weg' -Id 'x' }")
+    'deny: bleibt for an undo'                    = @(1, "Add-Report 'OK' 'x' -Kind 'change' -Id 'glow' -Undo 'bleibt'")
+    'deny: an undo on a kept row'                 = @(1, "Add-Report 'OK' 'x' -Kind 'change' -Id 'kept-row' -Undo 'winget source reset'")
+    'deny: an undo on a check'                    = @(1, "Add-Report 'OK' 'x' -Id 'glow' -Undo 'winget uninstall x'")
+    'deny: an undo in the -Uninstall branch'      = @(1, "if (`$Uninstall) { Add-Report 'OK' 'x' -Kind 'change' -Id 'glow' -Undo 'winget install x' }")
+    'deny: a removal reported as a check'         = @(1, "if (`$Uninstall) { Add-Report 'OK' `"glow deinstalliert (`$id)`" -Id 'glow' }")
+    'deny: a restore by a note, with -Text named' = @(1, "Add-Report -Status 'NOTE' -Text 'x'; Add-Report 'NOTE' -Text 'WebFetch wieder erlaubt'")
+}
+foreach ($k in $lineSamples.Keys) {
+    $tk = $null; $er = $null
+    $sAst = [System.Management.Automation.Language.Parser]::ParseInput($lineSamples[$k][1], [ref]$tk, [ref]$er)
+    $n = @(Get-ReportLineProblems $sAst 'sample' @('kept-row')).Count
+    if ($er.Count -or $n -ne $lineSamples[$k][0]) { $fail++; Write-Host "FAIL  the kind and undo check does not tell its samples apart: $k ($n problems, $($er.Count) parse errors)" -ForegroundColor Red }
+}
+$keptSeen = @{}; $undoSeen = 0
+$protocolFiles = @($keyedFiles | Where-Object { $_.Name -notmatch '^\d\d-' -or [IO.File]::ReadAllText($_.FullName) -match '(?m)^Set-StepContext ' })
+foreach ($f in $protocolFiles) {
+    $tk = $null; $er = $null
+    $fAst = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tk, [ref]$er)
+    $rel = $f.FullName.Substring($root.Length + 1)
+    # a step's own kept rows; a library function runs in any step, so there every step's count
+    $kept = @($keptIds.Values | ForEach-Object { $_ }); if ($f.Name -match '^(\d\d)-') { $kept = @($keptIds[$Matches[1]]) }
+    foreach ($p in @(Get-ReportLineProblems $fAst $rel $kept)) { $fail++; Write-Host "FAIL  $p" -ForegroundColor Red }
+    $src = [IO.File]::ReadAllText($f.FullName)
+    $undoSeen += [regex]::Matches($src, "-Kind 'change'[^\r\n]* -Undo ").Count
+    foreach ($id in $kept) { if ($f.Name -match '^\d\d-' -and $src -match "-Kind 'change' -Id '$([regex]::Escape($id))'") { $keptSeen["$($f.Name.Substring(0, 2)) $id"] = $true } }
+}
+# control: the check read real lines: every row the list keeps is a change line of its step, and some lines carry an undo
+$keptWant = @($keptIds.Keys | ForEach-Object { $s = $_; $keptIds[$s] | ForEach-Object { "$s $_" } })
+$keptMissing = @($keptWant | Where-Object { -not $keptSeen.ContainsKey($_) })
+if ($keptMissing.Count -or $undoSeen -lt 5) { $fail++; Write-Host "FAIL  kind and undo control: kept rows with no change line in their step: $($keptMissing -join ', '); $undoSeen change lines with an undo (want 5 or more)" -ForegroundColor Red }
+else { Write-Host "OK    kind and undo of the report lines: $($protocolFiles.Count) files, $($keptWant.Count) kept rows, $undoSeen change lines with an undo" }
 Write-Host ("{0} files, {1} failed, PowerShell {2}" -f $files.Count, $fail, $PSVersionTable.PSVersion)
 if ($fail) { exit 1 } else { exit 0 }

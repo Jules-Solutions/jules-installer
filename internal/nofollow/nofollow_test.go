@@ -96,6 +96,59 @@ func TestEveryRedirectIsRefused(t *testing.T) {
 	}
 }
 
+// What a caller hands on names no URL: not the redirect's target, and not the
+// request's own, which net/http puts into the error of any call that fails.
+// The cause stays, and an error from elsewhere is not touched.
+func TestWithoutURL(t *testing.T) {
+	const code = "code_test_in_the_request"
+	el := nofollowtest.NewElsewhere(t, nil)
+	answer := func(h http.HandlerFunc) string {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	gone := httptest.NewServer(nil)
+	gone.Close()
+	malformed := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", el.URL+"/%zz?code="+nofollowtest.Marker)
+		w.WriteHeader(http.StatusFound)
+	}
+	for name, x := range map[string]struct {
+		url      string
+		redirect bool
+		says     string
+	}{
+		"a redirect":            {answer(nofollowtest.Redirect(http.StatusFound, el.URL)), true, "HTTP 302 to localhost:"},
+		"a target that is none": {answer(malformed), true, "not a URL"},
+		"nobody answers":        {gone.URL, false, "dial tcp"},
+	} {
+		_, raw := send(nofollow.Client(nil, 10*time.Second), x.url+"/api/x?code="+code)
+		if raw == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		if s := raw.Error(); !strings.Contains(s, code) && !strings.Contains(s, nofollowtest.Marker) {
+			t.Fatalf("%s: net/http's own error names no URL, so this test shows nothing: %s", name, s)
+		}
+		err := nofollow.WithoutURL(raw)
+		if errors.Is(err, nofollow.ErrRedirect) != x.redirect || !strings.Contains(err.Error(), x.says) {
+			t.Errorf("%s: %v; want ErrRedirect %v and %q", name, err, x.redirect, x.says)
+		}
+		for _, no := range []string{code, nofollowtest.Marker, "/api/x", "/%zz"} {
+			if strings.Contains(err.Error(), no) {
+				t.Errorf("%s: the error names %s: %v", name, no, err)
+			}
+		}
+	}
+	if n := len(el.Requests()); n != 0 {
+		t.Errorf("%d requests reached Elsewhere", n)
+	}
+	for _, err := range []error{nil, io.EOF, nofollow.ErrRedirect} {
+		if got := nofollow.WithoutURL(err); got != err {
+			t.Errorf("WithoutURL(%v) = %v", err, got)
+		}
+	}
+}
+
 // The permit: an answer that is not a redirect comes back as it is, through
 // the default client and through a caller's.
 func TestDirectAnswersPass(t *testing.T) {

@@ -249,7 +249,7 @@ func (in *localInstaller) download(ctx context.Context, apiKey string) ([]byte, 
 	req.Header.Set("User-Agent", "jules-installer/"+version.Version)
 	resp, err := nofollow.Client(in.http, downloadTimeout).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("jules-local download: %w", err)
+		return nil, fmt.Errorf("jules-local download: %w", nofollow.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

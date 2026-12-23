@@ -212,7 +212,8 @@ func DataDir() (string, error) {
 // in du and Sie), one window at a time, its own WebView2 folder, the
 // installer's size. The session draws through the host.
 func NewHost(s *Session) (*gui.Host, error) {
-	title, err := s.Catalog.For(i18n.Sie).T(keyTitel, nil)
+	text := s.Catalog.For(i18n.Sie) // the gate has not answered yet, so her form of address is not known
+	title, err := text.T(keyTitel, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +221,7 @@ func NewHost(s *Session) (*gui.Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &gui.Host{Title: title, InstanceID: InstanceID, DataDir: dir, Model: s, Start: s.Start}
+	h := &gui.Host{Title: title, Text: text, InstanceID: InstanceID, DataDir: dir, Model: s, Start: s.Start}
 	s.Notify = h.Notify
 	return h, nil
 }

@@ -2,8 +2,14 @@ name: CI
 
 # Runs on every PR and every push to main. Unit tests only (fast, hermetic).
 # Integration tests live in integration.yml and run on a nightly schedule.
+# release.yml calls both for a tag, before it publishes.
+#
+# Go and GoReleaser stand at one exact version in every workflow, and actions
+# at a commit (internal/workflowpins): what was tested is what is released.
+# A newer one comes with a pull request.
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -12,19 +18,32 @@ on:
 permissions:
   contents: read
 
+# A new head on a pull request cancels the run of the head it replaces. Every
+# other run has a group of its own, so none on main is cancelled or waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    name: Unit tests + vet
-    runs-on: ${{ matrix.os }}
+    # The ruleset on main asks for these three names, so a name says which leg it is, not which image it runs on.
+    name: Unit tests + vet (${{ matrix.os }})
+    runs-on: ${{ matrix.image || matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          # An Intel Mac. GitHub drops a job that got no arm64 Mac within 15 minutes, and that was 42 of our 86 on
+          # 22 Dec 2026; Intel jobs were not dropped. The arm64 run is in integration.yml.
+          - os: macos-latest
+            image: macos-26-intel
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
         with:
           go-version: "1.26.12"
           cache: true
@@ -36,16 +55,30 @@ jobs:
         # -short skips any test that does network work (runner upgrade test).
         run: go test -short ./...
 
-      - name: go vet + build, the window (Wails tags)
-        # The window compiles only with -tags desktop,production: without them
-        # Wails shows an English message box, so it is never built without.
+      - name: go vet + test + build, the window (Wails tags)
+        # The window compiles only with -tags desktop,production,wv2runtime.error
+        # (gui.WindowBuildTags): without desktop,production Wails shows an
+        # English message box, and without wv2runtime.error it would download
+        # and install WebView2 (internal/gui/wv2strategy_guard.go stops that
+        # build). The tests run once more with the tags for runWails.
         # CGO stays off: Wails' Windows backend is pure Go.
+        #
+        # bash with set -e, so that every line can fail the step. pwsh, the
+        # default shell on Windows, reports the last command's code alone: a
+        # failing test before a passing build was green.
         if: runner.os == 'Windows'
+        shell: bash
         env:
           CGO_ENABLED: "0"
         run: |
-          go vet -tags desktop,production ./internal/gui/ ./cmd/gi-preview/
-          go build -tags desktop,production -ldflags "-H windowsgui" -o gi-preview.exe ./cmd/gi-preview
+          set -euo pipefail
+          go vet -tags desktop,production,wv2runtime.error ./internal/gui/ ./cmd/gi-preview/ ./cmd/jules-setup/
+          go test -short -count=1 -tags desktop,production,wv2runtime.error ./internal/gui/
+          # go test is green when there is nothing to run, and only this build has the runWails tests: name them, and
+          # fail if there are none. No grep -q: it closes the pipe early, which pipefail takes for a failure.
+          go test -tags desktop,production,wv2runtime.error -list '^TestRunWails' ./internal/gui/ | grep '^TestRunWails'
+          go build -tags desktop,production,wv2runtime.error -ldflags "-H windowsgui" -o gi-preview.exe ./cmd/gi-preview
+          go build -tags desktop,production,wv2runtime.error -o jules-setup-window.exe ./cmd/jules-setup
 
   engine-parse:
     # The Windows engine (engine/windows, moved from jules-setup): every script parses in both editions it runs in,
@@ -53,7 +86,7 @@ jobs:
     name: Windows engine parse (PowerShell 5.1 and 7)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Test-Parse in Windows PowerShell 5.1
         shell: powershell
@@ -67,31 +100,49 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-Parse.ps1
           exit $LASTEXITCODE
 
+      # Step 45 never replaces a jules-local that is running (engine/windows/tools/Test-JulesLocalHolders.ps1): the real
+      # step, a stand-in uv, real running programs.
+      - name: Test-JulesLocalHolders in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalHolders.ps1
+          exit $LASTEXITCODE
+
+      - name: Test-JulesLocalHolders in PowerShell 7
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalHolders.ps1
+          exit $LASTEXITCODE
+
   cross-compile:
     name: Cross-compile matrix (smoke)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
         with:
           go-version: "1.26.12"
           cache: true
 
       - name: Build all targets
         # Mirrors the GoReleaser matrix. Catches cross-platform build
-        # regressions before tag push.
+        # regressions before tag push. Windows is built as it is released, with
+        # the window's tags (TestReleaseConfig compares them).
         run: |
           set -euo pipefail
           for combo in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
             read -r OS ARCH <<< "$combo"
-            EXT=""
-            [ "$OS" = "windows" ] && EXT=".exe"
+            EXT="" TAGS=""
+            if [ "$OS" = "windows" ]; then
+              EXT=".exe"
+              TAGS="desktop,production,wv2runtime.error"
+            fi
             OUT="dist-ci/jules-setup_${OS}_${ARCH}${EXT}"
             echo "--- Building $OS/$ARCH ---"
             env CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" \
-              go build -ldflags="-s -w" -o "$OUT" ./cmd/jules-setup
+              go build -tags "$TAGS" -ldflags="-s -w" -o "$OUT" ./cmd/jules-setup
             ls -la "$OUT"
           done
 
@@ -102,6 +153,73 @@ jobs:
           set -euo pipefail
           for ARCH in amd64 arm64; do
             OUT="dist-ci/gi-preview_windows_${ARCH}.exe"
-            env CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH"               go build -tags desktop,production -ldflags="-s -w -H windowsgui" -o "$OUT" ./cmd/gi-preview
+            env CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH"               go build -tags desktop,production,wv2runtime.error -ldflags="-s -w -H windowsgui" -o "$OUT" ./cmd/gi-preview
             ls -la "$OUT"
           done
+
+  release-snapshot:
+    # The release config as a tag would run it, minus publishing: same pinned
+    # GoReleaser, same config. The files a release uploads must keep the
+    # names of v0.4.0 (six archives + checksums.txt), only the version differs.
+    name: Release snapshot (same asset names as v0.4.0)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: go.mod and go.sum are tidy
+        # The release builds them as committed (-mod=readonly).
+        run: go mod tidy -diff
+
+      - name: goreleaser check
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a  # v6.4.0
+        with:
+          distribution: goreleaser
+          version: "v2.20.6"
+          args: check
+
+      - name: goreleaser release --snapshot
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a  # v6.4.0
+        with:
+          distribution: goreleaser
+          version: "v2.20.6"
+          args: release --snapshot --clean --skip=publish
+
+      - name: Compare asset names with v0.4.0
+        run: |
+          set -euo pipefail
+          # The v0.4.0 release assets, version replaced by VERSION.
+          cat > expected.txt <<'NAMES'
+          checksums.txt
+          jules-setup_VERSION_darwin_amd64.tar.gz
+          jules-setup_VERSION_darwin_arm64.tar.gz
+          jules-setup_VERSION_linux_amd64.tar.gz
+          jules-setup_VERSION_linux_arm64.tar.gz
+          jules-setup_VERSION_windows_amd64.zip
+          jules-setup_VERSION_windows_arm64.zip
+          NAMES
+          sed -i 's/^ *//' expected.txt
+          # Every top-level file in dist/ except GoReleaser's own metadata.
+          find dist -maxdepth 1 -type f \
+            ! -name artifacts.json ! -name metadata.json ! -name config.yaml \
+            -printf '%f\n' | LC_ALL=C sort > produced.txt
+          # The snapshot version becomes VERSION: 0.4.1-SNAPSHOT-abc1234, or 0.5.0-rc.1-SNAPSHOT-abc1234 after a
+          # release candidate.
+          sed -E 's/^jules-setup_[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?-SNAPSHOT-[0-9a-f]+_/jules-setup_VERSION_/' produced.txt > normalized.txt
+          # checksums.txt must name exactly the six archives.
+          awk '{print $2}' dist/checksums.txt | LC_ALL=C sort > summed.txt
+          grep -v '^checksums.txt$' produced.txt > archives.txt
+          echo "--- produced"; cat produced.txt
+          LC_ALL=C sort -o expected.txt expected.txt
+          diff -u expected.txt normalized.txt
+          diff -u archives.txt summed.txt
+          echo "asset names match v0.4.0"
