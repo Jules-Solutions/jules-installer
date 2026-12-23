@@ -175,7 +175,10 @@ func SaveConfig(cfg Config) (err error) {
 	// A temporary file with mode 0600, renamed over config.toml: the file holding the key is readable only by its
 	// owner even when an older config.toml had a wider mode (a write keeps an existing file's mode), and a failed
 	// write leaves the old file whole.
-	f, err := os.CreateTemp(dir, ".config.toml-*")
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		path = p // a linked config.toml stays a link, its target gets the new content
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".config.toml-*")
 	if err != nil {
 		return fmt.Errorf("opening config file for write: %w", err)
 	}

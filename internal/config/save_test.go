@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -47,6 +48,45 @@ func TestSaveConfigNarrowsAnExistingFile(t *testing.T) {
 	}
 	if mode := info.Mode().Perm(); mode != 0o600 {
 		t.Errorf("config file mode after save: got %o, want 600", mode)
+	}
+}
+
+// A config.toml that is a link, as in a dotfiles folder, stays a link; the file it points to gets the new content.
+func TestSaveConfigKeepsALink(t *testing.T) {
+	path := useTempConfigDir(t)
+	target := filepath.Join(t.TempDir(), "my-config.toml")
+	if err := os.WriteFile(target, []byte("# old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		if runtime.GOOS == "windows" && os.Getenv("CI") == "" {
+			t.Skipf("this Windows account may not make links: %v", err)
+		}
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.Local.VaultPath = "the-new-vault"
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	link, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.Mode()&os.ModeSymlink == 0 {
+		t.Error("config.toml is no longer a link")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "the-new-vault") {
+		t.Errorf("the linked file holds %q, want the saved config", got)
+	}
+	if info, err := os.Stat(target); err != nil {
+		t.Fatal(err)
+	} else if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
+		t.Errorf("linked file mode after save: got %o, want 600", mode)
 	}
 }
 
