@@ -2,7 +2,7 @@
 
 Cross-platform installer for [Jules.Solutions](https://jules.solutions).
 
-Downloads as a single binary (~10MB). Authenticates you, checks your environment, and configures Claude Code to talk to the Jules.Solutions platform.
+Downloads as a single binary (about 10 MB; about 16 MB on Windows, where it carries the setup window). Authenticates you, checks your environment, and configures Claude Code to talk to the Jules.Solutions platform.
 
 ## Quick Install
 

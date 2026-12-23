@@ -32,8 +32,13 @@ $start = $global:JulesSetupReport.Count
 # install per user, so machine scope does not read the profile.
 $Packages = $script:Toolchain
 $extraUnknown = @()
-if (-not (Test-MachineScope)) {
-    try { $extra = Get-ClientExtraPackages (Import-ClientProfile $Client); $Packages = @($script:Toolchain) + @($extra.Packages); $extraUnknown = @($extra.Unknown) } catch { }
+if ($Client -and -not (Test-MachineScope)) {
+    # A profile that cannot be read stops an install, which would leave her extra programs out without a word. -Uninstall
+    # goes on: the record names what to remove, and only a program of the profile stays, which the line says.
+    $cp = $null
+    if (-not $Uninstall) { $cp = Read-StepClientProfile $Client }
+    else { try { $cp = Import-ClientProfile $Client } catch { Add-Report 'NOTE' "$($_.Exception.Message); Programme, die nur das Kundenprofil nennt, bleiben" -Id 'kundenprofil' } }
+    if ($cp) { $extra = Get-ClientExtraPackages $cp; $Packages = @($script:Toolchain) + @($extra.Packages); $extraUnknown = @($extra.Unknown) }
 }
 
 $Only = @($Only | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })   # -File passes "git,claude" as one string
