@@ -67,7 +67,7 @@ func verifyAPIKey(authURL, key string) error {
 	// again on 307 and 308, and the headers on every redirect).
 	resp, err := nofollow.Client(nil, 10*time.Second).Do(req)
 	if err != nil {
-		return fmt.Errorf("Jules.Solutions cannot be reached. Check your internet connection (%w)", err)
+		return fmt.Errorf("Jules.Solutions cannot be reached. Check your internet connection (%w)", nofollow.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 

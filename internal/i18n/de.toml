@@ -23,6 +23,75 @@
 du = "Jules Solutions Einrichtung"
 sie = "Jules Solutions Einrichtung"
 
+# Draft for his read (t52): the box jules-setup --window shows when the
+# window cannot open in a build without it (cmd/jules-setup/nowindow.go,
+# under fenster.titel). When WebView2 is the cause, the box shows
+# fenster.webview2.fehlt under fenster.webview2.fehlt_titel instead. Then the
+# run ends: the terminal installer is English (#7 review, finding 9).
+[fenster.kein_fenster]
+du = "Dieses Programm kann sein Fenster auf deinem Laptop nicht öffnen. Es hat nichts installiert und nichts verändert. Ruf Jules an, er hilft dir weiter."
+sie = "Dieses Programm kann sein Fenster auf Ihrem Computer nicht öffnen. Es hat nichts installiert und nichts verändert. Rufen Sie Jules an, er hilft Ihnen weiter."
+
+# Wails' own texts (its pkg/options/windows Messages; internal/gui/webview2.go
+# sets each one). Wails shows them outside the page, in a Windows message box:
+# before the first page when Microsoft WebView2 is missing or too old, and
+# when WebView2 crashes. Drafts for his read (t52).
+#
+# What she can meet: the window build checks WebView2 itself first and, when
+# it is missing or too old, does not start Wails; jules-setup then shows
+# `fehlt` under `fehlt_titel` in its own box (fenster.kein_fenster above).
+# Built with wv2runtime.error, Wails' only path left is `fehlt` in a box
+# titled `fehler_titel`; `nicht_installiert` and
+# `fester_pfad_ungueltig` are error texts for the log; `abgestuerzt` is the
+# crash box (Wails titles that box "Error" itself, in English). The texts
+# that offer an install belong to Wails' other strategies, which the build
+# refuses (internal/gui/wv2strategy_guard.go); they are translated as Wails
+# means them, so no build ever shows English or misstates what «OK» does.
+
+[fenster.webview2.fehlt]
+du = "Für dieses Fenster fehlt Microsoft WebView2 auf deinem Laptop, oder es ist zu alt. Das Programm hat nichts installiert und nichts verändert. Ruf Jules an, er hilft dir weiter."
+sie = "Für dieses Fenster fehlt Microsoft WebView2 auf Ihrem Computer, oder es ist zu alt. Das Programm hat nichts installiert und nichts verändert. Rufen Sie Jules an, er hilft Ihnen weiter."
+
+[fenster.webview2.fehler_titel]
+du = "Jules Solutions Einrichtung: Fehler"
+sie = "Jules Solutions Einrichtung: Fehler"
+
+[fenster.webview2.fehlt_titel]
+du = "Jules Solutions Einrichtung: Microsoft WebView2 fehlt"
+sie = "Jules Solutions Einrichtung: Microsoft WebView2 fehlt"
+
+[fenster.webview2.nicht_installiert]
+du = "Microsoft WebView2 ist nicht installiert oder zu alt."
+sie = "Microsoft WebView2 ist nicht installiert oder zu alt."
+
+[fenster.webview2.fester_pfad_ungueltig]
+du = "Der fest eingestellte Ordner von Microsoft WebView2 taugt nicht: die Version darin ist zu alt, oder der Pfad stimmt nicht."
+sie = "Der fest eingestellte Ordner von Microsoft WebView2 taugt nicht: die Version darin ist zu alt, oder der Pfad stimmt nicht."
+
+[fenster.webview2.abgestuerzt]
+du = "Microsoft WebView2 ist abgestürzt, das Fenster muss sich schliessen. Starte das Programm noch einmal."
+sie = "Microsoft WebView2 ist abgestürzt, das Fenster muss sich schliessen. Starten Sie das Programm noch einmal."
+
+[fenster.webview2.installieren_noetig]
+du = "Dieses Fenster braucht Microsoft WebView2. Mit «OK» lädst du es herunter und installierst es. Das Herunterladen läuft im Hintergrund, bitte warte einen Moment."
+sie = "Dieses Fenster braucht Microsoft WebView2. Mit «OK» laden Sie es herunter und installieren es. Das Herunterladen läuft im Hintergrund, bitte warten Sie einen Moment."
+
+[fenster.webview2.aktualisieren_noetig]
+du = "Microsoft WebView2 ist für dieses Fenster zu alt. Mit «OK» lädst du die neue Version herunter und installierst sie. Das Herunterladen läuft im Hintergrund, bitte warte einen Moment."
+sie = "Microsoft WebView2 ist für dieses Fenster zu alt. Mit «OK» laden Sie die neue Version herunter und installieren sie. Das Herunterladen läuft im Hintergrund, bitte warten Sie einen Moment."
+
+[fenster.webview2.installation_misslungen]
+du = "Microsoft WebView2 liess sich nicht richtig installieren. Versuch es noch einmal."
+sie = "Microsoft WebView2 liess sich nicht richtig installieren. Versuchen Sie es noch einmal."
+
+[fenster.webview2.downloadseite]
+du = "Dieses Fenster braucht Microsoft WebView2. Mit «OK» öffnest du die Seite zum Herunterladen. Nötig ist mindestens Version "
+sie = "Dieses Fenster braucht Microsoft WebView2. Mit «OK» öffnen Sie die Seite zum Herunterladen. Nötig ist mindestens Version "
+
+[fenster.webview2.ok_installiert]
+du = " Mit «OK» installierst du es."
+sie = " Mit «OK» installieren Sie es."
+
 [common.weiter]
 du = "Weiter"
 sie = "Weiter"
@@ -217,6 +286,12 @@ sie = "Öffnen Sie {url} und geben Sie diesen Code ein: {code}"
 du = "Füge deinen Schlüssel hier ein. Er wird nicht angezeigt."
 sie = "Fügen Sie Ihren Schlüssel hier ein. Er wird nicht angezeigt."
 
+# Under the paste field: Windows keeps what she copied in the clipboard
+# history (Win+V), which the program cannot empty. Draft for his read at t52.
+[anmelden.zwischenablage_verlauf]
+du = "Danach entfernt das Programm den Schlüssel aus deiner Zwischenablage. Ist bei dir der Verlauf der Zwischenablage eingeschaltet (Windows-Taste und V), lösche ihn dort selbst."
+sie = "Danach entfernt das Programm den Schlüssel aus Ihrer Zwischenablage. Ist bei Ihnen der Verlauf der Zwischenablage eingeschaltet (Windows-Taste und V), löschen Sie ihn dort bitte selbst."
+
 [anmelden.schluessel_statt_browser]
 du = "Schlüssel einfügen"
 sie = "Schlüssel einfügen"
@@ -264,6 +339,16 @@ sie = "Der Schlüssel funktioniert nicht. Rufen Sie Jules an."
 [anmelden.widerruf_offen]
 du = "Der Schlüssel aus deiner Anmeldung ist noch gültig. Lösche ihn unter {url}, oder ruf Jules an."
 sie = "Der Schlüssel aus Ihrer Anmeldung ist noch gültig. Löschen Sie ihn unter {url}, oder rufen Sie Jules an."
+
+# The page her browser shows after the sign-in sends her back (the callback):
+# drafts for his read at t52.
+[anmelden.browser_fertig]
+du = "Du bist angemeldet. Du kannst dieses Fenster schliessen und im Programm weitermachen."
+sie = "Sie sind angemeldet. Sie können dieses Fenster schliessen und im Programm weitermachen."
+
+[anmelden.browser_fehler]
+du = "Die Anmeldung hat nicht geklappt. Schliess dieses Fenster, das Programm sagt dir, wie es weitergeht."
+sie = "Die Anmeldung hat nicht geklappt. Schliessen Sie dieses Fenster, das Programm sagt Ihnen, wie es weitergeht."
 
 # ---------------------------------------------------------------------------
 # 3. Prüfen (read-only)
@@ -1135,6 +1220,13 @@ du = "Plan gespeichert"
 sie = "Plan gespeichert"
 
 # ---------------------------------------------------------------------------
+# Engine lines that any step can send.
+
+[engine.schritt.kundenprofil_fehlt]
+du = "Dein Profil lässt sich nicht lesen. Ruf Jules an."
+sie = "Ihr Profil lässt sich nicht lesen. Rufen Sie Jules an."
+
+# ---------------------------------------------------------------------------
 # Engine lines, step 20 (the toolchain): the status after a program's name.
 # Keys and args from gi-engine-1 (t21, feat/gi-engine-protocol 2c199c3).
 
@@ -1295,6 +1387,10 @@ sie = "war schon da, Version {version}"
 [engine.45.installieren]
 du = "wird installiert, Version {version}"
 sie = "wird installiert, Version {version}"
+
+[engine.45.laeuft_noch]
+du = "Claude Code ist noch offen. Schliess es und versuch es nochmals."
+sie = "Claude Code ist noch offen. Schliessen Sie es und versuchen Sie es nochmals."
 
 [engine.45.installiert]
 du = "fertig, Version {version}"

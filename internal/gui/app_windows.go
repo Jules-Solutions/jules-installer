@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 
-	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/logger"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -39,7 +38,7 @@ func (h *Host) Run() error {
 	}
 	w, ht, minW, minH := h.size()
 	var ctx context.Context
-	return wails.Run(&options.App{
+	return runWails(h.Text, &options.App{
 		Title:              h.Title,
 		Width:              w,
 		Height:             ht,

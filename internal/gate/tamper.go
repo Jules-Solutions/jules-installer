@@ -99,8 +99,19 @@ func emptyAsNil(v any) any {
 }
 
 // BlockRuleShape is the shape of the block rule as setup creates it and
-// repair recreates it: inbound, block, TCP 22, and no filter beyond the
-// remote addresses (r2 review finding 10): any profile, program, service,
-// interface type, interface and local address; edge traversal blocked.
+// repair restores it: inbound, block, TCP 22 from any remote port, and no
+// filter beyond the remote addresses (r2 review finding 10): any profile,
+// program, package, service, interface type, interface, local address, user
+// and machine; edge traversal blocked; any dynamic target, and no policy app
+// id, package family name or dynamic keyword address. A block rule narrowed
+// by any of them blocks less than it says, so each is in the text; one that
+// this Windows does not know reads as empty. The rule's state and its remote
+// addresses are the fingerprint's own fields.
 // Setup records the observed shape as the baseline; this is its expected text.
-const BlockRuleShape = "Inbound Block TCP 22 profile=Any program=Any service=Any iftype=Any if=Any local=Any edge=Block"
+const BlockRuleShape = "Inbound Block TCP 22 rport=Any profile=Any program=Any package= service=Any iftype=Any if=Any local=Any luser=Any ruser=Any rmachine=Any auth=NotRequired enc=NotRequired platform= owner= edge=Block dyn=Any appid= pfn= keywords="
+
+// StandInLeft follows the shape while the stand-in of an interrupted Repair
+// is still there. It keeps the port shut while the gate is open, and only
+// Repair takes it away, so it is a drift of the block rule and not one of her
+// own rules, which Repair never changes.
+const StandInLeft = " stand-in=left"
