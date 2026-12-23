@@ -11,6 +11,7 @@ on:
       - "internal/support/**"
       - "internal/gate/**"
       - "internal/elevate/**"
+      - "internal/winenv/**"
       - ".github/workflows/support-machine.yml"
   workflow_dispatch:
 
