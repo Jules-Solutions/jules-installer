@@ -50,6 +50,10 @@ builds:
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.Version={{.Version}}
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.Commit={{.Commit}}
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.BuildDate={{.Date}}
+      # The public half of Jules's support key (t33): the one key that can sign in as jules-support. The private half
+      # stays in his 1Password. Windows alone sets up support, so only this build carries it.
+      # TestReleaseCarriesTheSupportKey pins its fingerprint and that this flag reaches the code.
+      - -X github.com/Jules-Solutions/jules-installer/internal/support.PublicKeyED25519=AAAAC3NzaC1lZDI1NTE5AAAAIAN1jC5AQ7DE9WuL8CNzYUIsgFrggm2qO/wBmJHpYX7u
 
 archives:
   - id: default
