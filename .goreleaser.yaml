@@ -4,7 +4,10 @@ project_name: jules-setup
 
 before:
   hooks:
-    - go mod tidy
+    # Builds use go.mod and go.sum exactly as committed: verify the module
+    # downloads against go.sum, and -mod=readonly (both builds) refuses any
+    # change.
+    - go mod verify
 
 builds:
   - id: jules-setup
@@ -12,6 +15,8 @@ builds:
     binary: jules-setup
     env:
       - CGO_ENABLED=0
+    flags:
+      - -mod=readonly
     goos:
       - linux
       - darwin
@@ -36,6 +41,8 @@ builds:
     binary: jules-setup
     env:
       - CGO_ENABLED=0
+    flags:
+      - -mod=readonly
     goos:
       - windows
     goarch:
@@ -62,7 +69,7 @@ archives:
       - goos: windows
         formats:
           - zip
-    builds:
+    ids:
       - jules-setup
       - jules-setup-windows
 

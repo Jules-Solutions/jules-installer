@@ -81,10 +81,17 @@ func TestReleaseConfig(t *testing.T) {
 	id, _ := w["id"].(string)
 	shipped := false
 	for _, a := range list(root["archives"]) {
-		shipped = shipped || slices.Contains(strs(a.(map[string]any)["builds"]), id)
+		shipped = shipped || slices.Contains(strs(a.(map[string]any)["ids"]), id)
 	}
 	if id == "" || !shipped {
 		t.Errorf("the Windows build %q is in no archive", id)
+	}
+	// Every build takes go.mod and go.sum as committed.
+	for _, b := range list(root["builds"]) {
+		b := b.(map[string]any)
+		if !slices.Contains(strs(b["flags"]), "-mod=readonly") {
+			t.Errorf("build %v has the flags %v: -mod=readonly is missing", b["id"], strs(b["flags"]))
+		}
 	}
 	// The tags compile the window (internal/gui's Windows files), and no
 	// guard file that stops a window build without a needed tag.

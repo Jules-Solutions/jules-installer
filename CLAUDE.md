@@ -13,6 +13,10 @@ make run                                         # build + run
 goreleaser build --snapshot --clean              # cross-compile all platforms
 ```
 
+## Release
+
+A `v*` tag starts `release.yml`: it calls `ci.yml` and `integration.yml` on the tagged commit, then GoReleaser publishes. When GitHub has no arm64 Mac, it drops that job after 15 minutes and the release waits: "Re-run failed jobs" on the run continues it. `internal/workflowpins` holds that gate, and the pins: actions stand at a commit, Go and GoReleaser at one exact version in every workflow. A newer one comes by pull request, and whoever changes a pin compares the commit with the tag on GitHub, because the test sees only its form.
+
 ## Architecture
 
 ```
