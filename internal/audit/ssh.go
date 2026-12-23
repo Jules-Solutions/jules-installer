@@ -31,7 +31,7 @@ func CheckSSH() Check {
 		return Check{
 			Name:   "SSH Keys",
 			Status: StatusWarn,
-			Detail: "no keys found — needed for vault sync (ssh-keygen -t ed25519)",
+			Detail: "no keys found — the vault is set up without a clone over SSH",
 		}
 	}
 
