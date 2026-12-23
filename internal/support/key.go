@@ -9,7 +9,7 @@ import (
 )
 
 // PublicKeyED25519 is Jules's dedicated support key (t33): the base64 blob of an ssh-ed25519 public key, as it stands
-// in an authorized_keys line between the type and the comment. The release build sets it:
+// in an authorized_keys line between the type and the comment. The release build sets it, from .goreleaser.yaml:
 //
 //	go build -ldflags "-X github.com/Jules-Solutions/jules-installer/internal/support.PublicKeyED25519=<blob>"
 //
