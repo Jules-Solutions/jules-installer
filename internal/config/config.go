@@ -2,13 +2,16 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -175,9 +178,15 @@ func SaveConfig(cfg Config) (err error) {
 	// A temporary file with mode 0600, renamed over config.toml: the file holding the key is readable only by its
 	// owner even when an older config.toml had a wider mode (a write keeps an existing file's mode), and a failed
 	// write leaves the old file whole.
-	if p, err := filepath.EvalSymlinks(path); err == nil {
-		path = p // a linked config.toml stays a link, its target gets the new content
+	path, made, err := followLink(path)
+	if err != nil {
+		return err
 	}
+	defer func() {
+		if err != nil && made {
+			os.Remove(path) // the empty file made for a link
+		}
+	}()
 	f, err := os.CreateTemp(filepath.Dir(path), ".config.toml-*")
 	if err != nil {
 		return fmt.Errorf("opening config file for write: %w", err)
@@ -201,10 +210,49 @@ func SaveConfig(cfg Config) (err error) {
 	if err = f.Close(); err != nil {
 		return fmt.Errorf("writing config file: %w", err)
 	}
-	if err = os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("replacing config file: %w", err)
+	for i := 1; ; i++ {
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+		if i == replaceAttempts {
+			return fmt.Errorf("replacing config file: %w", err)
+		}
+		time.Sleep(replaceWait)
 	}
-	return nil
+}
+
+// replaceAttempts and replaceWait bound the retries of the final rename: Windows refuses it while another program has
+// the file open, which is over in a moment (internal/gate does the same for its record).
+const (
+	replaceAttempts = 20
+	replaceWait     = 50 * time.Millisecond
+)
+
+// followLink returns the file that path stands for: path itself, or the target when path is a link, so that a linked
+// config.toml stays a link. A target that does not exist yet is made, empty and with mode 0600, by opening the link:
+// the system finds the place, however the link names it. made is true then, and only then.
+func followLink(path string) (target string, made bool, err error) {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p, false, nil
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path, false, nil
+	}
+	_, err = os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		var f *os.File
+		if f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			made = true
+			f.Close()
+		}
+	}
+	if err == nil {
+		target, err = filepath.EvalSymlinks(path)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("%s is a link, and the file it points to cannot be written: %w", path, err)
+	}
+	return target, made, nil
 }
 
 // encodeConfig writes cfg as TOML; a test swaps it to make a write fail.
