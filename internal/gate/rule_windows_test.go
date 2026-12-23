@@ -166,9 +166,13 @@ func TestEveryCommandOfTheGateIsKnown(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if x, _ := s.X.(*ast.Ident); s.Sel.Name == "ps" || s.Sel.Name == "runPS" || x != nil && x.Name == "exec" && strings.HasPrefix(s.Sel.Name, "Command") {
-					got[s.Sel.Name] = append(got[s.Sel.Name], fn.Name.Name)
+				call := s.Sel.Name
+				if x, _ := s.X.(*ast.Ident); x != nil && (x.Name == "exec" || x.Name == "winenv") && strings.HasPrefix(call, "Command") {
+					call = x.Name + "." + call
+				} else if call != "ps" && call != "runPS" {
+					return true
 				}
+				got[call] = append(got[call], fn.Name.Name)
 				return true
 			})
 		}
@@ -179,7 +183,7 @@ func TestEveryCommandOfTheGateIsKnown(t *testing.T) {
 	want := map[string][]string{
 		"ps":             {"Block", "repairRule", "ruleState"},
 		"runPS":          {"ps"},
-		"CommandContext": {"guardTaskSHA256", "runPS"},
+		"winenv.Command": {"guardTaskSHA256", "runPS"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the gate's calls that run a program: %v, want %v", got, want)

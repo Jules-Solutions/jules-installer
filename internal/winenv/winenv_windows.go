@@ -3,7 +3,6 @@ package winenv
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -11,8 +10,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// AccountVars are the variables a program may take over from the process: facts about the account and the machine, no
-// path a program or module is loaded from.
+// AccountVars are the variables Build takes over from environ: facts about the account and the machine, no path a
+// program or module is loaded from.
 var AccountVars = []string{"USERNAME", "USERDOMAIN", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
 	"COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "OS"}
 
@@ -73,8 +72,8 @@ func (f Folders) Build(environ []string, tmp string, path ...string) []string {
 		"TEMP="+tmp, "TMP="+tmp)
 }
 
-// Command is the program exe, named by its full path, with an environment from Build, started in System32. TEMP is the
-// machine's own, the one Windows' services use.
+// Command is the program exe, named by its full path and started in System32. It inherits no variable of this process:
+// its environment is Build's alone. TEMP is the machine's own, the one Windows' services use.
 func Command(ctx context.Context, exe string, args ...string) (*exec.Cmd, error) {
 	if !filepath.IsAbs(exe) {
 		return nil, fmt.Errorf("%q is not the full path of a program", exe)
@@ -84,7 +83,7 @@ func Command(ctx context.Context, exe string, args ...string) (*exec.Cmd, error)
 		return nil, fmt.Errorf("Windows' own folders: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = f.Build(os.Environ(), filepath.Join(filepath.Dir(f.System), "Temp"))
+	cmd.Env = f.Build(nil, filepath.Join(filepath.Dir(f.System), "Temp"))
 	cmd.Dir = f.System
 	return cmd, nil
 }

@@ -163,7 +163,9 @@ if (($before.capability -eq 'Installed') -ne ($OpenSSH -ne 'none') -or ($before.
 
 Section "The account has modules of its own, named like Windows'"
 # Windows PowerShell looks into the account's own module folder first. The elevated setup uses Windows' own modules: each
-# of these notes that it was loaded, and at the end none has.
+# of these notes that it was loaded, and at the end none has. GitHub's machine has a module path of its own; a PC has
+# Windows' value, and what PowerShell adds to a path depends on it.
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' PSModulePath '%ProgramFiles%\WindowsPowerShell\Modules;%SystemRoot%\system32\WindowsPowerShell\v1.0\Modules' -Type ExpandString
 Import-Module Microsoft.PowerShell.Utility, NetSecurity, ScheduledTasks, Dism # for this script, before the others are there
 $loaded = Join-Path $work 'modules-loaded.txt'
 $herModules = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'

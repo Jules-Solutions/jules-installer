@@ -65,11 +65,11 @@ func TestCommandUsesWindowsOwnModules(t *testing.T) {
 	}
 }
 
-// Command passes on the account's facts and no other variable, starts in System32, and wants a full path.
+// Command passes on no variable of the process, starts in System32, and wants a full path.
 func TestCommandBuildsTheEnvironment(t *testing.T) {
 	t.Setenv("SSH_SOMETHING", "from the process")
 	t.Setenv("ProgramData", t.TempDir())
-	t.Setenv("COMPUTERNAME", "the-pc")
+	t.Setenv("USERPROFILE", `C:\from the process`)
 	sys, err := windows.GetSystemDirectory()
 	if err != nil {
 		t.Fatal(err)
@@ -87,12 +87,12 @@ func TestCommandBuildsTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := strings.ToLower(strings.ReplaceAll(string(b), "\r\n", "\n"))
-	for _, want := range []string{"computername=the-pc\n", "programdata=" + f.ProgramData + "\n", "temp=" + filepath.Join(filepath.Dir(sys), "Temp") + "\n", "\n" + sys + "\n"} {
+	for _, want := range []string{"programdata=" + f.ProgramData + "\n", "temp=" + filepath.Join(filepath.Dir(sys), "Temp") + "\n", "\n" + sys + "\n"} {
 		if !strings.Contains(out, strings.ToLower(want)) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "ssh_something") {
+	if strings.Contains(out, "ssh_something") || strings.Contains(out, "from the process") {
 		t.Errorf("a variable of the process reaches the program:\n%s", out)
 	}
 	if _, err := Command(context.Background(), "cmd.exe"); err == nil {
