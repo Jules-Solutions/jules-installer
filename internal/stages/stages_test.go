@@ -92,7 +92,9 @@ type fakeAuth struct {
 	flowErr   error
 	flows     []*fakeFlow // used in order before plain flows
 	exchanges []error     // nil: success
-	revoked   []string
+	revoked   []string    // the keys a revoke succeeded for
+	revokeErr []error     // the answers of the revoke attempts in order; then success
+	attempts  int         // revoke attempts, failed ones too
 	begun     int
 }
 
@@ -133,8 +135,25 @@ func (a *fakeAuth) Exchange(_ context.Context, _ Flow, _ string) (*secret.Secret
 func (a *fakeAuth) Revoke(_ context.Context, key *secret.Secret) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.attempts++
+	if len(a.revokeErr) > 0 {
+		err := a.revokeErr[0]
+		a.revokeErr = a.revokeErr[1:]
+		if err != nil {
+			return err
+		}
+	}
 	a.revoked = append(a.revoked, string(key.Bytes()))
 	return nil
+}
+
+// settle waits for the sign-in's revokes, which run in the background, so a
+// test reads what they did, and fails when they do not end.
+func settle(t *testing.T, s *SignIn) {
+	t.Helper()
+	if !s.WaitRevokes(10 * time.Second) {
+		t.Fatal("the revokes did not end")
+	}
 }
 
 // fakeProfiles answers with the scripted errors, then the profile.
@@ -276,6 +295,7 @@ func TestSignInKeyRejected(t *testing.T) {
 	if u.st.SignIn.Error != "anmelden.schluessel_fehler" || s.Key() != nil || u.last() != gui.PhaseWaiting {
 		t.Fatalf("error %q, key held %v, phase %v", u.st.SignIn.Error, s.Key() != nil, u.last())
 	}
+	settle(t, s)
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("revoked %q, want the rejected minted key once", got)
 	}
@@ -290,6 +310,7 @@ func TestCloseRevokesBeforeConsent(t *testing.T) {
 	}
 	k := s.Key()
 	s.Close(false)
+	settle(t, s)
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("revoked %d keys, want 1", len(got))
 	}
@@ -298,7 +319,9 @@ func TestCloseRevokesBeforeConsent(t *testing.T) {
 	}
 	// Nothing to revoke without a key.
 	none := &fakeAuth{}
-	(&SignIn{Auth: none}).Close(false)
+	ns := &SignIn{Auth: none}
+	ns.Close(false)
+	settle(t, ns)
 	if len(none.revoked) != 0 {
 		t.Error("revoked without a key")
 	}
@@ -346,7 +369,7 @@ func TestDriverCloses(t *testing.T) {
 	}
 	var d gui.Closer = &Driver{SignIn: s}
 	d.Close(false)
-	if len(a.revoked) != 1 {
+	if len(a.revokedKeys()) != 1 {
 		t.Errorf("Driver.Close did not revoke before consent")
 	}
 }
@@ -362,6 +385,7 @@ func TestCloseRevokesAKeyNotYetStored(t *testing.T) {
 	}
 	k := s.Key()
 	s.Close(true)
+	settle(t, s)
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("Close(true) before page 5a stored the key: revoked %q, want it once", got)
 	}
@@ -381,6 +405,7 @@ func TestCloseRevokesAKeyNotYetStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.Close(true)
+	settle(t, s2)
 	if got := a2.revokedKeys(); store.Puts() != 1 || len(got) != 0 {
 		t.Errorf("after page 5a stored the key (puts %d): revoked %q, want nothing", store.Puts(), got)
 	}
@@ -405,6 +430,7 @@ func TestPasteRevokesTheMintedKeyItReplaces(t *testing.T) {
 	if _, err := s.Act(c, gui.ActSchluessel, "dck_pasted_key_0123", u); err != nil {
 		t.Fatal(err)
 	}
+	settle(t, s)
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("after the paste: revoked %q, want the minted key once", got)
 	}
@@ -415,6 +441,7 @@ func TestPasteRevokesTheMintedKeyItReplaces(t *testing.T) {
 		t.Error("the pasted key is not the key held")
 	}
 	s.Close(false)
+	settle(t, s)
 	if got := a.revokedKeys(); len(got) != 1 {
 		t.Errorf("after Close: revoked %d keys, want only the minted one", len(got))
 	}
@@ -450,7 +477,9 @@ func TestPastedKeyIsNeverRevoked(t *testing.T) {
 	if _, err := s2.Act(c, gui.ActSchluessel, "dck_pasted_four", newUpdater()); err != nil {
 		t.Fatal(err)
 	}
+	settle(t, s)
 	s2.Close(false)
+	settle(t, s2)
 	if got := a.revokedKeys(); len(got) != 0 {
 		t.Errorf("pasted keys were revoked (%d calls); the route refuses keys the exchange did not mint", len(got))
 	}
@@ -524,6 +553,7 @@ func TestSignInPaste(t *testing.T) {
 	}
 	k := s.Key()
 	s.Close(false)
+	settle(t, s)
 	if n := len(a.revokedKeys()); n != 0 {
 		t.Errorf("a pasted key was revoked (%d calls); the route refuses keys it did not mint", n)
 	}
@@ -591,6 +621,7 @@ func TestEndedSignInKeepsNothing(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("the ended sign-in returned %v, want context.Canceled", err)
 	}
+	settle(t, s)
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("revoked %q, want the late key once", got)
 	}

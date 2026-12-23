@@ -2,7 +2,7 @@
 
 > Cross-platform installer binary for Jules.Solutions
 > Stack: Go 1.26+, Bubbletea, Lipgloss, Bubbles
-> Output: ~10MB static binary per platform (Windows .exe, macOS universal, Linux)
+> Output: one static binary per platform and architecture: about 10 MB for macOS and Linux, about 16 MB for Windows, which carries the window
 
 ## Build
 
@@ -41,6 +41,11 @@ internal/setup/          →  interactive questions, vault download, tier-aware 
 internal/config/         →  config types (incl. Tier, MCPPath, LocalToolsMCP), the platform's addresses
                             (MCPURL, APIURL, AuthURL); MCPURL is written nowhere else in the Go code,
                             file I/O (~/.config/jules/config.toml)
+internal/console/        →  Windows: the console a verb needs. The release is a console program, so a shell waits for it;
+                            a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets what)
+internal/winclip/        →  Windows: empties the clipboard after she pasted her key
+tools/keyscan/           →  looks for the platform key on a PC after an install: files, names, alternate data streams.
+                            Not part of the installer; its exit codes are in main.go
 internal/update/         →  self-update checker (GitHub releases, notify-only)
 pkg/version/             →  build-time version injection via ldflags
 ```
