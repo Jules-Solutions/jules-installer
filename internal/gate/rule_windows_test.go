@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv/winenvtest"
 )
 
 // The gate's three PowerShell texts about firewall rules, tested in three
@@ -363,6 +365,7 @@ type fakeFirewall struct {
 
 func newFakeFirewall(t *testing.T, rules ...fakeRule) (*winSystem, *fakeFirewall) {
 	t.Helper()
+	winenvtest.Elevated(t)
 	f := &fakeFirewall{t: t, file: filepath.Join(t.TempDir(), "rules.json")}
 	b, err := json.Marshal(append([]fakeRule{}, rules...))
 	if err != nil {
@@ -710,6 +713,7 @@ func TestRepairNamesEveryCondition(t *testing.T) {
 			}
 		}
 	}
+	winenvtest.Elevated(t)
 	// Reads the cmdlet, runs none.
 	out, err := (&winSystem{powershell: testPowerShell(t)}).ps(time.Minute, `$ErrorActionPreference = 'Stop'
 $common = [Management.Automation.Cmdlet]::CommonParameters + [Management.Automation.Cmdlet]::OptionalCommonParameters

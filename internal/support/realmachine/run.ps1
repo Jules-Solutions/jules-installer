@@ -179,6 +179,25 @@ $control = if (Test-Path $loaded) { [IO.File]::ReadAllText($loaded) } else { 'no
 Check 'a PowerShell with the environment of the account loads the account''s module' ($control -match 'NetSecurity') "loaded: $control"
 if (Test-Path $loaded) { Remove-Item $loaded }
 
+# Every program of the setup, the gate and the removal has a temporary folder of its own. This looks at each new folder
+# in Windows' own Temp from here to the end, and at whom it lets in. It uses no command that would load a module.
+$tempRoot = Join-Path $env:SystemRoot 'Temp'
+$tempStop = Join-Path $work 'stop-temp'
+$tempWatch = Start-ThreadJob -ArgumentList $tempRoot, $tempStop {
+    param($root, $stop)
+    $known = [Collections.Generic.HashSet[string]]::new([string[]][IO.Directory]::GetDirectories($root))
+    $seen = [Collections.Generic.Dictionary[string, string]]::new()
+    while (-not [IO.File]::Exists($stop)) {
+        foreach ($d in [IO.Directory]::GetDirectories($root)) {
+            if ($known.Contains($d) -or $seen.ContainsKey($d)) { continue }
+            try { $seen[$d] = [IO.FileSystemAclExtensions]::GetAccessControl([IO.DirectoryInfo]::new($d)).GetSecurityDescriptorSddlForm('Owner, Access') } catch { }
+        }
+        [Threading.Thread]::Sleep(50)
+    }
+    $seen
+}
+function Get-OurTemp { @([IO.Directory]::GetDirectories($tempRoot, 'jules-*')) }
+
 Section 'A PC that is refused stays as it is'
 Set-NetFirewallProfile -Name Public -Enabled False
 $r = Invoke-Plan support $setupArgs
@@ -227,6 +246,8 @@ Write-Host "       in ${sshDir}: $((Get-State).sshFiles)"
 $r = Invoke-Plan support-entfernen
 $diff = Compare-State $before (Get-State)
 Check 'the removal finishes, and the PC is as before' ($r.Code -eq 0 -and $diff.Count -eq 0) $diff
+$leftByKill = Get-OurTemp # the killed setup could not clear up behind the program it had just started
+Write-Host "       temporary folders of the killed setup: $($leftByKill.Count)"
 
 Section 'The setup, with someone trying port 22 all the while'
 $null = (New-Object -ComObject Schedule.Service | ForEach-Object { $_.Connect(); $_.GetFolder('\').CreateFolder('Jules Fernwartung') })
@@ -348,6 +369,15 @@ Check 'there is nothing left to remove' ($r.Code -eq 0 -and $diff.Count -eq 0 -a
 Section 'The modules'
 $used = if (Test-Path $loaded) { [IO.File]::ReadAllText($loaded) } else { 'none' }
 Check 'the elevated setup, the gate and the removal used Windows'' own modules' ($used -eq 'none') "loaded of the account's: $used"
+
+Section 'The temporary folders'
+[IO.File]::WriteAllText($tempStop, 'x')
+$seen = $tempWatch | Wait-Job | Receive-Job
+$own = @($seen.Keys | Where-Object { [IO.Path]::GetFileName($_) -like 'jules-*' })
+$open = @($seen.GetEnumerator() | Where-Object { $_.Value -notmatch '^O:BAD:P(AI)?\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)$' } | ForEach-Object { "$($_.Key): $($_.Value)" })
+Check 'the programs had temporary folders of the Administrators, for them and SYSTEM only' ($own.Count -gt 20 -and $open.Count -eq 0) (@("seen: $($own.Count) of ours, $($seen.Count) in all") + $open)
+$left = @(Get-OurTemp | Where-Object { $leftByKill -notcontains $_ })
+Check 'and none is left' ($leftByKill.Count -le 1 -and $left.Count -eq 0) $left
 
 Section 'Result'
 if ($failed.Count -gt 0) {

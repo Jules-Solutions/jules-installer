@@ -107,11 +107,12 @@ func ps(timeout time.Duration, script string) (string, error) {
 	defer cancel()
 	// Progress records off: without a console, PowerShell writes them to stderr as CLIXML ("Preparing modules for
 	// first use" on a fresh machine).
-	cmd, err := winenv.Command(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+	cmd, done, err := winenv.Command(ctx, exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
 		EncodeCommand(psHead+withModule(script)))
 	if err != nil {
 		return "", err
 	}
+	defer done()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = drainWait
 	// The answer is stdout alone; stderr (errors, warnings, any CLIXML) only explains a failure.
@@ -890,10 +891,11 @@ func runSshd(args ...string) (string, error) {
 func runTool(exe string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), sshdRun)
 	defer cancel()
-	cmd, err := winenv.Command(ctx, exe, args...)
+	cmd, done, err := winenv.Command(ctx, exe, args...)
 	if err != nil {
 		return "", err
 	}
+	defer done()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = drainWait
 	out, err := cmd.CombinedOutput()
@@ -1533,10 +1535,11 @@ func (winMachine) SetEventChannel(on bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), psRead)
 	defer cancel()
-	cmd, err := winenv.Command(ctx, filepath.Join(sys, "wevtutil.exe"), "sl", gate.OpenSSHChannel, fmt.Sprintf("/e:%t", on))
+	cmd, done, err := winenv.Command(ctx, filepath.Join(sys, "wevtutil.exe"), "sl", gate.OpenSSHChannel, fmt.Sprintf("/e:%t", on))
 	if err != nil {
 		return err
 	}
+	defer done()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = drainWait
 	if out, err := cmd.CombinedOutput(); err != nil {

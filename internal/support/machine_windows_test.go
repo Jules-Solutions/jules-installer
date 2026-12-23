@@ -19,6 +19,7 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
+	"github.com/Jules-Solutions/jules-installer/internal/winenv/winenvtest"
 )
 
 // junction makes link a directory junction to target (mklink /J), as a program running as her can in her profile.
@@ -228,6 +229,7 @@ func TestShortcutStartsMinimized(t *testing.T) {
 // The answer of a PowerShell call is its stdout alone: a progress record, a warning or an error record on stderr
 // (CLIXML when no console is attached, as on the CI runner) must not become part of it.
 func TestPowerShellAnswerIsStdoutAlone(t *testing.T) {
+	winenvtest.Elevated(t)
 	out, err := ps(psRead, `Write-Progress -Activity 'x' -Status 'y'
 Write-Warning 'w'
 Write-Error 'e' -ErrorAction Continue
@@ -244,6 +246,7 @@ Write-Error 'e' -ErrorAction Continue
 // Names go into PowerShell and come back unchanged, whatever the PC's code page: the guard task's «Wächter», and a name
 // that would end a quoted text at a typographic quote and run what follows (review finding 1).
 func TestPowerShellKeepsNames(t *testing.T) {
+	winenvtest.Elevated(t)
 	for _, name := range []string{gate.GuardTaskName, "x’; Write-Output INJECTED; ‘y", "a'b", "‚q‛", "Анна 安娜", "$env:TEMP `n \"x\""} {
 		out, err := ps(psRead, "ConvertTo-Json -Compress -InputObject @("+quote(name)+")")
 		if err != nil {
@@ -280,6 +283,7 @@ func TestFirewallScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	winenvtest.Elevated(t)
 	if out, err := ps(psRead, read); err != nil || lastLine(out) != `{"exists":false}` {
 		t.Errorf("a rule that is not there: %q %v", out, err)
 	}
@@ -292,6 +296,7 @@ func TestFirewallScripts(t *testing.T) {
 // Every firewall command names its module first, and nothing else does: without it the first command after a start
 // searches all of PowerShell's module folders.
 func TestFirewallCommandsNameTheirModule(t *testing.T) {
+	winenvtest.Elevated(t)
 	block, err := createBlockRuleScript()
 	if err != nil {
 		t.Fatal(err)
@@ -324,6 +329,7 @@ func TestFirewallCommandsNameTheirModule(t *testing.T) {
 
 // The elevated setup uses Windows' own modules, whatever the module path of the process says (winenv has the control).
 func TestSetupUsesWindowsOwnModules(t *testing.T) {
+	winenvtest.Elevated(t)
 	dir := t.TempDir()
 	for _, m := range []string{"NetSecurity", "ScheduledTasks"} {
 		if err := os.Mkdir(filepath.Join(dir, m), 0o755); err != nil {
@@ -360,17 +366,19 @@ func TestParseFirewallAnswers(t *testing.T) {
 		}
 	}
 	// this PC's own firewall answers in the same form
+	winenvtest.Elevated(t)
 	if _, err := (winMachine{}).FirewallOff(); err != nil {
 		t.Errorf("this PC: %v", err)
 	}
-	if _, err := (winMachine{}).OtherPort22Rules(); err != nil && windows.GetCurrentProcessToken().IsElevated() {
-		t.Errorf("this PC: %v", err) // the ports of the rules are read by administrators only
+	if _, err := (winMachine{}).OtherPort22Rules(); err != nil {
+		t.Errorf("this PC: %v", err)
 	}
 }
 
 // Tasks and folders of this PC, read only: a folder that is not there is no error, the scheduler's root is never taken
 // for a folder of the gate's, and a scheduler that does not answer is no empty folder (review findings 1 and 8).
 func TestTaskReads(t *testing.T) {
+	winenvtest.Elevated(t)
 	m := winMachine{}
 	if names, exists, err := m.Tasks(`\jules gibt es nicht`); err != nil || exists || len(names) != 0 {
 		t.Errorf("a missing folder: %v %v %v", names, exists, err)

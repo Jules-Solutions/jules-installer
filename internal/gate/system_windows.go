@@ -180,10 +180,11 @@ func (w *winSystem) ps(timeout time.Duration, command string) (string, error) {
 func (w *winSystem) runPS(timeout time.Duration, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd, err := winenv.Command(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
+	cmd, done, err := winenv.Command(ctx, w.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
 	if err != nil {
 		return "", err
 	}
+	defer done()
 	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))

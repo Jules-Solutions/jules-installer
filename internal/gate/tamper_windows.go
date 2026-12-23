@@ -273,10 +273,11 @@ func guardTaskSHA256() (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), psEffectTimeout)
 	defer cancel()
-	cmd, err := winenv.Command(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskPath, "/xml")
+	cmd, done, err := winenv.Command(ctx, filepath.Join(sys32, "schtasks.exe"), "/query", "/tn", GuardTaskPath, "/xml")
 	if err != nil {
 		return "", err
 	}
+	defer done()
 	cmd.WaitDelay = psWaitDelay
 	out, err := cmd.Output()
 	if ctx.Err() != nil {

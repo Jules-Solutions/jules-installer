@@ -6,11 +6,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv/winenvtest"
 )
 
 // The gate's PowerShell uses Windows' own modules, whatever the module path of the process says: setup runs the gate's
 // reads in its own process (winenv has the control).
 func TestGateUsesWindowsOwnModules(t *testing.T) {
+	winenvtest.Elevated(t)
 	dir := t.TempDir()
 	for _, m := range []string{"NetSecurity", "ScheduledTasks"} {
 		if err := os.Mkdir(filepath.Join(dir, m), 0o755); err != nil {
