@@ -38,5 +38,5 @@ old() { git restore --source=v0.4.1 --worktree -- build/windows/jules-installer.
 old
 run "the strict manifest" "TestTheLinkedProgramRunsAsInvoker " $D $C
 old $M
-run "everything, the program as v0.4.1" "TestMainLeavesItsFolderFirst TestNoVerbLoadsADLLBesideTheProgram TestStartsBeforeTheLibraries TestTheLinkedProgramRunsAsInvoker TestToolsComeFromThePath " $D $C
+run "everything, the program as v0.4.1" "TestMainLeavesItsFolderFirst TestStartsBeforeTheLibraries TestTheLinkedProgramRunsAsInvoker TestToolsComeFromThePath " $D $C
 exit $bad

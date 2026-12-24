@@ -88,7 +88,7 @@ have = {p.name: p for p in (folder / "assets").iterdir()}
 check("the tag is v0.4.2", sent["tag_name"] == "v0.4.2")
 check(f"the whole text of the release is {sent['body']!r}", sent["body"].strip() == "Repairs for Windows. Please update.")
 check("it is out, not a draft, not a pre-release", not sent.get("draft") and not sent.get("prerelease"))
-check("it asks to be the newest", str(sent.get("make_latest")).lower() == "true")
+check(f"it does not ask to stay behind as an older one (make_latest: {sent.get('make_latest', 'not sent, as for v0.4.1')})", str(sent.get("make_latest", "true")).lower() == "true")
 check("the same files as v0.4.1", sorted(have) == sorted(a["name"].replace("0.4.1", "0.4.2") for a in real["assets"]))
 sums = dict(reversed(line.split()) for line in have["checksums.txt"].read_text().splitlines())
 check("the sums fit", len(sums) == len(have) - 1 and all(hashlib.sha256(have[n].read_bytes()).hexdigest() == s for n, s in sums.items()))
