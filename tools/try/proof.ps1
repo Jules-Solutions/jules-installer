@@ -59,6 +59,8 @@ function Test-Line([string]$What) {
     Test-That "it fetched the built file: $gotSha = $sha" ($gotSha -eq $sha)
     Test-That "it started it: $at" ([bool]$at -or (Get-Content line.txt -Raw) -match 'Press Enter|Jules.Solutions Setup')
 }
+# Windows' own module path, as in a window she opens; this script's own is PowerShell 7's.
+$env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
 $env:GH_TOKEN = 'not-a-token'
 Test-Line 'on a PC with the GitHub CLI signed in'
 $env:GH_TOKEN = $null
