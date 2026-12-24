@@ -12,7 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// mine is a DACL that this test's account can create without being an administrator.
+// mine is an owner and a DACL that this test's account can give without being an administrator. The owner is said because
+// what an administrator creates belongs to the Administrators on some machines and to the account on others.
 func mine(t *testing.T) (sddl, sid string) {
 	t.Helper()
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
@@ -20,7 +21,7 @@ func mine(t *testing.T) (sddl, sid string) {
 		t.Fatal(err)
 	}
 	sid = u.User.Sid.String()
-	return "D:P(A;;FA;;;" + sid + ")", sid
+	return "O:" + sid + "D:P(A;;FA;;;" + sid + ")", sid
 }
 
 // The lock is one run's: a second one gets ErrRunning while the first holds it, and has it afterwards. Her side sees the
