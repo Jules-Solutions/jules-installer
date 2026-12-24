@@ -1,6 +1,6 @@
 // Package auth implements the three authentication flows for the jules-installer:
 //
-//  1. Browser callback (primary): open browser → receive api_key via localhost callback
+//  1. Browser callback (primary): open browser → one-time code on 127.0.0.1 → exchanged for the key (internal/signin)
 //  2. Device code (fallback): display code → user enters at auth site → poll for key
 //  3. API key paste (last resort): user pastes a dck_... key directly
 package auth
