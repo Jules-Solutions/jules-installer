@@ -69,7 +69,9 @@ func blockText(vm ViewModel) string {
 }
 
 // Page 10: the delete question only with CanDelete; without it the download stays and «Schliessen» ends the run;
-// «Bericht an Jules senden» only with a sender; the undo list is a dialog with her two choices.
+// «Bericht an Jules senden» only with a sender; the undo list is a dialog with her two choices. What an undo leaves,
+// her key's item in 1Password by its name, stands in the dialog before she agrees and on the page after it (#21
+// review, finding 8).
 func TestFertigPage(t *testing.T) {
 	cat := catalog(t)
 	s := richState(t, i18n.Du)
@@ -99,7 +101,22 @@ func TestFertigPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if vm.Dialog == nil || len(vm.Dialog.Actions) != 2 || vm.Dialog.Actions[1].ID != ActRueckgaengigJa || vm.Dialog.Actions[0].ID != ActRueckgaengigNein {
-		t.Errorf("undo list dialog %+v", vm.Dialog)
+		t.Fatalf("undo list dialog %+v", vm.Dialog)
+	}
+	s.Fertig.KeyItem = "Eintrag-7"
+	stays, err := cat.For(i18n.Du).T("rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for undo, want := range map[string][2]bool{"": {false, false}, "liste": {true, false}, "laeuft": {false, false}, "fertig": {false, true}} {
+		s.Undo = undo
+		if vm, err = SceneView(cat, s, PageFertig); err != nil {
+			t.Fatal(err)
+		}
+		inDialog := vm.Dialog != nil && strings.Contains(blockText(ViewModel{Blocks: vm.Dialog.Blocks}), stays)
+		if onPage := strings.Contains(blockText(vm), stays); inDialog != want[0] || onPage != want[1] {
+			t.Errorf("undo %q: what stays is in the dialog %v, on the page %v; want %v", undo, inDialog, onPage, want)
+		}
 	}
 }
 

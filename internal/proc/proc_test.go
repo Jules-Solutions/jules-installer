@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,10 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	in, _ := io.ReadAll(os.Stdin)
+	if strings.Contains(string(in), "environment") {
+		_, _ = os.Stdout.WriteString(strings.Join(os.Environ(), "\n"))
+		os.Exit(0)
+	}
 	if strings.Contains(string(in), "fail") {
 		_, _ = os.Stderr.WriteString("helper: asked to fail\n")
 		os.Exit(3)
@@ -51,6 +56,35 @@ func TestRunReportsExit(t *testing.T) {
 	}
 	if !strings.Contains(ee.Stderr, "asked to fail") {
 		t.Errorf("stderr = %q", ee.Stderr)
+	}
+}
+
+// A program the installer starts gets its environment, without the variables
+// the window's library sets in this process: read by a real child.
+func TestChildGetsNoWebView2Variables(t *testing.T) {
+	bin, args := helper(t)
+	t.Setenv("PROC_KEPT", "WEBVIEW2_USER_DATA_FOLDER") // a value is not a name
+	t.Setenv("WEBVIEW2_OF_ANOTHER_PROGRAM", "kept")
+	for _, name := range WebView2Env {
+		t.Setenv(name, "ours")
+	}
+	out, err := Exec{}.Run(context.Background(), bin, args, []byte("environment"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := strings.Split(string(out), "\n")
+	for _, want := range []string{"PROC_KEPT=WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_OF_ANOTHER_PROGRAM=kept"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("the child has no %s", want)
+		}
+	}
+	for _, name := range WebView2Env {
+		if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(strings.ToUpper(kv), name+"=") }) {
+			t.Errorf("the child has %s", name)
+		}
+	}
+	if len(WebView2Env) == 0 {
+		t.Error("no names: nothing was checked")
 	}
 }
 

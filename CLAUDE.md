@@ -22,7 +22,11 @@ A `v*` tag starts `release.yml`: it calls `ci.yml` and `integration.yml` on the 
 ```
 cmd/jules-setup/main.go  →  parses flags (--tier, --local-tools-mcp, --yes, --resume, --headless);
                             on Windows opens the guided installer's window (window.go, after.go)
-                            unless --headless, --yes or --tier; else runner.Run (headless) or TUI
+                            unless --headless, --yes or --tier; else runner.Run (headless) or TUI.
+                            A window that cannot open (no WebView2, a build without it) is one box in German
+                            and the end of the program (nowindow.go), never the terminal installer
+internal/proc/           →  every program the window starts: no console window, the PATH as it is now, and without
+                            the WEBVIEW2_ variables the window's library sets in this process (Environ)
 internal/stages/         →  the window's stages, pages 2 to 10: the engine's and the profile's
                             steps in her scope, the stage marks in setup-state.json, --resume,
                             «Rückgängig machen»; the machine part (5c) and page 9 wait for t26 part 2
@@ -51,7 +55,8 @@ internal/config/         →  config types (incl. Tier, MCPPath, LocalToolsMCP),
                             (MCPURL, APIURL, AuthURL); MCPURL is written nowhere else in the Go code,
                             file I/O (~/.config/jules/config.toml)
 internal/console/        →  Windows: the console a verb needs. The release is a console program, so a shell waits for it;
-                            a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets what)
+                            a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets
+                            what; useWindow in after.go answers there too whether a start opens the window)
 internal/winclip/        →  Windows: empties the clipboard after she pasted her key
 tools/keyscan/           →  looks for the platform key on a PC after an install: files, names, alternate data streams.
                             Not part of the installer; its exit codes are in main.go

@@ -191,8 +191,8 @@ func unpackZip(base string, data []byte, sum string, p *profile.Profile) (*OnDis
 	}
 	var total uint64
 	for _, f := range zr.File {
-		if !filepath.IsLocal(filepath.FromSlash(f.Name)) || strings.Contains(f.Name, `\`) {
-			return nil, fmt.Errorf("stages: profile bundle member %q is not a path inside the bundle", f.Name)
+		if err := downloads.CheckMemberName(f.Name); err != nil { // the download's own rule: a resumed run reads the zip from disk
+			return nil, fmt.Errorf("stages: profile bundle: %w", err)
 		}
 		total += f.UncompressedSize64
 	}

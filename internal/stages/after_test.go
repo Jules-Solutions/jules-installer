@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 	"github.com/Jules-Solutions/jules-installer/internal/keystore"
+	"github.com/Jules-Solutions/jules-installer/internal/proc"
 	"github.com/Jules-Solutions/jules-installer/internal/profile"
 	"github.com/Jules-Solutions/jules-installer/internal/secret"
 	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
@@ -213,10 +215,25 @@ func TestBundleOnDisk(t *testing.T) {
 	if _, err := LoadOnDisk(t.TempDir()); !errors.Is(err, ErrNoBundleOnDisk) {
 		t.Errorf("empty folder: %v, want ErrNoBundleOnDisk", err)
 	}
-	// A member outside the bundle.
-	evil := afterBundle(t, afterProfile(false), map[string]string{"../evil.ps1": "# outside"})
-	if _, err := Unpack(filepath.Join(t.TempDir(), "profile"), evil); err == nil {
-		t.Error("a bundle with ../evil.ps1 unpacked")
+	// A member outside the bundle, or one Windows would write elsewhere than it reads: the download refuses such a
+	// name, and so does the bundle on disk, which a resumed run reads without a download (#12 review, finding 15).
+	for _, name := range []string{"../evil.ps1", "setup/steps/x.ps1:hidden", "setup/steps/CON.ps1", "setup/steps/x.ps1.", "C:/x.ps1"} {
+		evil := afterBundle(t, afterProfile(false), map[string]string{name: "# outside"})
+		if _, err := Unpack(filepath.Join(t.TempDir(), "profile"), evil); err == nil {
+			t.Errorf("a bundle with %s unpacked", name)
+		}
+		disk := t.TempDir()
+		for file, data := range map[string][]byte{
+			"bundle-" + evil.Sha256[:12] + ".zip": evil.Zip,
+			bundleCurrent:                         []byte(`{"sha256":"` + evil.Sha256 + `","client":"beispiel.psd1"}`),
+		} {
+			if err := os.WriteFile(filepath.Join(disk, file), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := LoadOnDisk(disk); err == nil || !strings.Contains(err.Error(), "profile bundle") {
+			t.Errorf("a bundle on disk with %s: %v, want the name refused", name, err)
+		}
 	}
 	// A bundle whose bytes are not its sha256.
 	bad := afterBundle(t, afterProfile(false), nil)
@@ -781,12 +798,15 @@ func TestRunProfile(t *testing.T) {
 }
 
 // fakeClaude answers `claude mcp list` from a script, one answer per call, the last one again.
+// fakeClaude answers `mcp list` twice over: plain is claude itself, hers the launcher's claude. Each list's last answer
+// repeats.
 type fakeClaude struct {
-	mu      sync.Mutex
-	opened  [][]string
-	answers []map[string]bool
-	calls   int
-	asked   []string
+	mu          sync.Mutex
+	opened      [][]string
+	plain, hers []map[string]MCPServer
+	plainCalls  int
+	hersAt      []int // how many plain answers she had seen at each check through the launcher
+	argv        []string
 }
 
 func (c *fakeClaude) Open(_ string, argv []string) error {
@@ -796,17 +816,33 @@ func (c *fakeClaude) Open(_ string, argv []string) error {
 	return nil
 }
 
-func (c *fakeClaude) Servers(_ context.Context, _ string, argv []string) (map[string]bool, error) {
+func (c *fakeClaude) Servers(_ context.Context, _ string, argv []string) (map[string]MCPServer, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.asked = argv
-	a := c.answers[min(c.calls, len(c.answers)-1)]
-	c.calls++
-	return a, nil
+	if slices.Equal(argv, []string{"claude"}) {
+		c.plainCalls++
+		if len(c.plain) == 0 {
+			return nil, exec.ErrNotFound
+		}
+		return c.plain[min(c.plainCalls, len(c.plain))-1], nil
+	}
+	c.argv = argv
+	c.hersAt = append(c.hersAt, c.plainCalls)
+	return c.hers[min(len(c.hersAt), len(c.hers))-1], nil
+}
+
+// mcp is an answer of `mcp list`: the states of JS-MCP and jules-local, c connected, p pending, x neither.
+func mcp(states string) map[string]MCPServer {
+	m := map[string]MCPServer{}
+	for i, n := range claudeServers {
+		m[n] = MCPServer{Connected: states[i] == 'c', Pending: states[i] == 'p'}
+	}
+	return m
 }
 
 // Page 8 opens the terminal through her launcher and waits until JS-MCP and jules-local are both connected; the
-// check goes through the same launcher, so it has the key her own Claude has, or none.
+// check that counts goes through the same launcher, so it has the key her own Claude has, or none. Each such check may
+// bring up 1Password, so there is none before she has approved both servers, and few after.
 func TestClaudeStage(t *testing.T) {
 	local := t.TempDir()
 	t.Setenv("LOCALAPPDATA", local)
@@ -819,8 +855,10 @@ func TestClaudeStage(t *testing.T) {
 	}
 	t.Setenv("BEISPIEL_VAULT", t.TempDir())
 	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
-	cl := &fakeClaude{answers: []map[string]bool{{"JS-MCP": true, "jules-local": false}, {"JS-MCP": true, "jules-local": true}}}
-	c := &ClaudeStage{Setup: setup, Claude: cl, Poll: time.Millisecond}
+	// She approves the servers at the fourth look. Claude itself says "connected" from then on, which counts for nothing:
+	// only the launcher's answer shows that her own Claude has the key.
+	cl := &fakeClaude{plain: []map[string]MCPServer{{}, mcp("pp"), mcp("px"), mcp("cc")}, hers: []map[string]MCPServer{mcp("xc"), mcp("cc")}}
+	c := &ClaudeStage{Setup: setup, Claude: cl, Poll: time.Millisecond, Again: 20 * time.Millisecond}
 	u := newLineUpdater()
 	if mark, err := c.Enter(ctx(t), u); err != nil || mark != StageDone {
 		t.Fatalf("%q, %v", mark, err)
@@ -828,8 +866,8 @@ func TestClaudeStage(t *testing.T) {
 	if len(cl.opened) != 1 || !slices.Equal(cl.opened[0], []string{shim, "claude"}) {
 		t.Errorf("terminal %v, want her launcher's claude", cl.opened)
 	}
-	if cl.calls != 2 || !slices.Equal(cl.asked, []string{shim, "claude"}) {
-		t.Errorf("calls %d, asked %v; want her launcher's claude", cl.calls, cl.asked)
+	if len(cl.hersAt) != 2 || cl.hersAt[0] != 4 || !slices.Equal(cl.argv, []string{shim, "claude"}) {
+		t.Errorf("checks through %v after %v looks; want two through her launcher's claude, the first after the fourth look", cl.argv, cl.hersAt)
 	}
 	for _, s := range u.st.Servers {
 		if !s.Checked || !s.Connected {
@@ -837,9 +875,39 @@ func TestClaudeStage(t *testing.T) {
 		}
 	}
 	// «Nochmals versuchen» asks again and opens no second terminal; a server that never connects fails the page.
-	never := &ClaudeStage{Setup: setup, Claude: &fakeClaude{answers: []map[string]bool{{"JS-MCP": true}}}, Poll: time.Millisecond, Wait: 20 * time.Millisecond}
+	refused := &fakeClaude{plain: []map[string]MCPServer{mcp("xc")}, hers: []map[string]MCPServer{mcp("xc")}}
+	never := &ClaudeStage{Setup: setup, Claude: refused, Poll: time.Millisecond, Again: 40 * time.Millisecond, Wait: 400 * time.Millisecond}
 	if _, err := never.Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrNotConnected) {
 		t.Errorf("never connected: %v", err)
+	}
+	// at 0, 40, 120 and 280 ms, each gap twice the one before, however often the program looks
+	if n := len(refused.hersAt); n < 2 || n > 4 || refused.plainCalls <= n {
+		t.Errorf("%d checks through the launcher for %d looks; want 2 to 4, and more looks", n, refused.plainCalls)
+	}
+	// She never approves: 1Password is not asked once, and the page does not call a server unconnected.
+	waiting := &fakeClaude{plain: []map[string]MCPServer{mcp("pc")}, hers: []map[string]MCPServer{mcp("cc")}}
+	u = newLineUpdater()
+	if _, err := (&ClaudeStage{Setup: setup, Claude: waiting, Poll: time.Millisecond, Wait: 50 * time.Millisecond}).Enter(ctx(t), u); !errors.Is(err, ErrNotConnected) {
+		t.Errorf("not approved: %v", err)
+	}
+	if len(waiting.hersAt) != 0 || u.st.Servers[0].Checked {
+		t.Errorf("not approved: %d checks through the launcher, servers %+v; want none, and nothing said of them", len(waiting.hersAt), u.st.Servers)
+	}
+	// claude itself is not found: the launcher's answer decides, asked for with the same growing gaps.
+	npm := &fakeClaude{hers: []map[string]MCPServer{mcp("pp"), mcp("cc")}}
+	if mark, err := (&ClaudeStage{Setup: setup, Claude: npm, Poll: time.Millisecond, Again: 20 * time.Millisecond}).Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone || len(npm.hersAt) != 2 {
+		t.Errorf("no claude in the PATH: %q, %v, %d checks through the launcher; want done after two", mark, err, len(npm.hersAt))
+	}
+	// Without a launcher her Claude is claude itself, and its answer counts.
+	if err := os.Remove(shim); err != nil {
+		t.Fatal(err)
+	}
+	bare := &fakeClaude{plain: []map[string]MCPServer{mcp("pp"), mcp("cc")}}
+	if mark, err := (&ClaudeStage{Setup: setup, Claude: bare, Poll: time.Millisecond}).Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone || len(bare.hersAt) != 0 {
+		t.Errorf("no launcher: %q, %v, checks %v", mark, err, bare.hersAt)
+	}
+	if err := os.WriteFile(shim, []byte("@echo off"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := c.Enter(ctx(t), newLineUpdater()); err != nil || len(cl.opened) != 1 {
 		t.Errorf("again: %v, terminals %d", err, len(cl.opened))
@@ -850,7 +918,14 @@ func TestParseMCPList(t *testing.T) {
 	out := "Checking MCP server health...\r\n\r\nJS-MCP: https://api.jules.solutions/mcp (HTTP) - ✓ Connected\r\n" +
 		"jules-local: C:\\Users\\anna\\.local\\bin\\jules-mcp.exe  - ✗ Failed to connect\r\nother: x - ✓ Connected\r\n"
 	got := parseMCPList(out)
-	if !got["JS-MCP"] || got["jules-local"] || !got["other"] || len(got) != 3 {
+	on, off := MCPServer{Connected: true}, MCPServer{}
+	if len(got) != 3 || got["JS-MCP"] != on || got["jules-local"] != off || got["other"] != on {
+		t.Errorf("parsed %v", got)
+	}
+	// Claude Code 2.1.357, before she has approved JS-MCP: as it printed it.
+	got = parseMCPList("JS-MCP: https://api.jules.solutions/mcp (HTTP) - ⏸ Pending approval (run `claude` here and approve when asked)\n" +
+		"jules-local: jules-mcp.exe - ✘ Failed to connect — CONNECTION_CLOSED: Connection closed\n")
+	if len(got) != 2 || got["JS-MCP"] != (MCPServer{Pending: true}) || got["jules-local"] != off || approved(got) {
 		t.Errorf("parsed %v", got)
 	}
 }
@@ -1076,6 +1151,9 @@ func TestEngineRunStep(t *testing.T) {
 		return 0, "", nil
 	}}
 	t.Setenv("PSMODULEPATH", `C:\Program Files\PowerShell\7\Modules`) // the program was started from PowerShell 7
+	for _, name := range proc.WebView2Env {
+		t.Setenv(name, "ours") // the window's library set them in this process
+	}
 	ps := filepath.Join(root, "Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	file := filepath.Join(root, "bundle", "setup", "steps", "30-New-Vault.ps1")
 	if _, _, err := e.RunStep(ctx(t), Step{ID: "30", File: file, Args: []string{"-Mode", "clone"}}, func(string) {}); err != nil {
@@ -1100,6 +1178,13 @@ func TestEngineRunStep(t *testing.T) {
 		"Bypass", "-File", filepath.Join(copyDir, "steps", step45), "-Report", "json", "-Scope", "User", "-KeyEnv", keyEnv}
 	if len(calls) != 2 || !slices.Equal(calls[1], wantOp) {
 		t.Fatalf("op run %q\nwant %q", calls, wantOp)
+	}
+	for i, env := range envs {
+		for _, name := range proc.WebView2Env {
+			if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(strings.ToUpper(kv), name+"=") }) {
+				t.Errorf("step %d gets the window's %s", i, name)
+			}
+		}
 	}
 	if envOf(envs[1], keyEnv) != "op://v/i/f" {
 		t.Errorf("%s in the step's environment: %q, want the reference", keyEnv, envOf(envs[1], keyEnv))

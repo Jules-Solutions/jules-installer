@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/Jules-Solutions/jules-installer/internal/proc"
 )
 
 // Step is one run of an engine step or a profile step in her scope (contracts.md section 1).
@@ -70,7 +72,7 @@ func (e *Engine) RunStep(ctx context.Context, s Step, line func(string)) (int, s
 	}
 	// Started from PowerShell 7, the program holds that one's module folders, and Windows PowerShell cannot load its own
 	// modules with them. Without the variable it uses its own.
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	env := slices.DeleteFunc(proc.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		return strings.EqualFold(name, "PSModulePath")
 	})

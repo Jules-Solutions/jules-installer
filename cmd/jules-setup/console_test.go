@@ -5,6 +5,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/console"
@@ -13,22 +15,31 @@ import (
 // Each verb gets the console it needs in the console-subsystem release (#12
 // review, finding 9; the #20 review): the window and every verb that prints
 // free a console Windows opened for them alone; the terminal installer keeps
-// the console it has.
+// the console it has. On Windows the window is the default, --resume included
+// (#21 review, finding 4: a console stayed open beside it).
 func TestConsoleMode(t *testing.T) {
 	window := "--" + flag.Lookup("window").Name // the flag as main defines it
 	for _, tc := range []struct {
 		args []string
 		want console.Mode
 	}{
-		{nil, console.Own},
-		{[]string{"--resume"}, console.Own},
+		{nil, console.None},
+		{[]string{"--resume"}, console.None},
 		{[]string{"--tier", "1"}, console.Own},
 		{[]string{"--tier=2", "--local-tools-mcp", "true", "--resume"}, console.Own},
+		{[]string{"--local-tools-mcp", "true"}, console.None},
+		{[]string{"--tier="}, console.None}, // no tier: main opens the window
 		{[]string{"--headless"}, console.Own},
+		{[]string{"--headless", "--resume"}, console.Own},
+		{[]string{"--headless=false"}, console.None},
+		{[]string{"--headless", window}, console.None},
+		{[]string{"--headless=maybe"}, console.Attach},
+		{[]string{window + "=maybe"}, console.Attach},
 		{[]string{window}, console.None},
 		{[]string{"-window"}, console.None},
 		{[]string{"--window=true"}, console.None},
-		{[]string{"--window=false"}, console.Own},
+		{[]string{"--window=false"}, console.None}, // still the default
+		{[]string{"--window=false", "--headless"}, console.Own},
 		{[]string{"gate", "window"}, console.None},
 		{[]string{"gate", "status"}, console.Attach},
 		{[]string{"gate", "run"}, console.Attach},
@@ -44,9 +55,49 @@ func TestConsoleMode(t *testing.T) {
 		{[]string{"-h"}, console.Attach},
 		{[]string{"--no-such-flag"}, console.Attach},
 	} {
-		if got := consoleMode(tc.args); got != tc.want {
+		if got := consoleMode("windows", tc.args); got != tc.want {
 			t.Errorf("%q: %v, want %v", tc.args, got, tc.want)
 		}
+	}
+	// Elsewhere the terminal installer is the default.
+	for _, args := range [][]string{nil, {"--resume"}} {
+		if got := consoleMode("darwin", args); got != console.Own {
+			t.Errorf("darwin %q: %v, want %v", args, got, console.Own)
+		}
+	}
+}
+
+// Once main has chosen the window, the program ends with it: the terminal
+// installer, which is English, never takes over from a window that did not
+// open. It would have no console to draw on (consoleMode) and would hand
+// go-webview2's variables to every program it starts (leaveWebView2Out).
+func TestMainEndsWithTheWindow(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := func(n ast.Node) string {
+		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+	}
+	found := 0
+	ast.Inspect(f, func(n ast.Node) bool {
+		st, ok := n.(*ast.IfStmt)
+		if !ok || !strings.HasPrefix(text(st.Cond), "useWindow(") {
+			return true
+		}
+		found++
+		if len(st.Body.List) != 1 || text(st.Body.List[0]) != "os.Exit(windowMain(os.Stderr, *resumeFlag))" {
+			t.Errorf("main opens the window and then does something else: %s", text(st.Body))
+		}
+		return true
+	})
+	if found != 1 {
+		t.Errorf("main asks useWindow %d times, want once", found)
 	}
 }
 

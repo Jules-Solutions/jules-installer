@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -95,10 +96,13 @@ func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf
 }
 
 // earlierRun looks for a run of hers to go on with (contracts.md section 5): where it goes on, her support choice and
-// her profile, from the state record and her bundle on disk. Without one the run starts at page 1, and the reason
-// goes to the log. installer and catalog are the running program's, as page 4 records them.
+// her profile, from the state record and her bundle on disk. Without one the run starts at page 1; the reason goes to
+// the log, except for the plainest, that there was no run before. installer and catalog are the running program's, as page 4 records them.
 func earlierRun(installer, catalog string, logf stages.Logf) *gui.Earlier {
 	e, at, err := readEarlier(installer, catalog)
+	if errors.Is(err, stages.ErrNothingToResume) {
+		return nil
+	}
 	if err != nil {
 		logf("resume: %v; the run starts at page 1", err)
 		return nil

@@ -23,14 +23,25 @@
 du = "Jules Solutions Einrichtung"
 sie = "Jules Solutions Einrichtung"
 
-# Draft for his read (t52): the box jules-setup --window shows when the
-# window cannot open in a build without it (cmd/jules-setup/nowindow.go,
+# Draft for his read (t52): the box the program shows when its window
+# cannot open in a build without it (cmd/jules-setup/nowindow.go,
 # under fenster.titel). When WebView2 is the cause, the box shows
 # fenster.webview2.fehlt under fenster.webview2.fehlt_titel instead. Then the
 # run ends: the terminal installer is English (#7 review, finding 9).
 [fenster.kein_fenster]
 du = "Dieses Programm kann sein Fenster auf deinem Laptop nicht öffnen. Es hat nichts installiert und nichts verändert. Ruf Jules an, er hilft dir weiter."
 sie = "Dieses Programm kann sein Fenster auf Ihrem Computer nicht öffnen. Es hat nichts installiert und nichts verändert. Rufen Sie Jules an, er hilft Ihnen weiter."
+
+# Draft for his read (t52): the same box when an earlier run got past her
+# consent, so that something may already be set up; the second when WebView2 is
+# the cause.
+[fenster.kein_fenster_nach_beginn]
+du = "Dieses Programm kann sein Fenster auf deinem Laptop nicht öffnen und darum nicht weitermachen. Was es schon eingerichtet hat, bleibt, wie es ist. Ruf Jules an, er hilft dir weiter."
+sie = "Dieses Programm kann sein Fenster auf Ihrem Computer nicht öffnen und darum nicht weitermachen. Was es schon eingerichtet hat, bleibt, wie es ist. Rufen Sie Jules an, er hilft Ihnen weiter."
+
+[fenster.kein_webview2_nach_beginn]
+du = "Für dieses Fenster fehlt Microsoft WebView2 auf deinem Laptop, oder es ist zu alt. Darum kann das Programm nicht weitermachen. Was es schon eingerichtet hat, bleibt, wie es ist. Ruf Jules an, er hilft dir weiter."
+sie = "Für dieses Fenster fehlt Microsoft WebView2 auf Ihrem Computer, oder es ist zu alt. Darum kann das Programm nicht weitermachen. Was es schon eingerichtet hat, bleibt, wie es ist. Rufen Sie Jules an, er hilft Ihnen weiter."
 
 # Wails' own texts (its pkg/options/windows Messages; internal/gui/webview2.go
 # sets each one). Wails shows them outside the page, in a Windows message box:
