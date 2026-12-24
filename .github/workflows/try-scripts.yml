@@ -1,0 +1,44 @@
+name: try scripts
+on:
+  push:
+    branches: [try/scripts]
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26-intel, windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+      - run: go vet ./scripts
+      - run: go test -count=1 -v ./scripts
+      - name: the real release
+        if: always() && runner.os != 'Windows'
+        run: bash tools/try/real.sh
+      - name: the real release, and one of this commit
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/try/real.ps1
+  controls:
+    name: controls on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+      - shell: bash
+        run: python tools/try/controls.py
