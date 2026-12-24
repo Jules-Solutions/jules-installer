@@ -29,6 +29,11 @@ $s = Get-Screen $old
 Test-That 'its screen came up and it ended' ($s -match 'ended: True' -and $s -match 'Jules')
 Test-That 'no notice while 0.4.1 is the newest' ($s -notmatch 'Update available')
 
+# The advertised address serves main's script to PowerShell. Read before GitHub is played here.
+$served = (powershell.exe -NoProfile -Command '(irm https://auth.jules.solutions/install) -replace "`r", ""' | Out-String).Trim() -replace "`r", ''
+$main = (Invoke-RestMethod 'https://raw.githubusercontent.com/Jules-Solutions/jules-installer/main/scripts/install.ps1').Trim() -replace "`r", ''
+Test-That "the advertised address serves main's install.ps1 ($($served.Length) characters)" ($served -ceq $main)
+
 # From here on this machine takes the stand-in for GitHub.
 $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
 & $openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj '/CN=stand-in' -addext 'subjectAltName=DNS:api.github.com,DNS:github.com' 2>$null
@@ -43,7 +48,7 @@ function Test-Line([string]$What) {
     Write-Host "--- the public install line, $What"
     $folder = Join-Path $env:TEMP 'jules-setup'
     if (Test-Path $folder) { Remove-Item (Join-Path $folder '*') -Force }
-    $line = '-NoProfile -ExecutionPolicy Bypass -Command "irm https://auth.jules.solutions/install.ps1 | iex"'
+    $line = '-NoProfile -ExecutionPolicy Bypass -Command "irm https://auth.jules.solutions/install | iex"'
     $p = Start-Process powershell.exe -ArgumentList $line -PassThru -RedirectStandardOutput line.txt -RedirectStandardError line.err -WindowStyle Hidden
     $at = $null
     for ($i = 0; $i -lt 240 -and -not $at; $i++) {

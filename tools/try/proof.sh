@@ -15,7 +15,9 @@ echo "old: $(old/jules-setup --version)"
 echo "new: $(new/jules-setup --version)"
 new/jules-setup --version | grep -q '\b0\.4\.2\b'
 check "the built file says 0.4.2" $?
-curl -fsSL https://auth.jules.solutions/install.sh -o live.sh
+curl -fsSL https://auth.jules.solutions/install -o live.sh
+curl -fsSL https://raw.githubusercontent.com/Jules-Solutions/jules-installer/main/scripts/install.sh | cmp - live.sh
+check "the advertised address serves main's install.sh" $?
 openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj /CN=stand-in \
   -addext subjectAltName=DNS:api.github.com,DNS:github.com 2>/dev/null
 sudo cp cert.pem /usr/local/share/ca-certificates/standin.crt
