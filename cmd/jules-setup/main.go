@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Jules-Solutions/jules-installer/internal/config"
+	_ "github.com/Jules-Solutions/jules-installer/internal/dllpath" // libraries and tools by their full place, for every verb
 	"github.com/Jules-Solutions/jules-installer/internal/runner"
 	"github.com/Jules-Solutions/jules-installer/internal/tui"
 	"github.com/Jules-Solutions/jules-installer/internal/update"
@@ -22,6 +23,7 @@ import (
 const authURL = "https://auth.jules.solutions"
 
 func main() {
+	leaveOwnFolder()
 	if code, ok := dispatchSubcommand(os.Args[1:], os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
