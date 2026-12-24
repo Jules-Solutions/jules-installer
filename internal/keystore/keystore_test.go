@@ -216,7 +216,7 @@ func TestReady(t *testing.T) {
 	}{
 		{"", false},
 		{"[]", false},
-		{`[{"url":"my.1password.eu","email":"anna@example.ch","user_uuid":"U","account_uuid":"A"}]`, true},
+		{`[{"url":"my.1password.eu","email":"anna@example.com","user_uuid":"U","account_uuid":"A"}]`, true},
 	} {
 		f := &fakeOp{accounts: tc.answer}
 		got, err := newStore(f).Ready(context.Background())

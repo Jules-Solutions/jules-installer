@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/proc"
 	"github.com/Jules-Solutions/jules-installer/internal/signin"
 	"github.com/Jules-Solutions/jules-installer/internal/stages"
+	"github.com/Jules-Solutions/jules-installer/internal/winclip"
 	"github.com/Jules-Solutions/jules-installer/pkg/version"
 )
 
@@ -27,25 +29,85 @@ const apiURL = "https://api.jules.solutions"
 const opBin = "op"
 
 // windowFlag asks for the window on any OS; on Windows it is the default (useWindow).
-var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags desktop,production)")
+var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags "+gui.WindowBuildTags+")")
 
-// runWindow opens the guided installer's window and blocks until it closes:
-// the program's default on Windows (useWindow). Its log goes to stderr and to
-// %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt. Page 1 offers to go
-// on with an earlier run of hers (earlierRun); resume goes on at once.
-func runWindow(stderr io.Writer, resume bool) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
+// windowMain opens the guided installer's window, blocks until it closes and
+// returns the exit code: the program's default on Windows (useWindow). Its log
+// goes to stderr and to %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt.
+// Page 1 offers to go on with an earlier run of hers (earlierRun); resume goes
+// on at once. Without a window (noWindow) she gets one box in German and the
+// run ends.
+func windowMain(stderr io.Writer, resume bool) int {
 	logw := openRunLog(stderr, time.Now())
 	defer logw.close()
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(logw, "window: %v\n", err)
+		return 1
+	}
 	cfg, err := windowConfig(exe, logw)
 	if err != nil {
-		return err
+		fmt.Fprintf(logw, "window: %v\n", err)
+		return 1
 	}
 	cfg.Resume = resume
-	return gui.Run(cfg)
+	err = runGUI(cfg)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, gui.ErrNoWindow):
+		return noWindow(cfg, err, logw)
+	default:
+		fmt.Fprintf(logw, "window: %v\n", err)
+		return 1
+	}
+}
+
+// herClipboard is her clipboard as page 2 uses it: read through the window,
+// and emptied without anything put in its place (winclip), so the program
+// adds no entry to Windows' clipboard history. Where that fails, it writes
+// an empty text through the window instead.
+type herClipboard struct {
+	*gui.Clipboard
+	empty func() error
+	log   func(string, ...any)
+}
+
+// SetText implements stages.Clipboard.
+func (c herClipboard) SetText(s string) error {
+	if s == "" {
+		err := c.empty()
+		if err == nil {
+			return nil
+		}
+		c.log("clipboard: not emptied without a trace (%v); an empty text instead", err)
+	}
+	return c.Clipboard.SetText(s)
+}
+
+// The texts of her browser's page after the sign-in (signin.Client.Page).
+const (
+	callbackOK     = i18n.Key("anmelden.browser_fertig")
+	callbackFailed = i18n.Key("anmelden.browser_fehler")
+)
+
+// callbackPage gives the text her browser shows when the sign-in sends her
+// back: that she is signed in and can close it, or that it did not work and
+// the program says what comes next. A text the catalog cannot give is
+// logged, and the page stays empty rather than showing a key name.
+func callbackPage(cat *i18n.Catalog, addr func() i18n.Address, logf func(string, ...any)) func(ok bool) string {
+	return func(ok bool) string {
+		k := callbackFailed
+		if ok {
+			k = callbackOK
+		}
+		text, err := cat.For(addr()).T(k, nil)
+		if err != nil {
+			logf("signin: callback page: %v", err)
+			return ""
+		}
+		return text
+	}
 }
 
 // windowConfig assembles the window: her name and form of address from the
@@ -68,13 +130,22 @@ func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 	}
 	ua := "jules-installer/" + version.Version
 	clip := &gui.Clipboard{}
+	auth := &signin.Client{AuthURL: authURL, UserAgent: ua}
 	si := &stages.SignIn{
-		Auth:      stages.AuthClient{C: &signin.Client{AuthURL: authURL, UserAgent: ua}},
+		Auth:      stages.AuthClient{C: auth},
 		Profiles:  &downloads.Client{APIURL: apiURL, UserAgent: ua},
 		Open:      proc.OpenURL,
-		Clipboard: clip,
+		Clipboard: herClipboard{Clipboard: clip, empty: winclip.Empty, log: logf},
 		Log:       logf,
 	}
+	// Her browser's page after the sign-in sends her back, in her form of
+	// address: her profile's once page 2 has it, the download's mark before.
+	auth.Page = callbackPage(cat, func() i18n.Address {
+		if b := si.Bundle(); b != nil && b.Profile != nil && b.Profile.Address != "" {
+			return b.Profile.Address
+		}
+		return addr
+	}, logf)
 	key := &stages.KeyStage{
 		Store:  &keystore.OnePassword{Bin: opBin, Run: proc.Fresh{}, Log: logf},
 		Key:    si.Key,

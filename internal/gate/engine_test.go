@@ -235,6 +235,30 @@ func newTestEngine(t *testing.T, mode Mode, grant bool) (*Engine, *fakeSystem, *
 var owner = Caller{SID: testID.OwnerSID, Class: CallerOwner}
 var support = Caller{SID: testID.SupportSID, Class: CallerSupport}
 
+// Right after its start the gate says zu whatever its record holds, because its watch has not read the machine yet. The
+// answer says so, and a moment later a recorded grant opens (review of the support setup, finding 11: setup believed
+// the first zu).
+func TestStatusSaysWhetherTheWatchIsHealthy(t *testing.T) {
+	sys := &fakeSystem{eventLogOn: true, observed: setupFingerprint()}
+	st := &memStore{rec: Record{V: RecordVersion, Mode: ModeAufAnfrage, Grant: true}, has: true}
+	clk := &clock{t: t0}
+	e, err := NewEngine(Config{Identity: testID, Offered: []Mode{ModeAufAnfrage}, Baseline: setupFingerprint()}, sys, st, clk.now, testTimeouts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.Command(owner, Request{Cmd: CmdStatus}); resp.State != Zu || resp.Healthy || !resp.OK {
+		t.Errorf("right after the start: %+v", resp)
+	}
+	clk.advance(time.Second)
+	if err := e.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	settle(e, sys)
+	if resp, _ := e.Command(owner, Request{Cmd: CmdStatus}); resp.State != Offen || !resp.Healthy {
+		t.Errorf("with a healthy watch and a grant: %+v", resp)
+	}
+}
+
 // The flow of page 9b, end to end on the fake machine: her click, Jules
 // connects, the banner, "fertig" from his session, closed again.
 func TestEngineFlowAufAnfrage(t *testing.T) {

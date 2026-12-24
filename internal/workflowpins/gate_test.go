@@ -1,0 +1,191 @@
+package workflowpins
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// job is one job of a workflow: its own keys, and the values a list under one
+// of them holds. What is deeper (steps, a matrix) is left out.
+type job struct {
+	name string
+	keys map[string][]string
+}
+
+var (
+	jobName = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$`)
+	jobKey  = regexp.MustCompile(`^    ([a-z-]+):\s*(.*)$`)
+	jobItem = regexp.MustCompile(`^      - ([A-Za-z0-9_-]+)\s*(?:#.*)?$`)
+	goesOn  = regexp.MustCompile(`^\s*(?:-\s+)?continue-on-error\s*:`)
+)
+
+// jobs reads the jobs of a workflow by indentation. A line at a job's or a
+// key's place that it does not understand is an error, never passed over.
+func jobs(text string) ([]job, error) {
+	var out []job
+	in, key := false, ""
+	for i, line := range split(text) {
+		if strings.TrimSpace(line) == "" || comment(line) {
+			continue
+		}
+		if indent(line) == 0 {
+			in = strings.HasPrefix(line, "jobs:")
+			continue
+		}
+		if !in {
+			continue
+		}
+		switch indent(line) {
+		case 2:
+			m := jobName.FindStringSubmatch(line)
+			if m == nil {
+				return nil, fmt.Errorf("line %d: not a job: %q", i+1, line)
+			}
+			out, key = append(out, job{m[1], map[string][]string{}}), ""
+		case 4:
+			m := jobKey.FindStringSubmatch(line)
+			if m == nil || len(out) == 0 {
+				return nil, fmt.Errorf("line %d: not a key of a job: %q", i+1, line)
+			}
+			key = m[1]
+			value, _, _ := strings.Cut(m[2], " #")
+			var values []string
+			for _, v := range strings.Split(strings.Trim(strings.TrimSpace(value), "[]"), ",") {
+				if v = strings.Trim(strings.TrimSpace(v), `"'`); v != "" {
+					values = append(values, v)
+				}
+			}
+			out[len(out)-1].keys[key] = values
+		case 6:
+			if m := jobItem.FindStringSubmatch(line); m != nil && key != "" {
+				k := out[len(out)-1].keys
+				k[key] = append(k[key], m[1])
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no jobs found")
+	}
+	return out, nil
+}
+
+// called are the workflows a release waits for.
+var called = []string{"ci.yml", "integration.yml"}
+
+// gateFaults names every way in which release.yml could publish without the
+// tests having passed. GitHub runs a job when all it needs has passed, unless
+// it has an `if:`; a job skipped by its own `if:` counts as passed, and so
+// does a step with continue-on-error.
+func gateFaults(files map[string]string) (faults []string) {
+	fault := func(format string, a ...any) { faults = append(faults, fmt.Sprintf(format, a...)) }
+	for _, f := range append([]string{"release.yml"}, called...) {
+		js, err := jobs(files[f])
+		if err != nil {
+			fault("%s: %v", f, err)
+			continue
+		}
+		for _, j := range js {
+			if _, ok := j.keys["if"]; ok {
+				fault("%s: job %s has an if", f, j.name)
+			}
+		}
+		for i, line := range split(files[f]) {
+			if goesOn.MatchString(line) {
+				fault("%s:%d: %s", f, i+1, strings.TrimSpace(line))
+			}
+		}
+		if f != "release.yml" {
+			continue
+		}
+		var calls []string // the jobs that call a workflow
+		waits := map[string]bool{}
+		for _, j := range js {
+			if u := j.keys["uses"]; len(u) == 1 {
+				calls = append(calls, j.name)
+				waits[strings.TrimPrefix(u[0], "./.github/workflows/")] = true
+			}
+		}
+		for _, c := range called {
+			if !waits[c] {
+				fault("release.yml does not call %s", c)
+			}
+		}
+		publishes := 0
+		for _, j := range js {
+			if slices.Contains(calls, j.name) {
+				continue
+			}
+			publishes++
+			for _, c := range calls {
+				if !slices.Contains(j.keys["needs"], c) {
+					fault("release.yml: job %s does not wait for %s", j.name, c)
+				}
+			}
+		}
+		if publishes == 0 {
+			fault("release.yml has no job of its own: nothing was checked")
+		}
+	}
+	return faults
+}
+
+func gateFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	for _, f := range append([]string{"release.yml"}, called...) {
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f] = strings.Join(split(string(data)), "\n")
+	}
+	return files
+}
+
+// A release waits for CI and the integration tests, whole.
+func TestReleaseWaitsForTheTests(t *testing.T) {
+	for _, f := range gateFaults(gateFiles(t)) {
+		t.Error(f)
+	}
+}
+
+// Each fault planted in the repository's own workflows is found.
+func TestGateFaultsAreFound(t *testing.T) {
+	const needs = "    needs: [ci, integration]\n"
+	for _, c := range []struct{ name, file, old, new, want string }{
+		{"waits for CI alone", "release.yml", needs, "    needs: [ci]\n", "does not wait for integration"},
+		{"waits for one, as a list", "release.yml", needs, "    needs:\n      - integration\n", "does not wait for ci"},
+		{"waits for nothing", "release.yml", needs, "", "does not wait for ci"},
+		{"publishes always", "release.yml", needs, needs + "    if: always()\n", "job release has an if"},
+		{"a second publishing job", "release.yml", "\n  release:\n", "\n  extra:\n    runs-on: ubuntu-latest\n\n  release:\n", "job extra does not wait for ci"},
+		{"calls another workflow", "release.yml", "uses: ./.github/workflows/integration.yml", "uses: ./.github/workflows/other.yml", "does not call integration.yml"},
+		{"a call with a condition", "release.yml", "    name: CI\n", "    name: CI\n    if: false\n", "job ci has an if"},
+		{"a job of CI with a condition", "ci.yml", "\n  engine-parse:\n", "\n  engine-parse:\n    if: github.event_name == 'pull_request'\n", "job engine-parse has an if"},
+		{"a job of CI that may fail", "ci.yml", "    timeout-minutes: 20\n", "    timeout-minutes: 20\n    continue-on-error: true\n", "continue-on-error"},
+		{"a step that may fail", "integration.yml", "      - name: Run integration tests\n", "      - name: Run integration tests\n        continue-on-error: true\n", "continue-on-error"},
+		{"a job in another form", "release.yml", "\n  release:\n", "\n  extra: {runs-on: ubuntu-latest}\n\n  release:\n", "not a job"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := gateFiles(t)
+			planted := strings.Replace(files[c.file], c.old, c.new, 1)
+			if planted == files[c.file] {
+				t.Fatalf("%q is not in %s: the fault was not planted", c.old, c.file)
+			}
+			files[c.file] = planted
+			if faults := gateFaults(files); !strings.Contains(strings.Join(faults, "\n"), c.want) {
+				t.Errorf("faults %q; want one with %q", faults, c.want)
+			}
+		})
+	}
+	// The other way to write the list is right too.
+	files := gateFiles(t)
+	files["release.yml"] = strings.Replace(files["release.yml"], needs, "    needs:\n      - ci\n      - integration\n", 1)
+	if faults := gateFaults(files); len(faults) != 0 {
+		t.Errorf("needs as a list: faults %q; want none", faults)
+	}
+}

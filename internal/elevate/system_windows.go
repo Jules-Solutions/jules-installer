@@ -20,6 +20,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/Jules-Solutions/jules-installer/internal/winenv"
 )
 
 var (
@@ -243,6 +245,33 @@ func SecureDir(p, sddl string) error { return secureDir(p, sddl, adminOwners) }
 
 // CheckTree refuses anything planted below dir (a reparse point, a hard-linked file, another owner), depth levels deep.
 func CheckTree(dir string, depth int) error { return checkTree(dir, adminOwners, depth) }
+
+// CheckDir refuses p as SecureDir and CheckTree would, and changes nothing. A folder that is not there passes.
+func CheckDir(p string, depth int) error {
+	exists, isDir, isReparse, err := statNoFollow(p)
+	switch {
+	case err != nil:
+		return err
+	case !exists:
+		return nil
+	case isReparse:
+		return fmt.Errorf("%s is a link, not a folder", p)
+	case !isDir:
+		return fmt.Errorf("%s is a file, not a folder", p)
+	}
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	if !adminOwners[owner.String()] {
+		return fmt.Errorf("%s belongs to %s, not to the Administrators or SYSTEM", p, owner.String())
+	}
+	return checkTree(p, adminOwners, depth)
+}
 
 // secureDir makes p a folder with the protected DACL of sddl: created with it, or, if it exists, accepted only as a
 // plain folder (no reparse point) owned by one of owners, then given that DACL.
@@ -513,35 +542,13 @@ func (systemEnv) PowerShell() (string, error) {
 	return p, nil
 }
 
-// accountVars are the variables a step may take over from the process: facts about the account and the machine, no
-// path a program or module is loaded from.
-var accountVars = []string{"USERNAME", "USERDOMAIN", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
-	"COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "OS"}
-
 // StepEnv builds a machine-scope step's environment (review of #10, finding 6): the system folders from the known
 // folders, not from variables her environment can set; a PATH of Windows' own folders and the program's admin-only
 // folder (%ProgramFiles%\Jules Solutions); Windows' own module folders;
 // TEMP in the protected engine folder; JULES_ENGINE_MACHINE, so the engine keeps the user PATH out and takes winget only
 // from its administrator-only folder. No other JULES_* variable reaches the step.
 func (systemEnv) StepEnv(dataDir, installDir string) ([]string, error) {
-	sys, err := windows.GetSystemDirectory()
-	if err != nil {
-		return nil, err
-	}
-	folder := func(id *windows.KNOWNFOLDERID) (string, error) { return windows.KnownFolderPath(id, 0) }
-	pf, err := folder(windows.FOLDERID_ProgramFiles)
-	if err != nil {
-		return nil, err
-	}
-	pf86, err := folder(windows.FOLDERID_ProgramFilesX86)
-	if err != nil {
-		return nil, err
-	}
-	pfc, err := folder(windows.FOLDERID_ProgramFilesCommon)
-	if err != nil {
-		return nil, err
-	}
-	pd, err := folder(windows.FOLDERID_ProgramData)
+	f, err := winenv.KnownFolders()
 	if err != nil {
 		return nil, err
 	}
@@ -549,33 +556,12 @@ func (systemEnv) StepEnv(dataDir, installDir string) ([]string, error) {
 	if err := os.MkdirAll(tmp, 0o755); err != nil { // inherits the engine folder's protected DACL
 		return nil, err
 	}
-	return buildStepEnv(os.Environ(), sys, pf, pf86, pfc, pd, tmp, installDir), nil
+	return buildStepEnv(os.Environ(), f, tmp, installDir), nil
 }
 
 // buildStepEnv is StepEnv's assembly, apart from the system calls, so a test can read it.
-func buildStepEnv(environ []string, sys, pf, pf86, pfc, pd, tmp, installDir string) []string {
-	win := filepath.Dir(sys)
-	env := []string{}
-	for _, kv := range environ {
-		name, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		for _, a := range accountVars {
-			if strings.EqualFold(name, a) {
-				env = append(env, kv)
-			}
-		}
-	}
-	path := strings.Join([]string{sys, win, filepath.Join(sys, "Wbem"), filepath.Join(sys, "WindowsPowerShell", "v1.0"), filepath.Join(sys, "OpenSSH"), installDir}, ";")
-	return append(env,
-		"SystemRoot="+win, "windir="+win, "SystemDrive="+win[:2], "ComSpec="+filepath.Join(sys, "cmd.exe"),
-		"ProgramFiles="+pf, "ProgramW6432="+pf, "ProgramFiles(x86)="+pf86, "CommonProgramFiles="+pfc,
-		"ProgramData="+pd, "ALLUSERSPROFILE="+pd,
-		"PATH="+path, "PATHEXT=.COM;.EXE;.BAT;.CMD",
-		"PSModulePath="+filepath.Join(sys, "WindowsPowerShell", "v1.0", "Modules")+";"+filepath.Join(pf, "WindowsPowerShell", "Modules"),
-		"TEMP="+tmp, "TMP="+tmp,
-		"JULES_ENGINE_MACHINE=1")
+func buildStepEnv(environ []string, f winenv.Folders, tmp, installDir string) []string {
+	return append(f.Build(environ, tmp, installDir), "JULES_ENGINE_MACHINE=1")
 }
 
 // Exec runs a step hidden with exactly env (StepEnv): nothing of the calling process's environment reaches it.

@@ -9,11 +9,19 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 )
 
+// WindowBuildTags are the build tags of a Windows build with the window.
+// desktop,production: without them Wails shows an English message box, so
+// the window code is not compiled at all. wv2runtime.error: Wails' strategy
+// for a missing or old WebView2 is its error box, never a download and
+// install (wv2strategy_guard.go refuses a window build without it).
+const WindowBuildTags = "desktop,production,wv2runtime.error"
+
 // ErrNoWindow is returned by Run in a build without the window: any OS but
-// Windows, or a Windows build without the tags desktop,production. Without
-// those tags Wails shows an English message box, so the window code is not
-// compiled at all and the caller falls back to the terminal.
-var ErrNoWindow = errors.New("gui: this build has no window (needs windows and -tags desktop,production)")
+// Windows, or a Windows build without the tags desktop,production (with them
+// and without wv2runtime.error, the build stops). The caller shows her a
+// German box and ends; the terminal installer is English. ErrNoWebView2 is
+// one too.
+var ErrNoWindow = errors.New("gui: this build has no window (needs windows and -tags " + WindowBuildTags + ")")
 
 // RunConfig is what the window needs.
 type RunConfig struct {

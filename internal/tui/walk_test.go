@@ -355,11 +355,11 @@ func TestWalkTheBrowser(t *testing.T) {
 	w.see("Choose Your Install")
 	w.send("2" + enter)
 	w.see("Authenticated successfully", "browser")
-	if u := <-opened; !strings.Contains(u, "/installer/authorize?redirect_uri=http://localhost:") {
+	if u := <-opened; !strings.Contains(u, "/installer/authorize?redirect_uri=http://127.0.0.1:") {
 		t.Errorf("the browser opened %s", u)
 	}
 	w.send(enter)
-	w.see("Environment Audit")
+	w.see("Environment Audit", "auto-installed") // the question: a key during the scan is dropped
 	w.send("n")
 	w.see("Press Enter to continue")
 	w.send(enter)
@@ -552,7 +552,7 @@ func TestWalkSignInAgain(t *testing.T) {
 	w.send(goodKey + enter)
 	w.see("Authenticated successfully")
 	w.send(enter)
-	w.see("Environment Audit")
+	w.see("Environment Audit", "auto-installed") // the question: a key during the scan is dropped
 	w.send("n")
 	w.see("Press Enter to continue")
 	w.send(enter)

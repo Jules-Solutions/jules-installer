@@ -243,7 +243,9 @@ func buildAnmelden(t *tr, s *State, vm *ViewModel) {
 			Block{Kind: BlockCode, Code: s.SignIn.Code})
 	case "paste": // the last fallback (contracts section 4): masked, her clipboard cleared after reading
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "anmelden.schluessel_einfuegen", nil),
-			Block{Kind: BlockSecret, Action: ActSchluessel, Button: t.k("common.weiter")})
+			Block{Kind: BlockSecret, Action: ActSchluessel, Button: t.k("common.weiter")},
+			// the clipboard history keeps what she copied; only she can delete it there
+			t.para(BlockText, "anmelden.zwischenablage_verlauf", nil))
 		vm.Actions = append(vm.Actions, Action{ID: ActNochmals, Label: t.k("anmelden.erneut_oeffnen"), Quiet: true}) // a fresh sign-in
 	case "profile":
 		vm.Blocks = append(vm.Blocks, t.note(ToneRun, "anmelden.profil_laden", nil))

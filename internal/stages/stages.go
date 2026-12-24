@@ -160,9 +160,11 @@ func (Unbuilt) Enter(_ context.Context, page gui.PageID, _ *gui.Updater) error {
 func (Unbuilt) Act(context.Context, gui.PageID, string, string, *gui.Updater) error { return nil }
 
 // Close ends the run (gui.Closer): before her consent her key is revoked, and
-// in any case it is wiped.
+// in any case it is wiped. The program ends after it, so it gives the revokes
+// still retrying up to RevokeSettle (the window is closed by then).
 func (d *Driver) Close(consented bool) {
 	if d.SignIn != nil {
 		d.SignIn.Close(consented)
+		d.SignIn.WaitRevokes(RevokeSettle)
 	}
 }

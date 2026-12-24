@@ -316,7 +316,7 @@ func TestNothingWrittenBeforeHerConsent(t *testing.T) {
 			for _, l := range checkLines("") {
 				line(l)
 			}
-			line(js("00", "check", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec}))
+			line(js("00", "change", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec}))
 		default:
 			for _, l := range planLines()[script] {
 				line(l)

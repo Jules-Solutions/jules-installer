@@ -5,7 +5,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -15,7 +14,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Jules-Solutions/jules-installer/internal/config"
-	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/runner"
 	"github.com/Jules-Solutions/jules-installer/internal/tui"
 	"github.com/Jules-Solutions/jules-installer/internal/update"
@@ -25,6 +23,8 @@ import (
 const authURL = "https://auth.jules.solutions"
 
 func main() {
+	setupConsole(os.Args[1:]) // frees a console Windows opened for the program alone (console.go)
+	leaveWebView2Out(os.Args[1:])
 	if code, ok := dispatchSubcommand(os.Args[1:], os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
@@ -60,18 +60,9 @@ func main() {
 	}
 
 	// The guided installer's window (window.go): the default on Windows; --headless keeps the terminal installer.
-	// A build without the window (gui.ErrNoWindow) falls back to the terminal unless --window asked for it.
+	// Without a window she gets one box in German (noWindow), never the terminal installer, which is English.
 	if useWindow(runtime.GOOS, *windowFlag, *headlessFlag, *yesFlag, *tierFlag) {
-		err := runWindow(os.Stderr, *resumeFlag)
-		switch {
-		case err == nil:
-			os.Exit(0)
-		case errors.Is(err, gui.ErrNoWindow) && !*windowFlag:
-			fmt.Fprintf(os.Stderr, "window: %v; the terminal installer starts\n", err)
-		default:
-			fmt.Fprintf(os.Stderr, "window: %v\n", err)
-			os.Exit(1)
-		}
+		os.Exit(windowMain(os.Stderr, *resumeFlag))
 	}
 
 	// Resolve --tier flag → canonical config.Tier value.

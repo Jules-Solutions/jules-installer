@@ -123,7 +123,7 @@ func plantRecord(t *testing.T) string {
 
 // recordLine is step 00's line naming its record.
 func recordLine(rec string) string {
-	return js("00", "check", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec})
+	return js("00", "change", "bestandesaufnahme", "engine.00.record", map[string]string{"path": rec})
 }
 
 // checkLines is step 00's output: its rows, then the line naming its record (none when rec is "").
@@ -543,6 +543,7 @@ func TestAbbrechenDropsHerKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitView(t, c, "the page stopped", func(vm gui.ViewModel) bool { _, ok := action(vm, gui.ActSchliessen); return ok })
+	settle(t, si) // the revoke runs in the background, so «Abbrechen» does not wait on jules-auth
 	if got := a.revokedKeys(); len(got) != 1 || got[0] != "dck_stage_test_key" {
 		t.Errorf("revoked %q; want her minted key once", got)
 	}
