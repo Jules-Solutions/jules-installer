@@ -73,7 +73,7 @@ func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf
 			setup.FindKey = op.Find
 			d.Key.Find = op.Find
 		}
-		d.Key.Stored = setup.SetKeyRef
+		d.Key.Stored, d.Key.Lost = setup.KeyStored, setup.KeyLost
 	}
 	if d.Consent != nil {
 		if before, ok := d.Consent.Steps.(*stages.Engine); ok {
@@ -95,9 +95,10 @@ func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf
 	d.Fertig = &stages.FertigStage{Steps: after, Setup: setup, LogPath: logPath, Installer: exe, Log: logf}
 }
 
-// earlierRun looks for a run of hers to go on with (contracts.md section 5): where it goes on, her support choice and
-// her profile, from the state record and her bundle on disk. Without one the run starts at page 1; the reason goes to
-// the log, except for the plainest, that there was no run before. installer and catalog are the running program's, as page 4 records them.
+// earlierRun looks for a run of hers to go on with (contracts.md section 5): what a start can do with it, her support
+// choice and her profile, from the state record and her bundle on disk. Without one the run starts at page 1; the reason
+// goes to the log, except for the plainest, that there was no run before. installer and catalog are the running
+// program's, as page 4 records them.
 func earlierRun(installer, catalog string, logf stages.Logf) *gui.Earlier {
 	e, at, err := readEarlier(installer, catalog)
 	if errors.Is(err, stages.ErrNothingToResume) {
@@ -107,7 +108,7 @@ func earlierRun(installer, catalog string, logf stages.Logf) *gui.Earlier {
 		logf("resume: %v; the run starts at page 1", err)
 		return nil
 	}
-	logf("resume: her consent of %s; the run can go on at %s", at, e.Page)
+	logf("resume: her consent of %s; to go on at %q, last page %v, an undo to finish %v", at, e.Page, e.Last, e.Undo)
 	return e
 }
 
@@ -120,7 +121,7 @@ func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	page, err := stages.ResumePage(rec, installer, catalog)
+	w, err := stages.Resume(rec, installer, catalog)
 	if err != nil {
 		return nil, "", err
 	}
@@ -132,5 +133,9 @@ func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("her profile bundle: %w", err)
 	}
-	return &gui.Earlier{Page: page, Support: rec.Consent.Support, Profile: disk.Profile}, rec.Consent.At, nil
+	e, at := &gui.Earlier{Page: w.Page, Last: w.Last, Undo: w.Undo != nil, Support: setupstate.SupportNone, Profile: disk.Profile}, "?"
+	if rec.Consent != nil {
+		e.Support, at = rec.Consent.Support, rec.Consent.At
+	}
+	return e, at, nil
 }

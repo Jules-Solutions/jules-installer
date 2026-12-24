@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,22 +231,37 @@ func TestNoWindowTextsAddress(t *testing.T) {
 	}
 }
 
-// Any other end of the window keeps its exit: 0 when it closed, 1 with the
-// error in the log otherwise, and no box.
+// Any other end of the window: 0 and no box when it closed; 1 when it ended
+// with an error, which the log names, and the general box, because she
+// double-clicked and would see nothing at all (#21 review r2, finding 11).
 func TestWindowOtherEnds(t *testing.T) {
+	general := catalogText(t, i18n.Sie, "fenster.kein_fenster")
 	for _, c := range []struct {
-		err  error
-		code int
-		log  string
+		err   error
+		code  int
+		log   string
+		boxes int
 	}{
-		{nil, 0, ""},
-		{errors.New("wails: boom"), 1, "window: wails: boom\n"},
+		{nil, 0, "", 0},
+		{errors.New("wails: boom"), 1, "window: wails: boom\n" + general + "\n", 1},
 	} {
 		freshPC(t)
 		_, boxes := stubWindow(t, c.err)
 		var log bytes.Buffer
-		if code := windowMain(&log, false); code != c.code || log.String() != c.log || len(*boxes) != 0 {
-			t.Errorf("gui.Run = %v: code %d, log %q, %d boxes; want %d, %q, none", c.err, code, log.String(), len(*boxes), c.code, c.log)
+		if code := windowMain(&log, false); code != c.code || log.String() != c.log || len(*boxes) != c.boxes {
+			t.Errorf("gui.Run = %v: code %d, log %q, %d boxes; want %d, %q, %d", c.err, code, log.String(), len(*boxes), c.code, c.log, c.boxes)
+		} else if c.boxes == 1 && (*boxes)[0].text != general {
+			t.Errorf("gui.Run = %v: the box says %q, want %q", c.err, (*boxes)[0].text, general)
 		}
+	}
+	// An error before the window is no different.
+	freshPC(t)
+	runs, boxes := stubWindow(t, nil)
+	old := executable
+	executable = func() (string, error) { return "", errors.New("no such program") }
+	t.Cleanup(func() { executable = old })
+	var log bytes.Buffer
+	if code := windowMain(&log, false); code != 1 || *runs != 0 || len(*boxes) != 1 || (*boxes)[0].text != general || !strings.Contains(log.String(), "no such program") {
+		t.Errorf("an error before the window: code %d, %d runs, boxes %q, log %q", code, *runs, *boxes, log.String())
 	}
 }

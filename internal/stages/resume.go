@@ -10,36 +10,59 @@ import (
 // ErrNothingToResume: the state record holds no consent to go on after; the run starts at page 1.
 var ErrNothingToResume = errors.New("stages: the state record holds no consent to resume after")
 
-// ErrOtherConsent: her consent is for another version of the program, or for other texts; the run starts at page 1
-// and asks her again.
+// ErrOtherConsent: her consent is for another version of the program, or for other texts, and page 10 was never
+// reached; the run starts at page 1 and asks her again.
 var ErrOtherConsent = errors.New("stages: her consent is for another version of the program")
 
-// ResumePage is where an earlier run goes on (contracts.md section 5): the first page after her consent whose stage
-// is not finished; without one, the first whose stage waits for another part; without one, page 10, where
-// «Rückgängig machen» is. Page 9 counts only when she chose support.
+// Where is what a start can go on with after an earlier run (contracts.md section 5).
+type Where struct {
+	// Page is where «Weitermachen» goes on: the sign-in, or a page after her consent. Empty: no part of the setup is
+	// open, or her consent is for another version of the program.
+	Page gui.PageID
+	// Last: page 10 was reached once, so a start offers it directly, with «Rückgängig machen», in every version of the
+	// program: page 10 only shows and reverts.
+	Last bool
+	// Undo: an undo began and has not finished. The start goes to page 10 and offers to finish it, and to nothing else:
+	// going on would install again what she was taking away.
+	Undo *setupstate.Undo
+}
+
+// Resume reads rec for the running program (installer, as the record names it, and its texts, catalog).
 //
-// Without her consent, with page 4 marked done, there is nothing to resume. Every page but page 10 runs steps, so it
-// also needs a consent for this program (installer, as the record names it) and its texts (catalog).
-func ResumePage(rec setupstate.Record, installer, catalog string) (gui.PageID, error) {
-	if rec.Consent == nil || rec.Stages[string(gui.PageEinverstanden)] != StageDone {
-		return "", ErrNothingToResume
+// A run goes on at the first page whose stage is not finished; without one, at the first whose stage waits for another
+// part. Page 9 counts only when she chose support. The sign-in is finished only once her key is in her 1Password (page
+// 5a, Setup.KeyStored): until then the key was only in memory, closing the window revoked it, and the run goes on there.
+// Without her consent, with page 4 marked done, there is nothing to go on with.
+func Resume(rec setupstate.Record, installer, catalog string) (Where, error) {
+	if rec.Undo != nil {
+		return Where{Undo: rec.Undo}, nil
 	}
-	page := gui.PageFertig
-	for _, p := range AfterConsent {
-		if p == gui.PageFernwartung && !supportChosen(rec.Consent.Support) {
+	if rec.Consent == nil || rec.Stages[string(gui.PageEinverstanden)] != StageDone {
+		return Where{}, ErrNothingToResume
+	}
+	w := Where{Last: rec.Stages[string(gui.PageFertig)] == StageDone}
+	for _, p := range append([]gui.PageID{gui.PageAnmelden}, AfterConsent...) {
+		if p == gui.PageFertig || p == gui.PageFernwartung && !supportChosen(rec.Consent.Support) {
 			continue
 		}
 		mark := rec.Stages[string(p)]
-		if mark == StageWaiting && page == gui.PageFertig {
-			page = p
-		}
 		if mark != StageDone && mark != StageWaiting {
-			page = p
+			w.Page = p
 			break
 		}
+		if w.Page == "" && mark == StageWaiting {
+			w.Page = p
+		}
 	}
-	if page != gui.PageFertig && (rec.Installer != installer || rec.Consent.Catalog != catalog) {
-		return "", ErrOtherConsent
+	if w.Page == "" { // only page 10 is left
+		w.Last = true
+		return w, nil
 	}
-	return page, nil
+	if rec.Installer != installer || rec.Consent.Catalog != catalog {
+		if !w.Last {
+			return Where{}, ErrOtherConsent
+		}
+		w.Page = ""
+	}
+	return w, nil
 }

@@ -1,9 +1,12 @@
 package setupstate
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // Read gives the program's keys of a record the engine and the program wrote, and writes nothing: the file keeps
@@ -69,5 +72,47 @@ func TestReadRefusesAMalformedConsent(t *testing.T) {
 	}
 	if r.Stages["einverstanden"] != StageDone {
 		t.Errorf("stages %v", r.Stages)
+	}
+}
+
+// An undo that began stands in the record as a key of its own with its time, every other write keeps it, and only a
+// write that takes it out ends it. Whatever another version may have put there, an undo was begun.
+func TestUndoMark(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "setup-state.json")
+	if err := os.WriteFile(p, []byte(engineRecord), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 24, 9, 30, 0, 0, time.FixedZone("BKK", 7*3600))
+	update := func(f func(r *Record)) string {
+		t.Helper()
+		if _, err := Update(p, func(r *Record) error { f(r); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := update(func(r *Record) { r.Stages["programme"] = StageDone }); strings.Contains(got, `"undo"`) {
+		t.Errorf("an undo nobody began: %s", got)
+	}
+	update(func(r *Record) { r.Undo = NewUndo(at) })
+	update(func(r *Record) { r.Stages["profil"] = StageDone })
+	r, err := Read(p)
+	if err != nil || r.Undo == nil || r.Undo.Started != "2026-12-24T02:30:00Z" || !r.Undo.Time().Equal(at) || r.Stages["profil"] != StageDone {
+		t.Fatalf("read %+v (undo %+v), %v", r, r.Undo, err)
+	}
+	var file map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(update(func(r *Record) { r.Undo = nil })), &file); err != nil || file["undo"] != nil || file["stages"] == nil {
+		t.Errorf("after the undo's end: %v, %v", file, err)
+	}
+	for _, other := range []string{`"started"`, `{"started":"gestern"}`, `{"began":"2026-12-24T02:30:00Z"}`, `null`, `7`} {
+		if err := os.WriteFile(p, []byte(`{"version":1,"undo":`+other+`}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := Read(p); err != nil || r.Undo == nil || !r.Undo.Time().IsZero() {
+			t.Errorf("undo %s: read %+v, %v; want an undo without a time", other, r.Undo, err)
+		}
 	}
 }

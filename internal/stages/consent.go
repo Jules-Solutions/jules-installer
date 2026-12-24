@@ -310,7 +310,11 @@ func (c *ConsentStage) record(r StateReader) error {
 		rec.Installer = c.Installer
 		rec.Consent = setupstate.NewConsent(at, c.Catalog, support, true)
 		forgetAfterConsent(rec) // an earlier run's marks say nothing about what she agreed to now
-		for _, pg := range []gui.PageID{gui.PageAnmelden, gui.PagePruefen, gui.PageEinverstanden} {
+		// An undo mark is still here only when the start could not read her profile on disk, without which no undo runs.
+		// She has set her PC up anew since, and a later start must not offer to take that away as the rest of the old undo.
+		rec.Undo = nil
+		rec.Stages[string(gui.PageAnmelden)] = setupstate.StagePartial // done once page 5a has stored her key (Setup.KeyStored)
+		for _, pg := range []gui.PageID{gui.PagePruefen, gui.PageEinverstanden} {
 			rec.Stages[string(pg)] = setupstate.StageDone
 		}
 		return nil

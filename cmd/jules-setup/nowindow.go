@@ -19,7 +19,8 @@ var (
 )
 
 // noWindow is what she gets when the window cannot open (gui.ErrNoWindow: a
-// build without it, or WebView2 missing or too old). The terminal installer
+// build without it, or WebView2 missing or too old) or ends with any other
+// error, which goes to the log as well. The terminal installer
 // is English (#7 review, finding 9), so the run does not fall back to it: one
 // box in German, in her form of address, says that nothing was installed or
 // changed (or, after an earlier run of hers, that what it set up stays) and to
@@ -35,6 +36,9 @@ func noWindow(cfg gui.RunConfig, cause error, logw io.Writer) int {
 		fmt.Fprintf(logw, "window: %v (%v)\n", cause, err)
 		return 1
 	}
+	if !errors.Is(cause, gui.ErrNoWindow) {
+		fmt.Fprintf(logw, "window: %v\n", cause)
+	}
 	fmt.Fprintln(logw, text)
 	_ = showBox(title, text) // its text is on logw already
 	return 1
@@ -49,7 +53,7 @@ func changedBefore() bool {
 		return false // without the folder no run can have come that far
 	}
 	rec, err := setupstate.Read(path)
-	if err != nil || rec.Consent != nil {
+	if err != nil || rec.Consent != nil || rec.Undo != nil {
 		return true
 	}
 	for _, p := range stages.AfterConsent {

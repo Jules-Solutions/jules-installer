@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
@@ -18,10 +19,17 @@ import (
 
 // Page 10's notes (drafts for his read at t52).
 const (
-	noteUndoFertig    = i18n.Key("rueckgaengig.fertig")       // every step reverted what it recorded
 	noteUndoTeilweise = i18n.Key("rueckgaengig.teilweise")    // a step failed; the others went on
 	noteUndoNichts    = i18n.Key("rueckgaengig.nichts")       // the -WhatIf pass found nothing recorded to revert
 	noteUndoListe     = i18n.Key("rueckgaengig.liste_fehler") // the -WhatIf pass failed: nothing was changed
+)
+
+// Step 30 -Uninstall, with -WhatIf or without, ends with exitKept when her workspace holds work of her own: it moves
+// nothing, and says so in a line (contracts.md section 5, "Her own work stays"). That is no failure, and the other steps
+// go on.
+const (
+	stepVault = "30"
+	exitKept  = 4
 )
 
 // AfterConsent are the pages whose stages run after her consent, in order.
@@ -35,7 +43,11 @@ var AfterConsent = []gui.PageID{gui.PageProgramme, gui.PageJulesLocal, gui.PageP
 // (70, 60, 50, 45, 40, 30, 20, 10): each step reverts what its part of the state record names, and nothing else. The
 // list first runs with -WhatIf, so the page shows what would be reverted before her second click reverts it. Step 30
 // never gets -Force: her vault and her GitHub repository are never deleted (a cloned vault stays where it is, a new
-// one is moved aside, and no script deletes a repository). The machine part waits for the elevated phase (part 2).
+// one is moved aside, one with work of hers stays too, and no script deletes a repository). The machine part waits for
+// the elevated phase (part 2).
+//
+// The revert is marked in the state record before its first step (Setup.UndoBegins). Cut off, or with a step that
+// failed, the mark stays, and the next start comes back to this page to finish it.
 type FertigStage struct {
 	Steps   Runner
 	Setup   *Setup
@@ -65,10 +77,18 @@ func (f *FertigStage) Enter(_ context.Context, u PageUpdater) (string, error) {
 	}
 	info := gui.FertigInfo{Folder: d.VaultDir(), Shortcut: d.setting("ShortcutName", ""), LogPath: f.LogPath,
 		KeyItem: keystore.ItemTitle, CanDelete: f.canDelete()}
+	undo, err := f.Setup.unfinishedUndo()
+	if err != nil {
+		return "", err
+	}
+	since := ""
+	if undo != nil && !undo.Time().IsZero() {
+		since = formatDate(undo.Time())
+	}
 	u.Update(func(st *gui.State) {
 		st.Fertig = info
 		st.NoReport = f.Report == nil
-		st.Undo = ""
+		st.Undo, st.UndoOpen, st.UndoSince, st.UndoKept = "", undo != nil, since, false
 	})
 	return StageDone, nil
 }
@@ -135,35 +155,61 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 		f.run = false
 		f.mu.Unlock()
 	}()
+	// nothing: the pass cannot run, and nothing was changed.
+	nothing := func(err error) error {
+		u.Update(func(st *gui.State) { st.Undo, st.Notes[gui.PageFertig] = "", gui.T(noteUndoListe) })
+		return err
+	}
 	d, err := f.Setup.Disk()
 	if err != nil {
-		return err
+		return nothing(err)
 	}
 	lib, err := f.Steps.Lib()
 	if err != nil {
-		return err
+		return nothing(err)
 	}
 	steps, err := undoSteps(d, lib, whatIf)
 	if err != nil {
-		return err
+		return nothing(err)
 	}
-	stage := "liste"
+	stage, at := "sucht", time.Now()
 	if !whatIf {
+		if err := f.Setup.UndoBegins(at); err != nil {
+			return nothing(err)
+		}
 		stage = "laeuft"
 	}
+	pending := false // an undo began and has not finished
 	u.Update(func(st *gui.State) {
 		delete(st.Progress, gui.PageFertig)
 		delete(st.Notes, gui.PageFertig)
-		st.Undo = stage
+		st.Undo, st.UndoKept = stage, false
+		if !whatIf {
+			st.UndoOpen, st.UndoSince = true, formatDate(at)
+		}
+		pending = st.UndoOpen
 	})
+	// finish takes her consent and the marks away: everything that is ours is reverted.
+	finish := func(kept bool) error {
+		if err := f.Setup.Withdraw(); err != nil {
+			u.Update(func(st *gui.State) { st.Undo = "" }) // her button works again; the mark, where one was set, is still there
+			return err
+		}
+		u.Update(func(st *gui.State) { st.Undo, st.UndoOpen, st.UndoSince, st.UndoKept = "fertig", false, "", kept })
+		return nil
+	}
 	u.Phase(gui.PhaseRunning)
 	defer u.Phase(gui.PhaseDone)
 	planned := 0
 	count := &kindLines{LineUpdater: u, kind: gui.KindPlan, n: &planned}
 	var failed []string
+	kept := false
 	for _, s := range steps {
 		exit, stderr, err := f.Steps.RunStep(ctx, s, count.Line)
 		switch {
+		case err == nil && s.ID == stepVault && exit == exitKept:
+			f.Log.printf("fertig: her workspace holds work of her own and stays")
+			kept = true
 		case err != nil && ctx.Err() != nil:
 			return err
 		case err != nil:
@@ -179,23 +225,24 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 			u.Update(func(st *gui.State) { st.Undo, st.Notes[gui.PageFertig] = "", gui.T(noteUndoListe) })
 			return nil
 		}
-		if planned == 0 {
+		switch {
+		case planned > 0:
+			u.Update(func(st *gui.State) { st.Undo, st.UndoKept = "liste", kept }) // the list is whole: now she may confirm it
+		case pending || kept:
+			return finish(kept) // nothing of ours is left: the undo that began before is finished
+		default:
 			u.Update(func(st *gui.State) { st.Undo, st.Notes[gui.PageFertig] = "", gui.T(noteUndoNichts) })
 		}
 		return nil
 	}
 	if len(failed) > 0 {
 		u.Update(func(st *gui.State) {
-			st.Undo = "teilweise"
+			st.Undo, st.UndoKept = "teilweise", kept
 			st.Notes[gui.PageFertig] = gui.Text{Key: noteUndoTeilweise, Vars: map[string]string{"schritte": strings.Join(failed, ", ")}}
 		})
 		return nil
 	}
-	if err := f.Setup.Withdraw(); err != nil {
-		return err
-	}
-	u.Update(func(st *gui.State) { st.Undo, st.Notes[gui.PageFertig] = "fertig", gui.T(noteUndoFertig) })
-	return nil
+	return finish(kept)
 }
 
 // undoSteps are her scope's steps with -Uninstall, in reverse step order: the profile's steps, 50, 45, 20 and 10.

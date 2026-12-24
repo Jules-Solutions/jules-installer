@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
@@ -81,6 +82,22 @@ func (s *Setup) SetKeyRef(r keystore.Ref) {
 	s.mu.Unlock()
 }
 
+// KeyStored is SetKeyRef with the sign-in marked done: a later start has no need of it. Page 5a calls it once her key is
+// in her 1Password and read back, between two steps.
+func (s *Setup) KeyStored(r keystore.Ref) {
+	s.SetKeyRef(r)
+	if err := s.Mark(gui.PageAnmelden, StageDone); err != nil {
+		s.Log.printf("stages: %v; a later start asks her to sign in again", err)
+	}
+}
+
+// KeyLost takes that back: her key is not in her 1Password after all, and only the sign-in gives her a new one.
+func (s *Setup) KeyLost() {
+	if err := s.Mark(gui.PageAnmelden, StagePartial); err != nil {
+		s.Log.printf("stages: %v", err)
+	}
+}
+
 // KeyRef is her key's item in 1Password: where page 5a stored it, or, in a resumed run, the item FindKey finds.
 func (s *Setup) KeyRef(ctx context.Context) (keystore.Ref, error) {
 	s.mu.Lock()
@@ -113,38 +130,50 @@ func (s *Setup) statePath() (string, error) {
 // Mark writes a page's stage mark into the state record. It runs only between stages: before a stage's first
 // step and after its last (contracts.md section 5).
 func (s *Setup) Mark(page gui.PageID, mark string) error {
-	p, err := s.statePath()
-	if err != nil {
-		return err
-	}
-	res, err := setupstate.Update(p, func(r *setupstate.Record) error {
-		r.Stages[string(page)] = mark
-		return nil
-	})
-	if res.MovedAside != "" {
-		s.Log.printf("stages: the state record did not parse; kept as %s, a new one started", res.MovedAside)
-	}
-	if err != nil {
+	if err := s.update(func(r *setupstate.Record) { r.Stages[string(page)] = mark }); err != nil {
 		return err
 	}
 	s.Log.printf("stages: %s marked %s", page, mark)
 	return nil
 }
 
-// Withdraw takes her consent out of the state record after a full «Rückgängig machen», with page 4's mark and the
-// marks of the stages after it: nothing runs again before she has consented again (REQ-GI-003).
-func (s *Setup) Withdraw() error {
+// update changes the program's keys in the state record.
+func (s *Setup) update(f func(r *setupstate.Record)) error {
 	p, err := s.statePath()
 	if err != nil {
 		return err
 	}
-	_, err = setupstate.Update(p, func(r *setupstate.Record) error {
-		r.Consent = nil
+	res, err := setupstate.Update(p, func(r *setupstate.Record) error { f(r); return nil })
+	if res.MovedAside != "" {
+		s.Log.printf("stages: the state record did not parse; kept as %s, a new one started", res.MovedAside)
+	}
+	return err
+}
+
+// UndoBegins marks the undo before its first step (contracts.md section 5): a start after an undo that was cut off, or
+// in which a step failed, finds the mark, goes to page 10 and offers to finish it. Only Withdraw takes the mark away.
+func (s *Setup) UndoBegins(at time.Time) error {
+	return s.update(func(r *setupstate.Record) { r.Undo = setupstate.NewUndo(at) })
+}
+
+// unfinishedUndo is the undo the record holds the mark of, or nil.
+func (s *Setup) unfinishedUndo() (*setupstate.Undo, error) {
+	p, err := s.statePath()
+	if err != nil {
+		return nil, err
+	}
+	r, err := setupstate.Read(p)
+	return r.Undo, err
+}
+
+// Withdraw takes her consent out of the state record after a full «Rückgängig machen», with page 4's mark, the marks
+// of the stages after it and the undo's own: nothing runs again before she has consented again (REQ-GI-003).
+func (s *Setup) Withdraw() error {
+	return s.update(func(r *setupstate.Record) {
+		r.Consent, r.Undo = nil, nil
 		delete(r.Stages, string(gui.PageEinverstanden))
 		forgetAfterConsent(r)
-		return nil
 	})
-	return err
 }
 
 // forgetAfterConsent takes out the marks of the stages after page 4.

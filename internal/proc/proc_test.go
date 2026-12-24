@@ -22,6 +22,10 @@ func TestHelperProcess(t *testing.T) {
 		_, _ = os.Stdout.WriteString(strings.Join(os.Environ(), "\n"))
 		os.Exit(0)
 	}
+	if strings.Contains(string(in), "key") {
+		_, _ = os.Stderr.WriteString("dck_" + strings.Repeat("0123456789abcdef", 4) + " " + strings.Repeat("z", stderrKeep-41) + " the end")
+		os.Exit(3)
+	}
 	if strings.Contains(string(in), "fail") {
 		_, _ = os.Stderr.WriteString("helper: asked to fail\n")
 		os.Exit(3)
@@ -99,4 +103,18 @@ func TestCommandHidesConsole(t *testing.T) {
 		return
 	}
 	checkHidden(t, cmd)
+}
+
+// What a program printed before it failed is masked before it is cut: the cut would take a key's beginning away, and its
+// end alone has no shape to mask it by.
+func TestExitErrorIsMaskedBeforeTheCut(t *testing.T) {
+	bin, args := helper(t)
+	_, err := Exec{}.Run(context.Background(), bin, args, []byte("key"))
+	var ee *ExitError
+	if !errors.As(err, &ee) {
+		t.Fatalf("err = %v, want *ExitError", err)
+	}
+	if !strings.Contains(ee.Error(), "the end") || strings.Contains(ee.Error(), "0123456789abcdef") {
+		t.Errorf("error %.80q...; want its end, and no part of the key", ee.Error())
+	}
 }
