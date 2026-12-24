@@ -1351,8 +1351,8 @@ du = "Dein Arbeitsbereich"
 sie = "Ihr Arbeitsbereich"
 
 [engine.30.arbeit_bleibt]
-du = "bleibt, mit deiner Arbeit ({commits} gesicherte Stände, {dateien} geänderte Dateien)"
-sie = "bleibt, mit Ihrer Arbeit ({commits} gesicherte Stände, {dateien} geänderte Dateien)"
+du = "bleibt, mit deiner Arbeit (gesicherte Stände: {commits}, geänderte Dateien: {dateien})"
+sie = "bleibt, mit Ihrer Arbeit (gesicherte Stände: {commits}, geänderte Dateien: {dateien})"
 
 [rueckgaengig.bleibt]
 du = "Das bleibt: der Eintrag «{eintrag}» in deinem 1Password und deine Anmeldung bei GitHub auf diesem Laptop. Soll der Schlüssel im Eintrag gesperrt werden, ruf Jules an."

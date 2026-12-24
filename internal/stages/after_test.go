@@ -11,10 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
@@ -780,7 +782,8 @@ type fakeClaude struct {
 	opened      [][]string
 	plain, hers []map[string]MCPServer
 	plainCalls  int
-	hersAt      []int // how many plain answers she had seen at each check through the launcher
+	hersAt      []int       // how many plain answers she had seen at each check through the launcher
+	when        []time.Time // and when that was
 	argv        []string
 }
 
@@ -802,7 +805,7 @@ func (c *fakeClaude) Servers(_ context.Context, _ string, argv []string) (map[st
 		return c.plain[min(c.plainCalls, len(c.plain))-1], nil
 	}
 	c.argv = argv
-	c.hersAt = append(c.hersAt, c.plainCalls)
+	c.hersAt, c.when = append(c.hersAt, c.plainCalls), append(c.when, time.Now())
 	return c.hers[min(len(c.hersAt), len(c.hers))-1], nil
 }
 
@@ -817,8 +820,12 @@ func mcp(states string) map[string]MCPServer {
 
 // Page 8 opens the terminal through her launcher and waits until JS-MCP and jules-local are both connected; the
 // check that counts goes through the same launcher, so it has the key her own Claude has, or none. Each such check may
-// bring up 1Password, so there is none before she has approved both servers, and few after.
-func TestClaudeStage(t *testing.T) {
+// bring up 1Password, so there is none before she has approved both servers, and few after: six in its 15 minutes. The
+// clock is the test's own (synctest), so these are the program's real times, however slow the machine is.
+func TestClaudeStage(t *testing.T) { synctest.Test(t, claudeStage) }
+
+func claudeStage(t *testing.T) {
+	ctx := func(*testing.T) context.Context { return context.Background() }
 	local := t.TempDir()
 	t.Setenv("LOCALAPPDATA", local)
 	shim := filepath.Join(local, "JulesSolutions", "bin", "js.cmd")
@@ -833,7 +840,7 @@ func TestClaudeStage(t *testing.T) {
 	// She approves the servers at the fourth look. Claude itself says "connected" from then on, which counts for nothing:
 	// only the launcher's answer shows that her own Claude has the key.
 	cl := &fakeClaude{plain: []map[string]MCPServer{{}, mcp("pp"), mcp("px"), mcp("cc")}, hers: []map[string]MCPServer{mcp("xc"), mcp("cc")}}
-	c := &ClaudeStage{Setup: setup, Claude: cl, Poll: time.Millisecond, Again: 20 * time.Millisecond}
+	c := &ClaudeStage{Setup: setup, Claude: cl}
 	u := newLineUpdater()
 	if mark, err := c.Enter(ctx(t), u); err != nil || mark != StageDone {
 		t.Fatalf("%q, %v", mark, err)
@@ -851,18 +858,25 @@ func TestClaudeStage(t *testing.T) {
 	}
 	// «Nochmals versuchen» asks again and opens no second terminal; a server that never connects fails the page.
 	refused := &fakeClaude{plain: []map[string]MCPServer{mcp("xc")}, hers: []map[string]MCPServer{mcp("xc")}}
-	never := &ClaudeStage{Setup: setup, Claude: refused, Poll: time.Millisecond, Again: 40 * time.Millisecond, Wait: 400 * time.Millisecond}
-	if _, err := never.Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrNotConnected) {
+	start := time.Now()
+	if _, err := (&ClaudeStage{Setup: setup, Claude: refused}).Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrNotConnected) {
 		t.Errorf("never connected: %v", err)
 	}
-	// at 0, 40, 120 and 280 ms, each gap twice the one before, however often the program looks
-	if n := len(refused.hersAt); n < 2 || n > 4 || refused.plainCalls <= n {
-		t.Errorf("%d checks through the launcher for %d looks; want 2 to 4, and more looks", n, refused.plainCalls)
+	if took := time.Since(start); took < 15*time.Minute || took > 15*time.Minute+10*time.Second {
+		t.Errorf("never connected: the page gave up after %s, want 15 minutes", took)
+	}
+	// each gap twice the one before, however often the program looks
+	var at []int
+	for _, w := range refused.when {
+		at = append(at, int(w.Sub(start)/time.Second))
+	}
+	if !slices.Equal(at, []int{0, 20, 60, 140, 300, 620}) || refused.plainCalls < 100 {
+		t.Errorf("checks through the launcher after %v seconds, %d looks; want 0, 20, 60, 140, 300 and 620, and a look every 5 seconds", at, refused.plainCalls)
 	}
 	// She never approves: 1Password is not asked once, and the page does not call a server unconnected.
 	waiting := &fakeClaude{plain: []map[string]MCPServer{mcp("pc")}, hers: []map[string]MCPServer{mcp("cc")}}
 	u = newLineUpdater()
-	if _, err := (&ClaudeStage{Setup: setup, Claude: waiting, Poll: time.Millisecond, Wait: 50 * time.Millisecond}).Enter(ctx(t), u); !errors.Is(err, ErrNotConnected) {
+	if _, err := (&ClaudeStage{Setup: setup, Claude: waiting}).Enter(ctx(t), u); !errors.Is(err, ErrNotConnected) {
 		t.Errorf("not approved: %v", err)
 	}
 	if len(waiting.hersAt) != 0 || u.st.Servers[0].Checked {
@@ -870,7 +884,7 @@ func TestClaudeStage(t *testing.T) {
 	}
 	// claude itself is not found: the launcher's answer decides, asked for with the same growing gaps.
 	npm := &fakeClaude{hers: []map[string]MCPServer{mcp("pp"), mcp("cc")}}
-	if mark, err := (&ClaudeStage{Setup: setup, Claude: npm, Poll: time.Millisecond, Again: 20 * time.Millisecond}).Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone || len(npm.hersAt) != 2 {
+	if mark, err := (&ClaudeStage{Setup: setup, Claude: npm}).Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone || len(npm.hersAt) != 2 {
 		t.Errorf("no claude in the PATH: %q, %v, %d checks through the launcher; want done after two", mark, err, len(npm.hersAt))
 	}
 	// Without a launcher her Claude is claude itself, and its answer counts.
@@ -878,7 +892,7 @@ func TestClaudeStage(t *testing.T) {
 		t.Fatal(err)
 	}
 	bare := &fakeClaude{plain: []map[string]MCPServer{mcp("pp"), mcp("cc")}}
-	if mark, err := (&ClaudeStage{Setup: setup, Claude: bare, Poll: time.Millisecond}).Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone || len(bare.hersAt) != 0 {
+	if mark, err := (&ClaudeStage{Setup: setup, Claude: bare}).Enter(ctx(t), newLineUpdater()); err != nil || mark != StageDone || len(bare.hersAt) != 0 {
 		t.Errorf("no launcher: %q, %v, checks %v", mark, err, bare.hersAt)
 	}
 	if err := os.WriteFile(shim, []byte("@echo off"), 0o644); err != nil {
@@ -1274,7 +1288,11 @@ func TestOneTimeCodeStaysOutOfTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "gh-helper"+filepath.Ext(os.Args[0])), self, 0o755); err != nil {
+	file := "gh-helper"
+	if runtime.GOOS == "windows" {
+		file += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), self, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

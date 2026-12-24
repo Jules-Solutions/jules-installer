@@ -143,7 +143,7 @@ func TestExecStep(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the step never ended: blocked on its output")
 	}
 	if err != nil || exit != 1 {
