@@ -17,6 +17,7 @@ const title = "The nightly tests are red"
 const (
 	greenToClose = 3 // so many green nights in a row close the issue
 	sayAgain     = 7 // so many red nights in a row, and every so many after them, are said again
+	noneToOpen   = 3 // so many nights in a row without a machine for the same system open it
 )
 
 // leg is how one job of the night ended.
@@ -114,15 +115,27 @@ func failedTests(log io.Reader) ([]string, error) {
 
 // night is one run of the tests.
 type night struct {
-	run    int64
-	url    string
-	commit string
-	day    time.Time
-	legs   []leg
+	run      int64
+	workflow int64
+	url      string
+	commit   string
+	day      time.Time
+	legs     []leg
 }
 
 func (n night) red() bool {
 	return len(n.legs) == 0 || slices.ContainsFunc(n.legs, func(l leg) bool { return l.how != passed })
+}
+
+// without are the systems GitHub gave no machine for.
+func (n night) without() []string {
+	var out []string
+	for _, l := range n.legs {
+		if l.how == noMachine {
+			out = append(out, l.name)
+		}
+	}
+	return out
 }
 
 // failures are what a person has to look at, one line each. A missing machine is not among them.
@@ -203,6 +216,11 @@ func news(before, after state, n night) string {
 	return ""
 }
 
+func (s state) since() string {
+	first, _ := time.Parse(time.DateOnly, s.Since)
+	return long(first)
+}
+
 func long(day time.Time) string { return day.Format("2 January 2006") }
 
 // text is the whole text of the issue after the night.
@@ -235,14 +253,13 @@ func text(n night, s state) string {
 	case !n.red():
 		fmt.Fprintf(&b, "Green nights in a row: %d. After %d this issue closes by itself.\n", s.Green, greenToClose)
 	default:
-		first, _ := time.Parse(time.DateOnly, s.Since)
-		fmt.Fprintf(&b, "Red nights in a row: %d, since %s.\n", s.Red, long(first))
+		fmt.Fprintf(&b, "Red nights in a row: %d, since %s.\n", s.Red, s.since())
 	}
 	if kinds[testFailed] {
 		b.WriteString("\nA failed test is a fault in the program or in the test: `go test -tags integration ./cmd/jules-setup/` runs the integration tests, `go test -short ./...` the others.\n")
 	}
 	if kinds[noMachine] {
-		b.WriteString("\nA missing machine is no fault of ours, and there is nothing to repair: the next night asks again. Before a release, that system still has to be seen green once.\n")
+		b.WriteString("\nA missing machine is no fault of ours, and there is nothing to repair: the next night asks again. When it stays away for several nights, look whether GitHub still has a system of that name. Before a release, that system has to be seen green once.\n")
 	}
 	fmt.Fprintf(&b, "\n`tools/nightly` keeps this issue. It adds a comment when something new fails, and after every %d red nights in a row.\n", sayAgain)
 	kept, _ := json.Marshal(s) // numbers and strings: it cannot fail

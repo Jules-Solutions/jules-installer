@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -49,18 +50,29 @@ func tell(g github, run int64, self, assign string, out io.Writer) error {
 		return err
 	}
 	open := is != nil && is.State == "open"
-	if !n.red() && !open {
-		fmt.Fprintln(out, "a green night, and no open issue: nothing to say")
-		return nil
+	var fresh state // what is known of the nights before when no issue is open
+	// A green night, or no more than a missing machine. GitHub gives no arm64 Mac in many a night: told every time, nobody
+	// would read the one that counts.
+	if !open && len(n.failures()) == 0 {
+		since, err := g.goneSince(n, self)
+		if err != nil {
+			return err
+		}
+		if since.IsZero() {
+			fmt.Fprintf(out, "no issue is open, nothing failed, and no system is without a machine for %d nights in a row: nothing to say\n", noneToOpen)
+			return nil
+		}
+		fresh = state{Red: noneToOpen - 1, Since: since.Format(time.DateOnly)}
 	}
 	if is == nil {
-		after := state{}.next(n)
+		after := fresh.next(n)
 		fmt.Fprintln(out, "a new issue")
 		return g.send(http.MethodPost, "/issues", map[string]any{"title": title, "body": text(n, after), "assignees": names(assign)}, nil)
 	}
 	before := recall(is.Body)
 	if !open { // closed after green nights, or by a person: what was red before is over
-		before = state{Run: before.Run}
+		fresh.Run = before.Run
+		before = fresh
 	}
 	after := before.next(n)
 	change := map[string]any{"body": text(n, after), "state": "open"}
@@ -69,7 +81,7 @@ func tell(g github, run int64, self, assign string, out io.Writer) error {
 	case !n.red() && after.Green >= greenToClose:
 		change["state"], change["state_reason"] = "closed", "completed"
 	case !open && say == "": // opened again: that has to reach a person too
-		say = fmt.Sprintf("Red again since the night of %s ([run](%s)). The text above says what it is.\n", long(n.day), n.url)
+		say = fmt.Sprintf("Red again since %s ([run](%s)). The text above says what it is.\n", after.since(), n.url)
 	}
 	at := fmt.Sprintf("/issues/%d", is.Number)
 	// The comment first: if the change after it fails, the next night says it once more, and nothing is lost.
@@ -134,12 +146,46 @@ func (g github) send(method, path string, in, out any) error {
 	return json.NewDecoder(answer).Decode(out)
 }
 
+// goneSince is the first of noneToOpen nights in a row in which one and the same system had no machine, or no time when
+// there are not that many. n is the last of them.
+func (g github) goneSince(n night, self string) (time.Time, error) {
+	gone, nights := n.without(), 1
+	if len(gone) == 0 {
+		return time.Time{}, nil
+	}
+	var rs struct {
+		Runs []struct {
+			ID int64 `json:"id"`
+		} `json:"workflow_runs"`
+	}
+	if err := g.send(http.MethodGet, fmt.Sprintf("/actions/workflows/%d/runs?branch=main&status=completed&per_page=20", n.workflow), nil, &rs); err != nil {
+		return time.Time{}, err
+	}
+	for _, r := range rs.Runs { // the newest first
+		if r.ID >= n.run {
+			continue // this night's own run, or a later one when somebody ran an old one again
+		}
+		b, err := g.night(r.ID, self)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if gone = slices.DeleteFunc(gone, func(s string) bool { return !slices.Contains(b.without(), s) }); len(gone) == 0 {
+			break
+		}
+		if nights++; nights == noneToOpen {
+			return b.day, nil
+		}
+	}
+	return time.Time{}, nil
+}
+
 // night reads a run and how each of its jobs but self ended.
 func (g github) night(run int64, self string) (night, error) {
 	var r struct {
-		URL     string    `json:"html_url"`
-		Commit  string    `json:"head_sha"`
-		Created time.Time `json:"created_at"`
+		URL      string    `json:"html_url"`
+		Commit   string    `json:"head_sha"`
+		Created  time.Time `json:"created_at"`
+		Workflow int64     `json:"workflow_id"`
 	}
 	at := fmt.Sprintf("/actions/runs/%d", run)
 	if err := g.send(http.MethodGet, at, nil, &r); err != nil {
@@ -151,7 +197,7 @@ func (g github) night(run int64, self string) (night, error) {
 	if err := g.send(http.MethodGet, at+"/jobs?per_page=100", nil, &js); err != nil {
 		return night{}, err
 	}
-	n := night{run: run, url: r.URL, commit: r.Commit, day: r.Created.UTC()}
+	n := night{run: run, workflow: r.Workflow, url: r.URL, commit: r.Commit, day: r.Created.UTC()}
 	for _, j := range js.Jobs {
 		if j.Name != self {
 			n.legs = append(n.legs, judge(j, g.failedTests))
