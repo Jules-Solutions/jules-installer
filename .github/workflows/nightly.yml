@@ -5,8 +5,8 @@ name: Nightly
 
 on:
   schedule:
-    # Nightly at 04:00 UTC (low-traffic window for GitHub Actions).
-    - cron: "0 4 * * *"
+    # Not at the start of an hour: GitHub is busy then, and may leave a run out.
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -25,6 +25,7 @@ jobs:
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency: nightly-issue # one at a time: two could each open an issue
     permissions:
       actions: read # how the jobs ended, and their logs
       contents: read

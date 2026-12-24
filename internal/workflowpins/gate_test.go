@@ -83,8 +83,9 @@ var called = []string{"ci.yml", "integration.yml", "support-machine.yml"}
 // gateFaults names the ways in which release.yml could publish without the
 // tests having passed. GitHub runs a job when all it needs has passed, unless
 // it has an `if:`; a job skipped by its own `if:` counts as passed, and so
-// does a step with continue-on-error. One way is left to the reader: a step's
-// own `if:`, which two steps have for good reason.
+// does a step with continue-on-error. Two ways are left to the reader: a
+// step's own `if:`, which two steps have for good reason, and a command that
+// cannot fail (`|| true`).
 func gateFaults(files map[string]string) (faults []string) {
 	fault := func(format string, a ...any) { faults = append(faults, fmt.Sprintf(format, a...)) }
 	for _, f := range append([]string{"release.yml"}, called...) {
@@ -156,9 +157,33 @@ func gateFiles(t *testing.T) map[string]string {
 	return files
 }
 
+// systems are the machines each called workflow has to ask for: a release is
+// built for all of them, and one taken out of the list is missed by nobody.
+var systems = map[string][]string{
+	"ci.yml":              {"os: [ubuntu-latest, macos-latest, windows-latest]"},
+	"integration.yml":     {"os: [ubuntu-latest, macos-latest, windows-latest]"},
+	"support-machine.yml": {"- { os: windows-2022, openssh: none }", "- { os: windows-2025, openssh: unused }", "- { os: windows-2025, openssh: own }"},
+}
+
+// systemFaults names every line of systems that a workflow does not have.
+func systemFaults(files map[string]string) (faults []string) {
+	for _, f := range called {
+		if len(systems[f]) == 0 {
+			faults = append(faults, f+": nobody says here which machines it needs")
+		}
+		for _, want := range systems[f] {
+			if !slices.ContainsFunc(split(files[f]), func(l string) bool { return strings.TrimSpace(l) == want }) {
+				faults = append(faults, fmt.Sprintf("%s has no line %q", f, want))
+			}
+		}
+	}
+	return faults
+}
+
 // A release waits for CI, the integration tests and the support setup on real machines, whole.
 func TestReleaseWaitsForTheTests(t *testing.T) {
-	for _, f := range gateFaults(gateFiles(t)) {
+	files := gateFiles(t)
+	for _, f := range append(gateFaults(files), systemFaults(files)...) {
 		t.Error(f)
 	}
 }
@@ -186,6 +211,9 @@ func TestGateFaultsAreFound(t *testing.T) {
 		{"a job of the real machines with a condition", "support-machine.yml", "\n  setup-and-removal:\n", "\n  setup-and-removal:\n    if: false\n", "job setup-and-removal has an if"},
 		{"a job with its keys further in", "ci.yml", "\n  engine-parse:\n", "\n  extra:\n      if: false\n      runs-on: ubuntu-latest\n\n  engine-parse:\n", "the keys of job extra"},
 		{"a job with its keys at 3 spaces", "integration.yml", "\njobs:\n", "\njobs:\n  extra:\n   if: false\n   runs-on: ubuntu-latest\n\n", "the keys of job extra"},
+		{"no Mac in the integration tests", "integration.yml", "ubuntu-latest, macos-latest,", "ubuntu-latest,", "integration.yml has no line"},
+		{"one real machine left out", "support-machine.yml", "          - { os: windows-2025, openssh: own }\n", "", "support-machine.yml has no line"},
+		{"one real machine in a comment", "support-machine.yml", "          - { os: windows-2022,", "          # - { os: windows-2022,", "support-machine.yml has no line"},
 		{"a job in another form", "release.yml", "\n  release:\n", "\n  extra: {runs-on: ubuntu-latest}\n\n  release:\n", "not a job"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -195,7 +223,7 @@ func TestGateFaultsAreFound(t *testing.T) {
 				t.Fatalf("%q is not in %s: the fault was not planted", c.old, c.file)
 			}
 			files[c.file] = planted
-			if faults := gateFaults(files); !strings.Contains(strings.Join(faults, "\n"), c.want) {
+			if faults := append(gateFaults(files), systemFaults(files)...); !strings.Contains(strings.Join(faults, "\n"), c.want) {
 				t.Errorf("faults %q; want one with %q", faults, c.want)
 			}
 		})

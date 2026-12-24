@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -61,7 +62,16 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]any{"jobs": f.jobs[id(3)]})
 	case strings.HasPrefix(at, "GET /actions/runs/"):
 		day := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC).AddDate(0, 0, int(id(3)-first))
-		answer(map[string]any{"html_url": fmt.Sprintf("https://run/%d", id(3)), "head_sha": "0123456789abcdef", "created_at": day})
+		answer(map[string]any{"html_url": fmt.Sprintf("https://run/%d", id(3)), "head_sha": "0123456789abcdef", "created_at": day, "workflow_id": 5})
+	case at == "GET /actions/workflows/5/runs":
+		if q := r.URL.Query(); q.Get("branch") != "main" || q.Get("status") != "completed" {
+			f.t.Errorf("GitHub was asked for the runs with %v", q)
+		}
+		runs := []map[string]any{}
+		for _, n := range slices.Backward(slices.Sorted(maps.Keys(f.jobs))) { // the newest first
+			runs = append(runs, map[string]any{"id": n})
+		}
+		answer(map[string]any{"workflow_runs": runs})
 	case strings.HasPrefix(at, "GET /actions/jobs/"):
 		log, ok := f.logs[id(3)]
 		if !ok {
@@ -172,7 +182,10 @@ func TestTheNights(t *testing.T) {
 		{"green 2", green(20), []string{"PATCH /issues/1"}, "", "Green nights in a row: 2."},
 		{"green 3", green(20), []string{"PATCH /issues/1"}, "", "Green nights in a row: 3."},
 		{"green 4", green(20), nil, "", "Green nights in a row: 3."},
-		{"no machine, after the issue was closed", ended(23, "macos-latest", "no machine"), []string{"POST /issues/1/comments", "PATCH /issues/1"}, "Red again since the night of 1 January 2027", "Red nights in a row: 1, since 1 January 2027."},
+		{"no machine 1, after the issue was closed", ended(23, "macos-latest", "no machine"), nil, "", "Green nights in a row: 3."},
+		{"no machine 2", ended(23, "macos-latest", "no machine"), nil, "", "Green nights in a row: 3."},
+		{"no machine 3", ended(23, "macos-latest", "no machine"), []string{"POST /issues/1/comments", "PATCH /issues/1"}, "Red again since 1 January 2027 ", "Red nights in a row: 3, since 1 January 2027."},
+		{"no machine 4", ended(23, "macos-latest", "no machine"), []string{"PATCH /issues/1"}, "", "Red nights in a row: 4, since 1 January 2027."},
 	} {
 		said := len(f.said)
 		if err := f.night(first+int64(i), n.job); err != nil {
@@ -191,7 +204,7 @@ func TestTheNights(t *testing.T) {
 			continue
 		}
 		has(t, n.name, f.issues[0].Body, n.text)
-		open := !strings.HasPrefix(n.name, "green 3") && !strings.HasPrefix(n.name, "green 4")
+		open := !slices.Contains([]string{"green 3", "green 4", "no machine 1, after the issue was closed", "no machine 2"}, n.name)
 		want(t, n.name+": open", f.issues[0].State == "open", open)
 	}
 	want(t, "issues after all nights", len(f.issues), 1)
@@ -224,8 +237,13 @@ func TestTwoRealNights(t *testing.T) {
 				f.logs[j.ID] = string(read("log-" + n.day + ".txt"))
 			}
 		}
-		if err := f.night(first, js.Jobs...); err != nil {
-			t.Fatal(err)
+		for i := range int64(noneToOpen) { // a missing machine is told in the third night
+			if want := n.day == "2026-12-21" && i > 0; (len(f.issues) == 1) != want {
+				t.Fatalf("%s: %d issues before night %d", n.day, len(f.issues), i+1)
+			}
+			if err := f.night(first+i, js.Jobs...); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if len(f.issues) != 1 {
 			t.Fatalf("%s: %d issues; want one", n.day, len(f.issues))
@@ -265,7 +283,7 @@ func TestNoOtherEndIsGreen(t *testing.T) {
 		if len(f.issues) != 1 {
 			t.Fatalf("%s: %d issues; want one", c.name, len(f.issues))
 		}
-		has(t, c.name, f.issues[0].Body, c.text)
+		has(t, c.name, f.issues[0].Body, c.text, "Red nights in a row: 1,")
 	}
 }
 
@@ -294,8 +312,8 @@ func TestTheSameNightTwice(t *testing.T) {
 		end  string
 		text string
 	}{
-		{"no machine", "Red nights in a row: 1,"},
-		{"no machine", "Red nights in a row: 1,"},
+		{"failure", "Red nights in a row: 1,"},
+		{"failure", "Red nights in a row: 1,"},
 		{"success", "Green nights in a row: 1."},
 		{"success", "Green nights in a row: 1."},
 	} {
@@ -307,14 +325,50 @@ func TestTheSameNightTwice(t *testing.T) {
 	want(t, "comments", len(f.said), 0)
 }
 
+// A machine that is missing now and then is told to nobody: only the same system, three nights in a row.
+func TestAMissingMachineNowAndThen(t *testing.T) {
+	mac, pc := ended(23, "macos-latest", "no machine"), ended(24, "windows-latest", "no machine")
+	green := ended(20, "ubuntu-latest", "success")
+	for _, c := range []struct {
+		name   string
+		nights [][]job
+		told   bool
+	}{
+		{"two nights", [][]job{{mac}, {mac}}, false},
+		{"three, with a green one between", [][]job{{mac}, {mac}, {green}, {mac}}, false},
+		{"three nights, not the same system", [][]job{{mac}, {pc}, {mac}}, false},
+		{"three nights, one system in all of them", [][]job{{mac}, {pc, mac}, {mac}}, true},
+	} {
+		f := newFake(t)
+		for i, n := range c.nights {
+			if err := f.night(first+int64(i), n...); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+		}
+		want(t, c.name+": told", len(f.issues) == 1, c.told)
+		if c.told {
+			has(t, c.name, f.issues[0].Body, "Red nights in a row: 3, since 21 December 2026.")
+		}
+	}
+	// A night runs again after two later ones without that machine: it is not the third.
+	f := newFake(t)
+	for i, run := range []int64{first, first + 1, first + 2, first} {
+		if err := f.night(run, []job{green, mac, mac, mac}[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(t, "an old night again: issues", len(f.issues), 0)
+}
+
 // The issue of somebody else is not ours, whatever its title.
 func TestSomebodyElsesIssue(t *testing.T) {
 	f := newFake(t)
 	other := issue{Number: 1, State: "open", Title: title, Body: "not ours"}
 	other.User.Login = "somebody"
+	f.logs[40] = failing("TestA")
 	for i := range 2 {
 		f.issues = append(f.issues, other) // before ours, and after it
-		if err := f.night(first+int64(i), ended(40, "macos-latest", "no machine")); err != nil {
+		if err := f.night(first+int64(i), ended(40, "macos-latest", "failure")); err != nil {
 			t.Fatal(err)
 		}
 	}
