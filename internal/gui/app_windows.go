@@ -11,6 +11,8 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	_ "github.com/Jules-Solutions/jules-installer/internal/dllpath" // the start code's DLLs; DLLSearchPaths below comes after it
 )
 
 // Run opens the guided installer's window and blocks until it closes.
@@ -80,6 +82,9 @@ func (h *Host) Run() error {
 		Windows: &windows.Options{
 			WebviewUserDataPath: dataDir,
 			Theme:               windows.Dark,
+			// System32 alone, never the program's own folder (internal/dllpath). WebView2's own library is loaded by its
+			// full path, which this leaves alone.
+			DLLSearchPaths: windows.DLLSearchSystem32,
 		},
 	})
 }

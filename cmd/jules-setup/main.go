@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Jules-Solutions/jules-installer/internal/config"
+	_ "github.com/Jules-Solutions/jules-installer/internal/dllpath" // no DLL from the folder of the download, for every verb
 	"github.com/Jules-Solutions/jules-installer/internal/runner"
 	"github.com/Jules-Solutions/jules-installer/internal/tui"
 	"github.com/Jules-Solutions/jules-installer/internal/update"
