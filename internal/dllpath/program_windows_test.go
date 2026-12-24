@@ -159,9 +159,8 @@ func TestNoVerbLoadsADLLBesideTheProgram(t *testing.T) {
 	}
 }
 
-// The program itself, double-clicked in Downloads: the terminal installer asks for the tools on this PC, among them two that
-// npm installed, which call "node". The node.exe beside the program does not run; the one in the PATH does.
-func TestNoToolFromTheFolderOfTheDownload(t *testing.T) {
+// The terminal installer asks for the tools on this PC: each comes from the PATH, whatever folder the program is started in.
+func TestToolsComeFromThePath(t *testing.T) {
 	exe, dir := program(t)
 	bin, home := t.TempDir(), t.TempDir()
 	src := filepath.Join(t.TempDir(), "main.go")
@@ -221,7 +220,7 @@ func main() {
 		t.Errorf("a node.exe ran %d times", n)
 	}
 	if beside := strings.ToLower(filepath.Base(dir) + `\node.exe`); strings.Contains(strings.ToLower(string(b)), beside) {
-		t.Errorf("the node.exe from the folder of the download ran: %s", b)
+		t.Errorf("not every tool came from the PATH: %s", b)
 	}
 }
 

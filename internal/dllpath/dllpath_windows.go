@@ -5,13 +5,11 @@ import "syscall"
 // searchSystem32 is LOAD_LIBRARY_SEARCH_SYSTEM32: %windir%\System32 and no other folder.
 const searchSystem32 = 0x00000800
 
-// NoCurrentDirectory is the variable by which Windows, its cmd.exe and Go leave out the folder a program was started in
-// when they look for a program by its bare name. After a double-click that folder is Downloads.
+// NoCurrentDirectory is the variable by which Windows, its cmd.exe and Go look for a program in the PATH alone.
 const NoCurrentDirectory = "NoDefaultCurrentDirectoryInExePath"
 
 func init() {
-	// Every program this one starts inherits it, and so do the ones that those start: the tools that npm installs are
-	// .cmd files that call "node".
+	// Every program this one starts inherits it.
 	if err := syscall.Setenv(NoCurrentDirectory, "1"); err != nil {
 		panic("dllpath: " + err.Error())
 	}

@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 )
 
-// leaveOwnFolder is among main's first acts, for every verb: after a double-click the program stands in the folder it lies in, Downloads, and so
-// would every program it starts. It goes to her home folder. Started from a terminal in another folder, it stays there.
+// leaveOwnFolder is among main's first acts, for every verb: the program works in her home folder, not in its own. Started
+// from a terminal in another folder, it stays there.
 func leaveOwnFolder() {
 	exe, err := os.Executable()
 	if err != nil {

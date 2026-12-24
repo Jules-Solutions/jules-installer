@@ -16,7 +16,7 @@ const toolEnv = "JULES_DLLPATH_TOOL"
 func TestToolHelper(t *testing.T) {
 	how, tool, _ := strings.Cut(os.Getenv(toolEnv), " ")
 	if how == "" {
-		t.Skip("a helper process for TestNoProgramFromTheCurrentFolder")
+		t.Skip("a helper process for TestChildrenInheritTheSwitch")
 	}
 	if how == "open" {
 		if err := os.Unsetenv(NoCurrentDirectory); err != nil {
@@ -30,13 +30,11 @@ func TestToolHelper(t *testing.T) {
 	_, _ = os.Stdout.Write(out)
 }
 
-// A tool that npm installed is a .cmd file that calls "node", and cmd.exe looks for that in the current folder first. This
-// program is started in Downloads; a node.exe there is not the one that runs. The control in the same run: by Windows'
-// own rule it is.
-func TestNoProgramFromTheCurrentFolder(t *testing.T) {
+// What a program with this package starts looks in the PATH alone. The control in the same run: without the switch the
+// answer is another one.
+func TestChildrenInheritTheSwitch(t *testing.T) {
 	downloads, tools, bin := t.TempDir(), t.TempDir(), t.TempDir()
-	// Two programs of Windows' own that say different things stand in for node: hostname.exe for hers, whoami.exe, which
-	// prints a backslash, for the one in Downloads.
+	// Two programs of Windows' own that say different things: only whoami.exe prints a backslash.
 	copyFile(t, filepath.Join(system32(t), "hostname.exe"), filepath.Join(bin, "node.exe"))
 	copyFile(t, filepath.Join(system32(t), "whoami.exe"), filepath.Join(downloads, "node.exe"))
 	tool := filepath.Join(tools, "tool.cmd")
@@ -57,7 +55,7 @@ func TestNoProgramFromTheCurrentFolder(t *testing.T) {
 			t.Fatalf("%s: %v: %s", how, err, out)
 		}
 		if strings.Contains(string(out), `\`) != planted {
-			t.Errorf("%s: the node.exe from the current folder ran: %v, want %v: %s", how, !planted, planted, out)
+			t.Errorf("%s: from the PATH: %v, want %v: %s", how, planted, !planted, out)
 		}
 	}
 }
