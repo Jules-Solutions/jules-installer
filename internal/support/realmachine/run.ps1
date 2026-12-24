@@ -439,14 +439,26 @@ Check 'there is nothing left to remove' ($r.Code -eq 0 -and $diff.Count -eq 0 -a
 
 if ($waits) {
     Section 'What the next start does'
-    # Without a restart: the task runs now, again and again until Windows has let go of the profile.
-    for ($i = 1; $i -le 12 -and (Get-TaskFolder $bootFolder); $i++) {
-        Start-ScheduledTask -TaskPath "$bootFolder\" -TaskName $bootName -ErrorAction Ignore
-        Start-Sleep 10
+    # Without a restart: Windows holds the profile's part of the registry until one, so it is taken out by hand here. The
+    # task runs once before that, which must leave all three, and then again.
+    function Invoke-BootTask {
+        Start-ScheduledTask -TaskPath "$bootFolder\" -TaskName $bootName
+        for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 1
+            $t = Get-ScheduledTask -TaskPath "$bootFolder\" -TaskName $bootName -ErrorAction Ignore
+            if (-not $t -or $t.State -ne 'Running') { break }
+        }
+        Start-Sleep 2
     }
+    Invoke-BootTask
+    $s = Get-State
+    Check 'while Windows holds the profile, the task stays for the next start' ($s.bootTask -and $s.bootFolder -and $s.profiles -match [regex]::Escape($supportSid)) $null
+    $said = foreach ($k in "${supportSid}_Classes", $supportSid) { "${k}: " + ((reg.exe unload "HKU\$k" 2>&1 | Out-String).Trim()) }
+    Write-Host "       $($said -join "`n       ")"
+    Invoke-BootTask
     $s = Get-State
     $diff = Compare-State $before $s ($ex | Where-Object { $_ -notin 'bootTask', 'bootFolder', 'profiles' })
-    Check "the profile, the task and its folder are gone, after $($i - 1) runs of the task" ($diff.Count -eq 0) $diff
+    Check 'then the profile, the task and its folder go' ($diff.Count -eq 0) $diff
 }
 
 Section 'The modules'
