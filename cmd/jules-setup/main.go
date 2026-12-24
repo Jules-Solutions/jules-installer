@@ -14,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Jules-Solutions/jules-installer/internal/config"
+	_ "github.com/Jules-Solutions/jules-installer/internal/dllpath" // no DLL from the folder of the download, for every verb
 	"github.com/Jules-Solutions/jules-installer/internal/runner"
 	"github.com/Jules-Solutions/jules-installer/internal/tui"
 	"github.com/Jules-Solutions/jules-installer/internal/update"
@@ -25,6 +26,7 @@ const authURL = "https://auth.jules.solutions"
 func main() {
 	setupConsole(os.Args[1:]) // frees a console Windows opened for the program alone (console.go)
 	leaveWebView2Out(os.Args[1:])
+	leaveOwnFolder()
 	if code, ok := dispatchSubcommand(os.Args[1:], os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}

@@ -58,7 +58,7 @@ func releaseBuildArgs(t *testing.T) []string {
 // with the window's tags and no -H windowsgui, so a terminal waits for it and
 // gets its exit code (TestReleaseBinaryIsWaitedFor builds it with these
 // flags), and ships it in the archive. Its manifest (asInvoker, per-monitor
-// DPI, Common Controls 6) is linked from the objects committed in
+// DPI) is linked from the objects committed in
 // cmd/jules-setup with the elevation work (#13), whose manifest_test pins
 // them to build/windows.
 func TestReleaseConfig(t *testing.T) {

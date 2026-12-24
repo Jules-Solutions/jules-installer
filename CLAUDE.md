@@ -60,6 +60,10 @@ internal/setup/          →  interactive questions, vault download, tier-aware 
 internal/config/         →  config types (incl. Tier, MCPPath, LocalToolsMCP), the platform's addresses
                             (MCPURL, APIURL, AuthURL); MCPURL is written nowhere else in the Go code,
                             file I/O (~/.config/jules/config.toml)
+internal/dllpath/        →  Windows: DLLs come from System32 alone, never from the folder of the download;
+                            importing it is enough, and it must import nothing but syscall. It also sets Windows'
+                            switch against programs from the current folder. The program's manifest stays strict:
+                            no dependentAssembly
 internal/console/        →  Windows: the console a verb needs. The release is a console program, so a shell waits for it;
                             a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets
                             what; useWindow in after.go answers there too whether a start opens the window)
