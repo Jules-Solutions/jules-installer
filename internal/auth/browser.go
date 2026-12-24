@@ -6,12 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
+	"net"
 	"os/exec"
 	"runtime"
 	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/signin"
+	"github.com/Jules-Solutions/jules-installer/pkg/version"
 )
 
 // browserTimeout is how long the installer waits for the sign-in in the browser. A new PC shows Edge's own welcome
@@ -27,7 +28,7 @@ var ErrNotApproved = errors.New("Your account is not approved yet. Try again onc
 //
 // authURL is the base URL of the auth service (e.g. https://auth.jules.solutions).
 func browserFlow(authURL string) (string, error) {
-	c := &signin.Client{AuthURL: authURL, UserAgent: "jules-installer", Page: browserPage}
+	c := &signin.Client{AuthURL: authURL, UserAgent: "jules-installer/" + version.Version, Page: browserPage}
 	f, err := c.Begin()
 	if err != nil {
 		return "", fmt.Errorf("The sign-in could not start on this PC (%w)", err)
@@ -59,7 +60,7 @@ func browserFlow(authURL string) (string, error) {
 // plain turns a refused sign-in into one sentence for the screen. It never holds the code, the verifier or the key:
 // none of them is in an address, and the service's own description is left out.
 func plain(err error) error {
-	var netErr *url.Error
+	var netErr net.Error // not *url.Error: signin takes the address off its errors
 	switch {
 	case errors.Is(err, signin.ErrAccessDenied):
 		return ErrNotApproved

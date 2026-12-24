@@ -1,7 +1,10 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/signin"
+	"github.com/Jules-Solutions/jules-installer/pkg/version"
 )
 
 const (
@@ -28,6 +32,7 @@ type standIn struct {
 	challenge string
 	verifiers []string
 	urls      []string
+	agent     string
 	refuse    func(http.ResponseWriter)
 }
 
@@ -44,6 +49,7 @@ func newStandIn(t *testing.T, refuse func(http.ResponseWriter)) *standIn {
 		var in struct{ Code, Verifier string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		s.verifiers = append(s.verifiers, in.Verifier)
+		s.agent = r.UserAgent()
 		if s.refuse != nil {
 			s.refuse(w)
 			return
@@ -177,6 +183,9 @@ func TestBrowserFlow(t *testing.T) {
 	if len(s.verifiers) != 1 || signin.Challenge(s.verifiers[0]) != s.challenge {
 		t.Errorf("the exchange did not send the challenge's verifier")
 	}
+	if want := "jules-installer/" + version.Version; s.agent != want {
+		t.Errorf("the exchange names itself %q, want %q", s.agent, want)
+	}
 }
 
 // Every refusal reaches the screen as one plain sentence, without the code, the verifier or the key.
@@ -218,5 +227,21 @@ func TestBrowserFlowRefused(t *testing.T) {
 			defer s.mu.Unlock()
 			clean(t, "the error", msg, s)
 		})
+	}
+}
+
+// Every way a network can be missing gives the sentence about the connection, as signin's errors carry it.
+func TestNoNetwork(t *testing.T) {
+	for name, err := range map[string]error{
+		"no name":   &net.DNSError{Err: "no such host", Name: "auth.example.test", IsNotFound: true},
+		"no route":  &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network is unreachable")},
+		"no answer": context.DeadlineExceeded,
+	} {
+		if got := plain(fmt.Errorf("signin: /api/auth/installer/token: %w", err)).Error(); !strings.HasPrefix(got, "Jules.Solutions cannot be reached.") {
+			t.Errorf("%s: the screen says %q", name, got)
+		}
+	}
+	if got := plain(errors.New("anything else")).Error(); strings.Contains(got, "connection") {
+		t.Errorf("another error: the screen says %q", got)
 	}
 }
