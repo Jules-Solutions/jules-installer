@@ -1,0 +1,151 @@
+{
+ "total_count": 3,
+ "jobs": [
+  {
+   "id": 158532260648,
+   "run_id": 51317583999,
+   "html_url": "https://github.com/Jules-Solutions/jules-installer/actions/runs/51317583999/job/158532260648",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-23T11:10:35Z",
+   "completed_at": "2026-12-23T11:10:53Z",
+   "name": "Integration (ubuntu-latest)",
+   "runner_id": 1000010843,
+   "runner_name": "GitHub Actions 1000010843",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run integration tests",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4
+    },
+    {
+     "name": "go vet + test (unit) on an arm64 Mac",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 5
+    },
+    {
+     "name": "Post Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9
+    },
+    {
+     "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 11
+    }
+   ]
+  },
+  {
+   "id": 158532261061,
+   "run_id": 51317583999,
+   "html_url": "https://github.com/Jules-Solutions/jules-installer/actions/runs/51317583999/job/158532261061",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-23T11:10:32Z",
+   "completed_at": "2026-12-23T11:11:59Z",
+   "name": "Integration (windows-latest)",
+   "runner_id": 1000010842,
+   "runner_name": "GitHub Actions 1000010842",
+   "labels": [
+    "windows-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run integration tests",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4
+    },
+    {
+     "name": "go vet + test (unit) on an arm64 Mac",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 5
+    },
+    {
+     "name": "Post Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9
+    },
+    {
+     "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 11
+    }
+   ]
+  },
+  {
+   "id": 158532261095,
+   "run_id": 51317583999,
+   "html_url": "https://github.com/Jules-Solutions/jules-installer/actions/runs/51317583999/job/158532261095",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "started_at": "2026-12-23T11:10:29Z",
+   "completed_at": "2026-12-23T11:25:31Z",
+   "name": "Integration (macos-latest)",
+   "runner_id": 0,
+   "runner_name": "",
+   "labels": [
+    "macos-latest"
+   ],
+   "steps": []
+  }
+ ]
+}

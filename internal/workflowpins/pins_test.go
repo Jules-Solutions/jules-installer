@@ -21,6 +21,8 @@ import (
 var (
 	// `uses:` as a step key (`- uses:`) or a job key (reusable workflow).
 	usesLine = regexp.MustCompile(`^(\s*(?:-\s+)?)uses:\s*(.*)$`)
+	// The key in any other form, in quotes or in braces, is refused.
+	usesKey = regexp.MustCompile(`(?:^|[\s{,"'])uses["']?\s*:`)
 	// owner/repo[/path]@<40 hex>, whitespace, then `# v1.2.3` (anything may
 	// follow the version).
 	pinnedAction = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?@[0-9a-f]{40}\s+#\s*v\d+(?:\.\d+)*\b`)
@@ -51,7 +53,7 @@ func checkUses(value string) string {
 	switch {
 	case v == "":
 		return "empty uses"
-	case strings.HasPrefix(v, "./"):
+	case strings.HasPrefix(v, "./.github/"):
 		return "" // an action or workflow in this repository: read here too
 	case strings.HasPrefix(v, "docker://"):
 		if pinnedDocker.MatchString(v) {
@@ -148,6 +150,9 @@ func pinFaults(srcs []source) (faults []string, seen map[string]int) {
 	for _, s := range srcs {
 		for i, line := range s.lines {
 			m := usesLine.FindStringSubmatch(line)
+			if m == nil && !comment(line) && usesKey.MatchString(line) {
+				faults = append(faults, fmt.Sprintf("%s:%d: write uses: on a line of its own, without quotes: %s", s.name, i+1, strings.TrimSpace(line)))
+			}
 			if m == nil || comment(line) {
 				continue
 			}
@@ -204,6 +209,10 @@ func TestPinFaultsAreFound(t *testing.T) {
 	const at = "@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0"
 	for _, c := range []struct{ name, file, old, new, want string }{
 		{"an action at its tag", "release.yml", "setup-go" + at, "setup-go@v5", "not pinned"},
+		{"an action in braces", "integration.yml", "    steps:\n", "    steps:\n      - {uses: actions/cache@v4}\n", "on a line of its own"},
+		{"an action in braces, not first", "integration.yml", "    steps:\n", "    steps:\n      - {name: x, uses: actions/cache@v4}\n", "on a line of its own"},
+		{"the key in quotes", "integration.yml", "    steps:\n", "    steps:\n      - \"uses\": actions/cache@v4\n", "on a line of its own"},
+		{"an action of ours elsewhere", "integration.yml", "    steps:\n", "    steps:\n      - uses: ./tools/action\n", "not pinned"},
 		{"GoReleaser at latest", "release.yml", `version: "v2.20.6"`, "version: latest", `GoReleaser has the version "latest"`},
 		{"no GoReleaser version", "release.yml", `          version: "v2.20.6"` + "\n", "", `GoReleaser has the version ""`},
 		{"no Go version", "integration.yml", `          go-version: "1.26.12"` + "\n", "", `Go has the version ""`},
@@ -274,6 +283,7 @@ func TestCheckUses(t *testing.T) {
 		"actions/checkout@" + strings.ToUpper(sha) + " # v4",
 		"docker://alpine:3.20",
 		"docker://alpine",
+		"./tools/action", // not read by sources
 		"",
 	}
 	for _, v := range ok {

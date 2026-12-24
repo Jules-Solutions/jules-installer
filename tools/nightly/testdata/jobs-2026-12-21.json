@@ -1,0 +1,182 @@
+{
+ "total_count": 3,
+ "jobs": [
+  {
+   "id": 156741444762,
+   "run_id": 50791158316,
+   "html_url": "https://github.com/Jules-Solutions/jules-installer/actions/runs/50791158316/job/156741444762",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-21T11:31:36Z",
+   "completed_at": "2026-12-21T11:32:40Z",
+   "name": "Integration (windows-latest)",
+   "runner_id": 1000008894,
+   "runner_name": "GitHub Actions 1000008894",
+   "labels": [
+    "windows-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run integration tests",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4
+    },
+    {
+     "name": "Post Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9
+    }
+   ]
+  },
+  {
+   "id": 156741445201,
+   "run_id": 50791158316,
+   "html_url": "https://github.com/Jules-Solutions/jules-installer/actions/runs/50791158316/job/156741445201",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-21T11:31:39Z",
+   "completed_at": "2026-12-21T11:32:00Z",
+   "name": "Integration (ubuntu-latest)",
+   "runner_id": 1000008895,
+   "runner_name": "GitHub Actions 1000008895",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run integration tests",
+     "status": "completed",
+     "conclusion": "failure",
+     "number": 4
+    },
+    {
+     "name": "Post Set up Go",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 7
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9
+    }
+   ]
+  },
+  {
+   "id": 156741445396,
+   "run_id": 50791158316,
+   "html_url": "https://github.com/Jules-Solutions/jules-installer/actions/runs/50791158316/job/156741445396",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-21T11:41:39Z",
+   "completed_at": "2026-12-21T11:42:17Z",
+   "name": "Integration (macos-latest)",
+   "runner_id": 1000008898,
+   "runner_name": "GitHub Actions 1000008898",
+   "labels": [
+    "macos-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run integration tests",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4
+    },
+    {
+     "name": "Post Set up Go",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9
+    }
+   ]
+  }
+ ]
+}
