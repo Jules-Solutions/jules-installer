@@ -1,4 +1,5 @@
-// Package dllpath keeps Windows from loading a DLL out of the folder the program lies in.
+// Package dllpath keeps Windows from loading a DLL out of the folder the program lies in, and from starting a program out
+// of it for a bare name.
 //
 // Windows looks for a DLL that is named without a path in the program's own folder first. The installer runs from
 // Downloads, and its administrator phase is the same file, started again. Whoever can put a file there could have it
@@ -12,6 +13,9 @@
 //   - Of the packages that are ready, Go starts the one whose import path sorts first (cmd/link, inittask.go), and
 //     "github.com/Jules-Solutions" sorts before every library that loads a DLL by its bare name.
 //
-// The tests hold both: program_windows_test.go reads the order from the built program, and watches it load its DLLs, verb
-// by verb and with a real window, beside copies of them.
+// The program's manifest (build/windows/jules-installer.exe.manifest) belongs to it: it stays strict and names no other
+// assembly.
+//
+// The tests hold all of it: program_windows_test.go reads the order from the built program, and watches it load its DLLs,
+// verb by verb and with a real window, beside copies of them and other files.
 package dllpath

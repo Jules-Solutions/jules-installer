@@ -3,6 +3,7 @@
 package elevate
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,6 +193,19 @@ func TestConsoleFindsTheSignedInUser(t *testing.T) {
 	}
 }
 
+// A step of the administrator phase stands in System32, wherever the program was started.
+func TestAStepRunsInSystem32(t *testing.T) {
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	out, code, err := NewSystemEnv().Exec(context.Background(), filepath.Join(sys, "cmd.exe"), []string{"/d", "/c", "cd"}, []string{"SystemRoot=" + filepath.Dir(sys)})
+	if got := strings.TrimSpace(string(out)); err != nil || code != 0 || !strings.EqualFold(got, sys) {
+		t.Errorf("a step stands in %q (exit %d, %v), want %s", got, code, err, sys)
+	}
+}
+
 // Finding 6 of the #10 review: a machine-scope step takes nothing from the environment it was started from but the
 // account facts in winenv.AccountVars; the system folders, PATH, the module path and TEMP are built, not inherited.
 func TestBuildStepEnvTakesNothingFromHerEnvironment(t *testing.T) {
@@ -228,15 +242,16 @@ func TestBuildStepEnvTakesNothingFromHerEnvironment(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"PATH":                 `C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Windows\System32\OpenSSH;C:\Program Files\Jules Solutions`,
-		"PSMODULEPATH":         `C:\Windows\System32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules\`,
-		"SYSTEMROOT":           `C:\Windows`,
-		"COMSPEC":              `C:\Windows\System32\cmd.exe`,
-		"PROGRAMDATA":          `C:\ProgramData`,
-		"TEMP":                 tmp,
-		"TMP":                  tmp,
-		"PATHEXT":              ".COM;.EXE;.BAT;.CMD",
-		"JULES_ENGINE_MACHINE": "1",
+		"PATH":                               `C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Windows\System32\OpenSSH;C:\Program Files\Jules Solutions`,
+		"PSMODULEPATH":                       `C:\Windows\System32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules\`,
+		"SYSTEMROOT":                         `C:\Windows`,
+		"COMSPEC":                            `C:\Windows\System32\cmd.exe`,
+		"PROGRAMDATA":                        `C:\ProgramData`,
+		"TEMP":                               tmp,
+		"TMP":                                tmp,
+		"PATHEXT":                            ".COM;.EXE;.BAT;.CMD",
+		"JULES_ENGINE_MACHINE":               "1",
+		"NODEFAULTCURRENTDIRECTORYINEXEPATH": "1",
 	}
 	for k, v := range want {
 		if vals[k] != v {

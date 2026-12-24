@@ -51,6 +51,8 @@ func KnownFolders() (f Folders, err error) {
 //
 // PSModulePath has Windows' own module folders alone, System32 first. To a value that is the same text as the machine's
 // own, Windows PowerShell adds the account's module folder. The backslash at the end keeps it from ever being the same.
+//
+// NoDefaultCurrentDirectoryInExePath keeps cmd.exe from taking a program out of the current folder for a bare name.
 func (f Folders) Build(environ []string, tmp string, path ...string) []string {
 	win := filepath.Dir(f.System)
 	env := []string{}
@@ -73,7 +75,7 @@ func (f Folders) Build(environ []string, tmp string, path ...string) []string {
 		"CommonProgramFiles="+f.CommonFiles, "ProgramData="+f.ProgramData, "ALLUSERSPROFILE="+f.ProgramData,
 		"PATH="+strings.Join(path, ";"), "PATHEXT=.COM;.EXE;.BAT;.CMD",
 		"PSModulePath="+filepath.Join(f.System, "WindowsPowerShell", "v1.0", "Modules")+";"+filepath.Join(f.ProgramFiles, "WindowsPowerShell", "Modules")+`\`,
-		"TEMP="+tmp, "TMP="+tmp)
+		"TEMP="+tmp, "TMP="+tmp, "NoDefaultCurrentDirectoryInExePath=1")
 }
 
 // tempSDDL: a program's temporary folder belongs to the Administrators, and only they and SYSTEM open it.

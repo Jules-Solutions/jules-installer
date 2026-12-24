@@ -14,7 +14,12 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Jules-Solutions/jules-installer/internal/dllpath/planted"
 )
+
+// onGitHub: this is GitHub's machine, which is thrown away afterwards.
+var onGitHub = os.Getenv("GITHUB_ACTIONS") == "true"
 
 // program builds the release's Windows program into a folder of its own.
 func program(t *testing.T) (exe, dir string) {
@@ -67,13 +72,12 @@ func TestStartsBeforeTheLibraries(t *testing.T) {
 
 // No verb of the program loads a DLL from the folder it lies in: not its libraries' start code, not the administrator
 // phase, and not the window with a real WebView2. Beside it lies Windows' own copy of every DLL that the program's file
-// names and of every one that a run without them loaded from System32.
+// names and of every one that a run without them loaded from System32, and the files of planted.Files.
 //
 // Built as the release is (gui.WindowBuildTags). On GitHub's machine, which is thrown away, the two verbs that open a
 // window run as well, and the administrator phase with two real steps; elsewhere it is refused for want of rights.
 func TestNoVerbLoadsADLLBesideTheProgram(t *testing.T) {
 	exe, dir := program(t)
-	onGitHub := os.Getenv("GITHUB_ACTIONS") == "true"
 	steps := "[]"
 	if onGitHub {
 		steps = `[{"step":"00","args":{}},{"step":"10","args":{}}]`
@@ -103,16 +107,19 @@ func TestNoVerbLoadsADLLBesideTheProgram(t *testing.T) {
 		{"the window", []string{"--window"}, true},
 		{"the support window", []string{"gate", "window"}, true},
 	}
-	names := append(dllNames(t, exe), "uxtheme.dll", "dwmapi.dll", "comctl32.dll", "gdiplus.dll")
-	for _, planted := range []bool{false, true} {
-		if planted {
+	names := append(dllNames(t, exe), "uxtheme.dll", "dwmapi.dll", "comctl32.dll", "gdiplus.dll", notWindows)
+	for _, beside := range []bool{false, true} {
+		if beside {
 			slices.Sort(names)
 			names = plant(t, dir, slices.Compact(names))
-			t.Logf("%d DLLs beside the program: %s", len(names), strings.Join(names, " "))
+			t.Logf("%d DLLs beside the program, those of Windows: %s", len(names), strings.Join(ofWindows(t, names), " "))
 			if !slices.Contains(names, "uxtheme.dll") || !slices.Contains(names, "dwmapi.dll") {
 				t.Fatal("the two DLLs that Wails is known to load by their bare names are not planted")
 			}
 			system32Alone(t, dir) // in this very folder the watching sees a planted DLL when one is loaded
+			if err := planted.Files(exe); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for _, v := range verbs {
 			if v.window && !onGitHub {
@@ -134,7 +141,7 @@ func TestNoVerbLoadsADLLBesideTheProgram(t *testing.T) {
 					names = append(names, filepath.Base(p))
 				}
 			}
-			t.Logf("planted %v, %s: %d DLLs, ended by itself %v, exit %d; %.200s", planted, v.name, len(r.loaded), r.ended, r.exit, r.output)
+			t.Logf("files beside it %v, %s: %d DLLs, ended by itself %v, exit %d; %.200s", beside, v.name, len(r.loaded), r.ended, r.exit, r.output)
 			if got := r.beside(t, dir); len(got) > 0 {
 				t.Errorf("%s loads %s from the folder of the download", v.name, strings.Join(got, ", "))
 			}
@@ -150,6 +157,80 @@ func TestNoVerbLoadsADLLBesideTheProgram(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The program itself, double-clicked in Downloads: the terminal installer asks for the tools on this PC, among them two that
+// npm installed, which call "node". The node.exe beside the program does not run; the one in the PATH does.
+func TestNoToolFromTheFolderOfTheDownload(t *testing.T) {
+	exe, dir := program(t)
+	bin, home := t.TempDir(), t.TempDir()
+	src := filepath.Join(t.TempDir(), "main.go")
+	if err := os.WriteFile(src, []byte(`package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	me, _ := os.Executable()
+	f, err := os.OpenFile(os.Getenv("NODE_RAN"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err == nil {
+		fmt.Fprintln(f, me)
+		f.Close()
+	}
+	fmt.Println("v1.2.3")
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{bin, dir} {
+		if out, err := exec.Command("go", "build", "-o", filepath.Join(to, "node.exe"), src).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	for _, tool := range []string{"claude.cmd", "pnpm.cmd"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("@node\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := filepath.Join(home, ".config", "jules", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("[auth]\napi_key = \"dck_not_a_key\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(home, "ran.txt")
+	cmd := exec.Command(exe, "--yes", "--tier", "2")
+	cmd.Dir = dir
+	cmd.Env = []string{"USERPROFILE=" + home, "LOCALAPPDATA=" + filepath.Join(home, "Local"), "APPDATA=" + filepath.Join(home, "Roaming"), "TEMP=" + home, "TMP=" + home,
+		"SystemRoot=" + os.Getenv("SystemRoot"), "ComSpec=" + filepath.Join(system32(t), "cmd.exe"), "PATHEXT=.COM;.EXE;.BAT;.CMD", "PATH=" + bin + ";" + system32(t),
+		"JULES_NO_UPDATE=1", "HTTPS_PROXY=http://127.0.0.1:9", "HTTP_PROXY=http://127.0.0.1:9", "NODE_RAN=" + ran} // it reaches no server
+	out, err := cmd.CombinedOutput()
+	if !strings.Contains(string(out), "Audit:") {
+		t.Fatalf("the program did not ask for the tools: %v: %s", err, out)
+	}
+	b, err := os.ReadFile(ran)
+	if err != nil {
+		t.Fatalf("no node.exe ran: %v: %s", err, out)
+	}
+	t.Logf("these ran:\n%s", b)
+	// node itself, and through pnpm; through claude.cmd only on a PC that has no claude.exe of its own, as GitHub's
+	if n := strings.Count(string(b), "\n"); n < 2 || onGitHub && n < 3 {
+		t.Errorf("a node.exe ran %d times", n)
+	}
+	if beside := strings.ToLower(filepath.Base(dir) + `\node.exe`); strings.Contains(strings.ToLower(string(b)), beside) {
+		t.Errorf("the node.exe from the folder of the download ran: %s", b)
+	}
+}
+
+// ofWindows are the names among them that Windows has.
+func ofWindows(t *testing.T, names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(n string) bool {
+		_, err := os.Stat(filepath.Join(system32(t), n))
+		return err != nil
+	})
 }
 
 // ownAsAdministrators makes this process's programs own what they create as the Administrators group does, which is what

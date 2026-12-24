@@ -2,6 +2,7 @@ package dllpath
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,12 +17,19 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/tc-hib/winres"
 	"golang.org/x/sys/windows"
+
+	"github.com/Jules-Solutions/jules-installer/internal/dllpath/planted"
 )
 
-// helperEnv makes this test binary load one DLL by its bare name and end (TestHelper): "own" as a program with this
-// package does it, "open" with Windows' own search order set back.
+// helperEnv makes this test binary load two DLLs by their bare names and end (TestHelper): "own" as a program with this
+// package does it, "open" with Windows' own search order set back. "controls" is "own" with the Common Controls instead.
 const helperEnv = "JULES_DLLPATH_HELPER"
+
+// notWindows is a DLL that Windows does not have: only what lies beside a program can answer to such a name. Wails has
+// this one in code that is not in the program.
+const notWindows = "webview2loader.dll"
 
 func TestHelper(t *testing.T) {
 	how := os.Getenv(helperEnv)
@@ -34,8 +42,17 @@ func TestHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if how == "controls" {
+		if err := syscall.NewLazyDLL("comctl32.dll").Load(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if err := syscall.NewLazyDLL("uxtheme.dll").Load(); err != nil {
 		t.Fatal(err)
+	}
+	if err := syscall.NewLazyDLL(notWindows).Load(); (err == nil) != (how == "open") {
+		t.Fatalf("%s, which Windows does not have: %v", notWindows, err)
 	}
 }
 
@@ -43,20 +60,56 @@ func TestHelper(t *testing.T) {
 // order set back, the very same call takes it, so the watching sees what it is there to see.
 func TestSystem32Alone(t *testing.T) {
 	dir := t.TempDir()
-	plant(t, dir, []string{"uxtheme.dll"})
+	plant(t, dir, []string{"uxtheme.dll", notWindows})
 	system32Alone(t, dir)
 }
 
-// system32Alone runs TestHelper from dir, where a uxtheme.dll lies.
+// system32Alone runs TestHelper from dir, where a uxtheme.dll and a notWindows lie.
 func system32Alone(t *testing.T, dir string) {
 	t.Helper()
 	exe := filepath.Join(dir, "helper.exe")
 	copyFile(t, os.Args[0], exe)
-	for how, want := range map[string][]string{"own": nil, "open": {"uxtheme.dll"}} {
+	for how, want := range map[string][]string{"own": nil, "open": {"uxtheme.dll", notWindows}} {
 		r := watch(t, exe, []string{"-test.run=^TestHelper$"}, append(os.Environ(), helperEnv+"="+how), 30*time.Second, nil)
 		loads := slices.ContainsFunc(r.loaded, func(p string) bool { return strings.EqualFold(filepath.Base(p), "uxtheme.dll") })
 		if got := r.beside(t, dir); r.exit != 0 || !loads || !slices.Equal(got, want) {
 			t.Errorf("%s: exit %d, from beside the program %q, want %q; loaded %q; output %s", how, r.exit, got, want, r.loaded, r.output)
+		}
+	}
+}
+
+// The control of planted.Files: a program with another manifest than ours is seen loading what lies beside it, one with a
+// strict manifest is not.
+func TestPlantedFiles(t *testing.T) {
+	const asks = `<dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>`
+	for name, c := range map[string]struct {
+		dependency string
+		want       []string
+	}{"another": {asks, []string{"comctl32.dll"}}, "strict": {"", nil}} {
+		exe := filepath.Join(t.TempDir(), "helper.exe")
+		self, err := os.Open(os.Args[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer self.Close()
+		out, err := os.Create(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs := winres.ResourceSet{}
+		if err := rs.Set(winres.RT_MANIFEST, winres.ID(1), winres.LCIDDefault, []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1"><assemblyIdentity type="win32" name="helper" version="1.0.0.0" processorArchitecture="*"/>`+c.dependency+`</assembly>`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(rs.WriteToEXE(out, self), out.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if err := planted.Files(exe); err != nil {
+			t.Fatal(err)
+		}
+		r := watch(t, exe, []string{"-test.run=^TestHelper$"}, append(os.Environ(), helperEnv+"=controls"), 30*time.Second, nil)
+		loads := slices.ContainsFunc(r.loaded, func(p string) bool { return strings.EqualFold(filepath.Base(p), "comctl32.dll") })
+		if got := r.beside(t, filepath.Dir(exe)); r.exit != 0 || !loads || !slices.Equal(got, c.want) {
+			t.Errorf("a manifest, %s: exit %d, from beside the program %q, want %q; loaded %q; output %s", name, r.exit, got, c.want, r.loaded, r.output)
 		}
 	}
 }
@@ -69,7 +122,7 @@ type run struct {
 	output string
 }
 
-// beside names the DLLs that came from dir. Windows says a file's one full path; dir may be given by another name of it,
+// beside names the DLLs that came from dir or a folder in it. Windows says a file's one full path; dir may be given by another name of it,
 // such as C:\Users\RUNNER~1 on GitHub's machines, so it is asked the same way.
 func (r run) beside(t *testing.T, dir string) []string {
 	t.Helper()
@@ -86,7 +139,7 @@ func (r run) beside(t *testing.T, dir string) []string {
 	full := pathOf(h)
 	var out []string
 	for _, p := range r.loaded {
-		if strings.EqualFold(filepath.Dir(p), full) {
+		if len(p) > len(full) && strings.EqualFold(p[:len(full)+1], full+`\`) {
 			out = append(out, strings.ToLower(filepath.Base(p)))
 		}
 	}
@@ -204,15 +257,19 @@ func copyFile(t *testing.T, from, to string) {
 }
 
 // plant puts Windows' own copy of each DLL into dir. Real ones keep the program running whichever it takes, so the only
-// difference is where a DLL comes from. It returns the names planted.
+// difference is where a DLL comes from. A name that Windows does not have gets a copy of version.dll. It returns the names
+// planted.
 func plant(t *testing.T, dir string, names []string) []string {
 	t.Helper()
 	var done []string
 	for _, n := range names {
 		n = strings.ToLower(n)
+		if slices.Contains(done, n) {
+			continue
+		}
 		from := filepath.Join(system32(t), n)
-		if fi, err := os.Stat(from); err != nil || !fi.Mode().IsRegular() || slices.Contains(done, n) {
-			continue // not one of Windows' own
+		if fi, err := os.Stat(from); err != nil || !fi.Mode().IsRegular() {
+			from = filepath.Join(system32(t), "version.dll")
 		}
 		copyFile(t, from, filepath.Join(dir, n))
 		done = append(done, n)
