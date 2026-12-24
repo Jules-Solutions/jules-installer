@@ -5,21 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
-  controls:
-    name: controls ${{ matrix.part }}
-    runs-on: windows-2025
-    timeout-minutes: 60
+  lock:
+    name: elevate on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        os: [windows-latest, windows-2022, windows-2025]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
         with:
           go-version: "1.26.12"
           cache: true
-      - name: each guard taken out once
-        shell: bash
-        env: { CGO_ENABLED: "0", PYTHONUTF8: "1" }
-        run: python tools/try/controls.py ${{ matrix.part }} 8
+      - name: whom a new file belongs to, and the tests of the lock
+        shell: pwsh
+        run: |
+          Set-Content "$env:RUNNER_TEMP\x" x; (Get-Acl "$env:RUNNER_TEMP\x").Owner
+          go test -count=1 -v -run "Lock|Working|OneElevated" ./internal/elevate
