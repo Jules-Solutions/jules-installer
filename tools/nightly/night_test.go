@@ -323,6 +323,24 @@ func TestSomebodyElsesIssue(t *testing.T) {
 	has(t, "ours", f.issues[1].Body, "Red nights in a row: 2,")
 }
 
+// A person closed the issue, and the same test fails again: that is said, and counted from there.
+func TestClosedByAPerson(t *testing.T) {
+	f := newFake(t)
+	f.logs[21] = failing("TestA")
+	for i := range 3 {
+		if i == 2 {
+			f.issues[0].State = "closed"
+		}
+		if err := f.night(first+int64(i), ended(21, "ubuntu-latest", "failure")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(t, "comments", len(f.said), 1)
+	has(t, "the comment", f.said[0], "- ubuntu-latest: TestA\n")
+	want(t, "the issue", f.issues[0].State, "open")
+	has(t, "the text", f.issues[0].Body, "Red nights in a row: 1, since 23 December 2026.")
+}
+
 // A text whose memory is gone says everything as new, and goes on from there.
 func TestTheMemoryIsGone(t *testing.T) {
 	f := newFake(t)

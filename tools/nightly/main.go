@@ -58,13 +58,13 @@ func tell(g github, run int64, self, assign string, out io.Writer) error {
 		fmt.Fprintln(out, "a new issue")
 		return g.send(http.MethodPost, "/issues", map[string]any{"title": title, "body": text(n, after), "assignees": names(assign)}, nil)
 	}
-	before, known := recall(is.Body)
+	before := recall(is.Body)
 	if !open { // closed after green nights, or by a person: what was red before is over
-		before, known = state{Run: before.Run}, false
+		before = state{Run: before.Run}
 	}
 	after := before.next(n)
 	change := map[string]any{"body": text(n, after), "state": "open"}
-	say := news(before, known, after, n)
+	say := news(before, after, n)
 	switch {
 	case !n.red() && after.Green >= greenToClose:
 		change["state"], change["state_reason"] = "closed", "completed"

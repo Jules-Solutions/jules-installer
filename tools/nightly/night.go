@@ -152,10 +152,13 @@ type state struct {
 
 var remembered = regexp.MustCompile(`<!-- nightly (\{.*\}) -->`)
 
-// recall reads the state out of an issue's text. ok is false when there is none.
-func recall(text string) (s state, ok bool) {
-	m := remembered.FindStringSubmatch(text)
-	return s, m != nil && json.Unmarshal([]byte(m[1]), &s) == nil
+// recall reads the state out of an issue's text. Without one, nothing was red before, and all that fails is new.
+func recall(text string) state {
+	var s state
+	if m := remembered.FindStringSubmatch(text); m == nil || json.Unmarshal([]byte(m[1]), &s) != nil {
+		return state{}
+	}
+	return s
 }
 
 // next is the state after the night. The same run a second time (somebody ran its failed jobs again) is the same night.
@@ -180,14 +183,14 @@ func (s state) next(n night) state {
 }
 
 // news is what has to reach a person after a red night: failures that were not there the night before, and again after
-// every week of red nights. known is false when nothing is known of the night before.
-func news(before state, known bool, after state, n night) string {
+// every week of red nights.
+func news(before, after state, n night) string {
 	if !n.red() {
 		return ""
 	}
 	var fresh []string
 	for _, f := range after.Failures {
-		if !known || !slices.Contains(before.Failures, f) {
+		if !slices.Contains(before.Failures, f) {
 			fresh = append(fresh, "- "+f)
 		}
 	}
