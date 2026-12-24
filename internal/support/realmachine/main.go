@@ -44,6 +44,19 @@ func run(args []string) int {
 		b, _ := json.Marshal(resp)
 		fmt.Println(string(b))
 		return gate.ExitOK
+	case len(args) == 1 && args[0] == "sees": // what her side of the program sees, whoever runs it
+		there, err := support.Installed()
+		seen := struct {
+			There   bool   `json:"there"`
+			Error   string `json:"error"`
+			Working bool   `json:"working"`
+		}{There: there, Working: elevate.Working()}
+		if err != nil {
+			seen.Error = err.Error()
+		}
+		b, _ := json.Marshal(seen)
+		fmt.Println(string(b))
+		return gate.ExitOK
 	case len(args) == 4 && args[0] == "elevated": // elevated <her SID> <her profile folder> <plan>
 		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
 			fmt.Fprintln(os.Stderr, "this program sets up an administrator account and changes the firewall: it runs on a machine hosted by GitHub only")
@@ -56,6 +69,6 @@ func run(args []string) int {
 			Stderr:  os.Stderr,
 		}.Run(context.Background(), args[3])
 	}
-	fmt.Fprintln(os.Stderr, "usage: gate <command> | ask <command> | elevated <SID> <profile> <plan>")
+	fmt.Fprintln(os.Stderr, "usage: gate <command> | ask <command> | sees | elevated <SID> <profile> <plan>")
 	return gate.ExitUsage
 }

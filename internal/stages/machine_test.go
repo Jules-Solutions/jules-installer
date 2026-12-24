@@ -20,6 +20,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
 	"github.com/Jules-Solutions/jules-installer/internal/support"
 )
 
@@ -46,6 +47,27 @@ type fakeElevated struct {
 	plans  []elevate.Plan
 	answer func(p elevate.Plan) (elevate.Result, error)
 	onRun  func()
+	atWork func() bool // an elevated run of an earlier start is at work; nil: none
+	waits  int         // how often a page waited for it
+}
+
+// Settle waits as elevate.Wait does, with atWork for the look at the PC.
+func (f *fakeElevated) Settle(ctx context.Context, waiting func()) error {
+	for told := false; f.atWork != nil && f.atWork(); {
+		if !told {
+			told = true
+			f.mu.Lock()
+			f.waits++
+			f.mu.Unlock()
+			waiting()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return ctx.Err()
 }
 
 func (f *fakeElevated) Run(_ context.Context, p elevate.Plan) (elevate.Result, error) {
@@ -317,6 +339,10 @@ func TestPCKind(t *testing.T) {
 		{"the newest wins", map[string]string{
 			"preflight-20261212-090000.json": `{"AzureAdJoined":"YES"}`,
 			"preflight-20261213-090000.json": `{"AzureAdJoined":"NO","DomainJoined":"NO","mdm":""}`}, support.PCPrivate},
+		// dsregcmd gave no answer, for one or for both: nothing is hidden on what may be a company's PC.
+		{"without the facts", map[string]string{"preflight-20261213-090000.json": `{"mdm":""}`}, support.PCManaged},
+		{"without the domain", map[string]string{"preflight-20261213-090000.json": `{"AzureAdJoined":"NO","mdm":""}`}, support.PCManaged},
+		{"without Entra", map[string]string{"preflight-20261213-090000.json": `{"DomainJoined":"NO","mdm":""}`}, support.PCManaged},
 		{"unreadable", map[string]string{"preflight-20261213-090000.json": `{`}, support.PCManaged},
 	} {
 		dir := t.TempDir()
@@ -445,6 +471,9 @@ func TestProgrammeMachinePart(t *testing.T) {
 	if _, err := p3.Enter(ctx(t), u3); !errors.Is(err, ErrStepFailed) || u3.st.Notes[gui.PageProgramme].Key != noteAdminFehler {
 		t.Errorf("step 20 failed: %v, note %+v", err, u3.st.Notes[gui.PageProgramme])
 	}
+	if !u3.st.Programmes.AdminFailed || !slices.Equal(u3.st.Programmes.Missing, []string{"node"}) {
+		t.Errorf("step 20 failed: the page names %v, failed %v; want node alone, long paths are set", u3.st.Programmes.Missing, u3.st.Programmes.AdminFailed)
+	}
 	if got := o3.takeSupport(); got != supportSetUp {
 		t.Errorf("step 20 failed, the support setup did not: page 9 gets %q", got)
 	}
@@ -556,7 +585,7 @@ func TestSupportStage(t *testing.T) {
 	s, u, _ = supportStage(t, m)
 	s.Outcome.setSupport(supportFailed)
 	if _, err := s.Enter(ctx(t), u); !errors.Is(err, ErrSupportFailed) || u.st.Support.Step != supportFailed ||
-		u.st.Notes[gui.PageFernwartung].Key != noteSupportFailed || len(m.runs()) != 0 {
+		u.st.Notes[gui.PageFernwartung].Key != noteSupportFailedClean || len(m.runs()) != 0 {
 		t.Fatalf("failed on page 5: %v, step %q, note %+v", err, u.st.Support.Step, u.st.Notes[gui.PageFernwartung])
 	}
 	if mark, err := s.Enter(ctx(t), u); err != nil || mark != StageDone || u.st.Support.Step != supportSetUp {
@@ -689,6 +718,8 @@ func TestSupportRemove(t *testing.T) {
 // runs it in one elevated run before her steps 20 and 10, in reverse order of the setup; cancelled, the marks stay.
 func TestUndoMachinePart(t *testing.T) {
 	setup, state := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	there := true
+	setup.SupportThere = func() (bool, error) { return there, nil }
 	markAll := func() {
 		for _, p := range append([]gui.PageID{gui.PageEinverstanden}, AfterConsent...) {
 			if err := setup.Mark(p, StageDone); err != nil {
@@ -704,7 +735,7 @@ func TestUndoMachinePart(t *testing.T) {
 	m := &fakeElevated{onRun: func() { at = len(r.modes()) }}
 	f := &FertigStage{Steps: r, Setup: setup, Machine: m, DataDir: func() (string, error) { return data, nil }}
 	u := newLineUpdater()
-	u.st.Consent.Support = gui.SupportOnRequest
+	u.st.Consent.Support = gui.SupportNone // what she chose in this run does not say what an earlier one left
 	if _, err := f.Act(ctx(t), gui.ActRueckgaengig, "", u); err != nil {
 		t.Fatal(err)
 	}
@@ -716,10 +747,16 @@ func TestUndoMachinePart(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := cat.For(i18n.Sie)
-	rows, _ := u.st.Progress[gui.PageFertig].Rows(v)
+	rows, unknown := u.st.Progress[gui.PageFertig].Rows(v)
+	if len(unknown) != 0 {
+		t.Errorf("the list has no text for %v", unknown)
+	}
 	var labels []string
 	for _, row := range rows {
 		labels = append(labels, row.Label)
+		if len(row.Value) != 1 || strings.Contains(row.Value[0].Text, "eingerichtet") || strings.Contains(row.Value[0].Text, "eingeschaltet") {
+			t.Errorf("the list of what goes says of %s: %+v", row.Label, row.Value)
+		}
 	}
 	for _, id := range []string{rowSupport, "node", rowLongPaths} {
 		name, _ := v.RowLabel(id)
@@ -756,14 +793,57 @@ func TestUndoMachinePart(t *testing.T) {
 	if _, err := f2.Act(ctx(t), gui.ActRueckgaengigJa, "", u2); err != nil {
 		t.Fatal(err)
 	}
-	if u2.st.Undo != "teilweise" || u2.st.Notes[gui.PageFertig].Vars["schritte"] != "support-entfernen, 20, 10" || len(stagesOf(t, state)) != len(AfterConsent)+1 {
-		t.Errorf("cancelled: undo %q, note %+v, stages %v", u2.st.Undo, u2.st.Notes[gui.PageFertig], stagesOf(t, state))
+	if u2.st.Undo != "teilweise" || len(u2.st.UndoFailed) != 3 || len(stagesOf(t, state)) != len(AfterConsent)+1 {
+		t.Errorf("cancelled: undo %q, left %+v, stages %v", u2.st.Undo, u2.st.UndoFailed, stagesOf(t, state))
 	}
-	// No machine record and no support: no elevated run, no admin note.
+	// Machine steps that ran and failed: the page names what is left as the list did, and her own steps 20 and 10, which
+	// went through and left git where it was, are not taken for them. Tailscale went; Node.js did not.
+	for name, c := range map[string]struct {
+		failed []string
+		gone   []string
+		want   []gui.UndoPart
+	}{
+		"the support removal": {[]string{support.RemoveStep}, nil, []gui.UndoPart{{Step: support.RemoveStep, Row: rowSupport}}},
+		"one of two programs": {[]string{planToolchain}, []string{"tailscale"}, []gui.UndoPart{{Step: planToolchain, Row: "node"}}},
+		"all of it": {[]string{support.RemoveStep, planToolchain, planPrepare}, nil, []gui.UndoPart{{Step: support.RemoveStep, Row: rowSupport},
+			{Step: planToolchain, Row: "node"}, {Step: planToolchain, Row: "tailscale"}, {Step: planPrepare, Row: rowLongPaths}}},
+	} {
+		two := t.TempDir()
+		writeMachineRecord(t, two, `{"version":1,"prepare":{"longPathsBefore":0},"toolchainInstalled":["OpenJS.NodeJS.LTS","Tailscale.Tailscale"]}`)
+		mf := &fakeElevated{answer: func(p elevate.Plan) (elevate.Result, error) {
+			res := resultOf(p, c.failed...)
+			for i := range res.Steps {
+				res.Steps[i].Lines = nil
+				if res.Steps[i].Step == planToolchain {
+					for _, id := range c.gone {
+						res.Steps[i].Lines = append(res.Steps[i].Lines, engine.Line{V: 1, Step: planToolchain, Kind: "change", ID: id, TextKey: "engine.20.deinstalliert"})
+					}
+				}
+			}
+			return res, nil
+		}}
+		mine := &fakeRunner{out: map[string][]string{"20uw": {js("20", "plan", "gh", "engine.20.deinstallieren", nil), js("20", "plan", "git", "engine.20.deinstallieren", nil)}, "20u": {js("20", "change", "gh", "engine.20.deinstalliert", nil)}}}
+		ff := &FertigStage{Steps: mine, Setup: setup, Machine: mf, DataDir: func() (string, error) { return two, nil }}
+		uf := newLineUpdater()
+		for _, act := range []string{gui.ActRueckgaengig, gui.ActRueckgaengigJa} {
+			if _, err := ff.Act(ctx(t), act, "", uf); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if uf.st.Undo != "teilweise" || !slices.Equal(uf.st.UndoFailed, c.want) {
+			t.Errorf("%s failed: undo %q, left %+v, want %+v", name, uf.st.Undo, uf.st.UndoFailed, c.want)
+		}
+		if r, err := setupstate.Read(state); err != nil || r.Undo == nil {
+			t.Errorf("%s failed: the undo counts as finished (%v)", name, err)
+		}
+	}
+	// No machine record and no support on this PC, which she did choose: she removed it on page 9, or it was never set up.
+	// No elevated run, no admin note.
+	there = false
 	m3 := &fakeElevated{}
 	f3 := &FertigStage{Steps: &fakeRunner{}, Setup: setup, Machine: m3, DataDir: func() (string, error) { return t.TempDir(), nil }}
 	u3 := newLineUpdater()
-	u3.st.Consent.Support = gui.SupportNone
+	u3.st.Consent.Support = gui.SupportOnRequest
 	if _, err := f3.Act(ctx(t), gui.ActRueckgaengigJa, "", u3); err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +858,7 @@ func TestMachineTextsInCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []i18n.Key{noteAdminFehler, noteSupportFailed, noteSupportRemoveFailed, noteSupportRemoveNo,
+	for _, k := range []i18n.Key{noteAdminFehler, noteAdminWorking, noteAdminBusy, textRemoved, textReset, noteSupportFailed, noteSupportFailedClean, noteSupportRemoveFailed, noteSupportRemoveNo,
 		"programme." + rowSupport + ".name"} {
 		if !cat.Has(k) {
 			t.Errorf("%s is not in the catalog", k)

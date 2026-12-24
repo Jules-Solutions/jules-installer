@@ -30,10 +30,11 @@ type Where struct {
 // Resume reads rec for the running program (installer, as the record names it, and its texts, catalog).
 //
 // A run goes on at the first page whose stage is not finished; without one, at the first whose stage waits for another
-// part. Page 9 counts only when she chose support. The sign-in is finished only once her key is in her 1Password (page
-// 5a, Setup.KeyStored): until then the key was only in memory, closing the window revoked it, and the run goes on there.
+// part. Page 9 counts when she chose support, or when support access is on her PC (supportThere) and the page can offer to
+// remove it. The sign-in is finished only once her key is in her 1Password (page 5a, Setup.KeyStored): until then the key
+// was only in memory, closing the window revoked it, and the run goes on there.
 // Without her consent, with page 4 marked done, there is nothing to go on with.
-func Resume(rec setupstate.Record, installer, catalog string) (Where, error) {
+func Resume(rec setupstate.Record, installer, catalog string, supportThere bool) (Where, error) {
 	if rec.Undo != nil {
 		return Where{Undo: rec.Undo}, nil
 	}
@@ -42,7 +43,7 @@ func Resume(rec setupstate.Record, installer, catalog string) (Where, error) {
 	}
 	w := Where{Last: rec.Stages[string(gui.PageFertig)] == StageDone}
 	for _, p := range append([]gui.PageID{gui.PageAnmelden}, AfterConsent...) {
-		if p == gui.PageFertig || p == gui.PageFernwartung && !supportChosen(rec.Consent.Support) {
+		if p == gui.PageFertig || p == gui.PageFernwartung && !countsSupport(rec, supportThere) {
 			continue
 		}
 		mark := rec.Stages[string(p)]
@@ -65,4 +66,9 @@ func Resume(rec setupstate.Record, installer, catalog string) (Where, error) {
 		w.Page = ""
 	}
 	return w, nil
+}
+
+// countsSupport: page 9 belongs to her run.
+func countsSupport(rec setupstate.Record, supportThere bool) bool {
+	return supportThere || rec.Consent != nil && supportChosen(rec.Consent.Support)
 }

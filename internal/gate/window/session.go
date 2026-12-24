@@ -55,6 +55,13 @@ type RemoveFunc func() (atBoot bool, err error)
 // ErrRemovalDeclined: she cancelled the administrator prompt.
 var ErrRemovalDeclined = errors.New("window: the administrator prompt was cancelled, nothing was removed")
 
+// ErrRemovalBusy: another elevated run of this program is still at work, so
+// the removal did not start.
+var ErrRemovalBusy = errors.New("window: another administrator part is still at work, nothing was removed")
+
+// keyBusy says that, and to try again in a few minutes.
+const keyBusy = "common.admin_belegt"
+
 // Start asks the gate for its state once the window is up. Until the answer
 // the page is busy; the call runs aside, so the window draws at once.
 func (s *Session) Start() { go s.status() }
@@ -151,6 +158,8 @@ func (s *Session) send(after Model, in Intent, before Model) Model {
 			after.Removed, after.AtBoot = true, atBoot
 		case errors.Is(err, ErrRemovalDeclined):
 			after.Declined = true
+		case errors.Is(err, ErrRemovalBusy):
+			after.LastErr = keyBusy
 		default:
 			after.LastErr = gate.ErrKeyInternal
 		}

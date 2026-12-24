@@ -11,6 +11,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/runlog"
 	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
 	"github.com/Jules-Solutions/jules-installer/internal/stages"
+	"github.com/Jules-Solutions/jules-installer/internal/support"
 	"github.com/Jules-Solutions/jules-installer/pkg/version"
 )
 
@@ -115,6 +116,9 @@ func earlierRun(installer, catalog string, logf stages.Logf) *gui.Earlier {
 	return e
 }
 
+// supportInstalled looks whether support access is on her PC; the tests replace it, so none looks at its own machine.
+var supportInstalled = support.Installed
+
 func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
 	path, err := setupstate.Path()
 	if err != nil {
@@ -124,7 +128,11 @@ func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	w, err := stages.Resume(rec, installer, catalog)
+	there, err := supportInstalled()
+	if err != nil { // her choice stands in, as on the pages
+		there = rec.Consent != nil && rec.Consent.Support != setupstate.SupportNone
+	}
+	w, err := stages.Resume(rec, installer, catalog, there)
 	if err != nil {
 		return nil, "", err
 	}
@@ -136,7 +144,7 @@ func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("her profile bundle: %w", err)
 	}
-	e, at := &gui.Earlier{Page: w.Page, Last: w.Last, Undo: w.Undo != nil, Support: setupstate.SupportNone, Profile: disk.Profile}, "?"
+	e, at := &gui.Earlier{Page: w.Page, Last: w.Last, Undo: w.Undo != nil, Support: setupstate.SupportNone, SupportThere: there, Profile: disk.Profile}, "?"
 	if rec.Consent != nil {
 		e.Support, at = rec.Consent.Support, rec.Consent.At
 	}

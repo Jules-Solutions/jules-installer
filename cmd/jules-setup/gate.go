@@ -24,8 +24,11 @@ var (
 // internal/support, in the window's terms.
 func removeSupport() (atBoot bool, err error) {
 	res, err := removeElevated(context.Background())
-	if errors.Is(err, elevate.ErrCancelled) {
+	switch {
+	case errors.Is(err, elevate.ErrCancelled):
 		return false, fmt.Errorf("%w (%v)", window.ErrRemovalDeclined, err)
+	case errors.Is(err, elevate.ErrRunning):
+		return false, fmt.Errorf("%w (%v)", window.ErrRemovalBusy, err)
 	}
 	return support.FinishesAtBoot(res), err
 }

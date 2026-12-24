@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,8 +16,9 @@ import (
 // page builders stay readable. A page with an error is not shown: Build
 // returns the error instead (no English fallback exists).
 type tr struct {
-	v   i18n.View
-	err error
+	v     i18n.View
+	err   error
+	noted bool // the page has drawn its note where it belongs (pageNote)
 }
 
 func (t *tr) s(k i18n.Key, vars map[string]string) string {
@@ -145,12 +147,8 @@ func Build(c *i18n.Catalog, s *State, page PageID, nav pageNav) (ViewModel, erro
 	default:
 		return ViewModel{}, fmt.Errorf("gui: unknown page %q", page)
 	}
-	if note, ok := s.Notes[page]; ok {
-		tone := ToneNote
-		if ph == PhaseFailed || ph == PhaseStopped {
-			tone = ToneStop
-		}
-		vm.Blocks = append(vm.Blocks, Block{Kind: BlockNote, Tone: tone, Spans: Rich(t.text(note))})
+	if !t.noted {
+		pageNote(t, s, page, &vm)
 	}
 	// Navigation: back only before her consent; "Weiter" once the stage is done.
 	if page != PageWillkommen && page != PageEinverstanden && page != PageFertig {
@@ -475,7 +473,24 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 
 func buildProgramme(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("programme.titel")
-	switch s.Programmes.Part {
+	// The admin's part waits: she said no at the prompt, or it did not finish. What the page said of the prompt is over.
+	waits := s.Programmes.AdminCancelled || s.Programmes.AdminFailed
+	part := s.Programmes.Part
+	if waits {
+		part = "wartet"
+	}
+	switch part {
+	case "wartet":
+		names := rowNames(t, s.Programmes.Missing)
+		if len(names) == 0 {
+			names = []string{t.k("programme.admin_teile")}
+		}
+		key := i18n.Key("programme.ohne_admin")
+		if s.Programmes.AdminFailed {
+			pageNote(t, s, PageProgramme, vm)
+			key = "programme.admin_fehlt"
+		}
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, key, map[string]string{"liste": strings.Join(names, ", ")}))
 	case "1p", "":
 		switch s.Programmes.OnePassword {
 		case "installieren":
@@ -506,9 +521,7 @@ func buildProgramme(t *tr, s *State, vm *ViewModel) {
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "programme.fertig", nil))
 	}
 	appendProgress(t, s, PageProgramme, vm)
-	if s.Programmes.AdminCancelled {
-		names := rowNames(t, s.Programmes.Missing)
-		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "programme.ohne_admin", map[string]string{"liste": strings.Join(names, ", ")}))
+	if waits && s.Phases[PageProgramme] != PhaseDone { // once she has gone on, only «Weiter» is left
 		vm.Actions = append(vm.Actions, t.action(ActSpaeter, "programme.spaeter", false))
 	}
 }
@@ -522,6 +535,43 @@ func buildJulesLocal(t *tr, s *State, vm *ViewModel) {
 	if s.Phases[PageJulesLocal] == PhaseDone && s.MCPConnected {
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "jules_local.verbunden", nil))
 	}
+}
+
+// pageNote draws the page's note, the one sentence its stage has set, if it has: at the end of the page, or, called by the
+// page itself, before what follows from it.
+func pageNote(t *tr, s *State, page PageID, vm *ViewModel) {
+	t.noted = true
+	note, ok := s.Notes[page]
+	if !ok {
+		return
+	}
+	tone := ToneNote
+	if ph := s.Phases[page]; ph == PhaseFailed || ph == PhaseStopped {
+		tone = ToneStop
+	}
+	vm.Blocks = append(vm.Blocks, Block{Kind: BlockNote, Tone: tone, Spans: Rich(t.text(note))})
+}
+
+// leftNames names what an undo has left, as its list did, each name once.
+func leftNames(t *tr, parts []UndoPart) []string {
+	var names []string
+	for _, p := range parts {
+		n, ok := "", false
+		if p.Row != "" {
+			n, ok = t.v.RowLabel(p.Row)
+		}
+		switch {
+		case ok:
+		case p.Step != "":
+			n = t.s("rueckgaengig.schritt", map[string]string{"nummer": p.Step})
+		default:
+			n = t.k("programme.admin_teile")
+		}
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	return names
 }
 
 // rowNames are the catalog's names of engine row ids; an id without one goes to the log, never to the page.
@@ -597,7 +647,7 @@ func buildClaude(t *tr, s *State, vm *ViewModel) {
 
 func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fernwartung.titel")
-	removable := true // «Fernwartung entfernen» is offered while something may be set up
+	removable := true // «Fernwartung entfernen» is offered while something is set up
 	switch s.Support.Step {
 	case "nicht_gebaut":
 		// This build cannot set it up: the page says so, and there is nothing set up to remove.
@@ -624,8 +674,17 @@ func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 		removable = false
 	case "eingerichtet":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "fernwartung.eingerichtet", nil))
+	case "abgewaehlt":
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.abgewaehlt", nil))
+	case "von_frueher":
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.von_frueher", nil))
 	case "fehlgeschlagen":
-		// The page's note says what happened (Notes).
+		// One failed part never holds her up: page 10 is the way to the rest.
+		pageNote(t, s, PageFernwartung, vm)
+		if s.Phases[PageFernwartung] == PhaseFailed {
+			vm.Actions = append(vm.Actions, t.action(ActSpaeter, "fernwartung.spaeter_knopf", false))
+		}
+		removable = s.SupportThere
 	case "abgelehnt":
 		// The page's note says what stands in the way (Notes); nothing was set up.
 		removable = false
@@ -661,21 +720,6 @@ func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	}
 }
 
-// supportAbsent: this run left no support on her PC, though she chose it: this build cannot set it up, something on the
-// PC stood in the way, the administrator prompt was cancelled, or she removed it on page 9.
-func supportAbsent(s *State) bool {
-	switch s.Support.Step {
-	case "nicht_gebaut", "abgelehnt", "spaeter", "entfernt":
-		return true
-	}
-	return false
-}
-
-// waits: a part of the setup still waits for Jules or an administrator.
-func waits(s *State) bool {
-	return s.Programmes.Part == "ohne_admin" || s.Programmes.AdminCancelled || supportAbsent(s) && s.Support.Step != "entfernt"
-}
-
 func buildFertig(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fertig.titel")
 	// undone: «Rückgängig machen» runs or has run, now or in an earlier run that did not finish. What the setup left is
@@ -684,12 +728,12 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 	switch {
 	case s.Undo == "fertig":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.fertig", nil))
-	case s.Undo == "laeuft" || s.Undo == "teilweise": // the rows say what is reverted, the page's note what was not
+	case s.Undo == "laeuft" || s.Undo == "teilweise": // the rows say what is reverted, and a note below what was not
 	case undone && s.UndoSince == "":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.offen_ohne_zeit", nil))
 	case undone:
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.offen", map[string]string{"zeit": s.UndoSince}))
-	case waits(s):
+	case s.Fertig.Open:
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text_offen", nil))
 	default:
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text", nil))
@@ -700,7 +744,7 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 	if s.Fertig.Shortcut != "" && !undone {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.starten", map[string]string{"verknuepfung": s.Fertig.Shortcut}))
 	}
-	if s.SupportChosen() && !supportAbsent(s) && !undone { // the Start-menu entry the text names is there
+	if s.Fertig.Help && !undone { // the Start-menu entry the text names is there
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe", nil))
 	} else {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe_ohne_fernwartung", nil))
@@ -723,6 +767,7 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 		stays = append(stays, t.para(BlockText, "rueckgaengig.arbeit_bleibt", map[string]string{"ordner": s.Fertig.Folder}))
 	}
 	if s.Undo == "teilweise" {
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "rueckgaengig.teilweise", map[string]string{"liste": strings.Join(leftNames(t, s.UndoFailed), ", ")}))
 		vm.Blocks = append(vm.Blocks, stays...)
 	}
 	stays = append(stays, t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem}))

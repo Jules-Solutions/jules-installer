@@ -102,6 +102,20 @@ function Get-Gate {
     if ($LASTEXITCODE -eq 0) { $a | ConvertFrom-Json } else { [pscustomobject]@{ state = 'no answer'; error = $a.Trim() } }
 }
 
+# What the program sees when she runs it, an ordinary user of this PC without an administrator's rights: whether support
+# access is there, and whether an elevated run is at work.
+function Get-Hers {
+    $out = Join-Path $hersDir 'sees.txt'
+    $p = Start-Process "$hersDir\realmachine.exe" -ArgumentList 'sees' -Credential $herLogin -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+    if ($p.ExitCode -ne 0) { throw "her program ended with $($p.ExitCode): $(Get-Content "$out.err" -Raw)" }
+    Get-Content $out -Raw | ConvertFrom-Json
+}
+
+function Check-Hers([string]$when, [bool]$there) {
+    $h = Get-Hers
+    Check "${when}: she sees that support access is $(if ($there) { 'there' } else { 'not there' }), and no run at work" ($h.there -eq $there -and -not $h.error -and -not $h.working) ($h | ConvertTo-Json -Compress)
+}
+
 # Runs a command as SYSTEM through a task of this script's own: sshd answers for another account to SYSTEM alone.
 function Invoke-AsSystem([string]$command) {
     $out = Join-Path $work 'as-system.txt'
@@ -133,6 +147,10 @@ $os = Get-CimInstance Win32_OperatingSystem
 $her = 'Änna Müller'
 $pw = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
 $herSid = (New-LocalUser -Name $her -Password $pw).SID.Value
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $her
+$herLogin = [pscredential]::new("$env:COMPUTERNAME\$her", $pw)
+$hersDir = (New-Item -ItemType Directory -Force "$env:SystemDrive\hers-ci").FullName # her program may be read and started from here
+Copy-Item $Exe "$hersDir\realmachine.exe"
 $herProfile = Join-Path $env:SystemDrive 'Users\anna'
 New-Item -ItemType Directory -Force "$herProfile\AppData\Local\JulesSolutions\gate" | Out-Null
 Set-Content "$herProfile\AppData\Local\JulesSolutions\gate\helper.log" 'x'
@@ -225,6 +243,7 @@ Check 'an ordinary user owns %ProgramData%\ssh: refused' ($r.Code -ne 0 -and $r.
 if ($planted) { Remove-Item $sshDir -Recurse -Force } else { $acl.SetOwner([Security.Principal.NTAccount]$keep); Set-Acl $sshDir $acl }
 $diff = Compare-State $before (Get-State)
 Check 'nothing on the PC changed' ($diff.Count -eq 0) $diff
+Check-Hers 'after every refusal' $false
 
 Section 'The setup is killed as soon as the account exists'
 $p = Start-Process $Exe -ArgumentList 'elevated', $herSid, $herProfile, "`"$(New-Plan support $setupArgs)`"" -PassThru -NoNewWindow
@@ -236,6 +255,9 @@ $p.WaitForExit()
 $mid = Get-State
 Check 'the account was there when the setup was killed' $there $null
 Check 'sshd is stopped and cannot start' ($mid.sshd -match '^Stopped, Disabled') $mid.sshd
+$note = Join-Path $ours 'elevated.json'
+Check 'the killed run could not take its note away' (Test-Path $note) (Get-Content $note -Raw -ErrorAction Ignore)
+Check-Hers 'after a setup that was killed' $true
 # The kill can also fall into a write (it did, in run 51066265782) or into ssh-keygen's. What that leaves is put there
 # now, so that the removal meets it whatever the moment of the kill was. Where she had host keys, ssh-keygen never runs.
 $half = @('sshd_config.jules-new', 'jules_support_authorized_keys.jules-new')
@@ -264,10 +286,25 @@ $watch = Start-ThreadJob -ArgumentList $stop {
     }
     [pscustomobject]@{ Tries = $tries; Open = $open; Asking = @($asking | Sort-Object -Unique) }
 }
+# As soon as the setup is at work, a second elevated run asks for a removal: what she would start by closing the window
+# and opening the program again.
+$second = Start-ThreadJob -ArgumentList $Exe, $herSid, $herProfile, (New-Plan support-entfernen @{}), $stop, $herLogin, $hersDir {
+    param($exe, $sid, $herProfile, $plan, $stop, $login, $dir)
+    while (-not (& $exe sees | ConvertFrom-Json).working -and -not (Test-Path $stop)) { Start-Sleep -Milliseconds 50 }
+    $said = & $exe elevated $sid $herProfile $plan 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $null = Start-Process "$dir\realmachine.exe" -ArgumentList 'sees' -Credential $login -WorkingDirectory $dir -Wait -RedirectStandardOutput "$dir\while.txt"
+    [pscustomobject]@{ Code = $code; Said = $said.Trim(); Hers = Get-Content "$dir\while.txt" -Raw | ConvertFrom-Json; FirstRuns = -not (Test-Path $stop) }
+}
 $r = Invoke-Plan support $setupArgs
 New-Item $stop | Out-Null
 $port = $watch | Wait-Job | Receive-Job
 Check 'the setup finishes' ($r.Code -eq 0) $r.Error
+$two = $second | Wait-Job | Receive-Job
+Check 'a second elevated run beside it ends with a code of its own' ($two.FirstRuns -and $two.Code -eq 4) ($two | ConvertTo-Json -Compress)
+Check 'she sees meanwhile that a run is at work' ($two.Hers.working -and -not $two.Hers.error) $null
+Check 'the note of the run is gone with it' (-not (Test-Path $note)) $null
+Check-Hers 'after the setup' $true
 Check "port 22 never answered ($($port.Tries) tries)" ($port.Tries -gt 20 -and $port.Open.Count -eq 0) $port.Open
 $s = Get-State
 $s | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
@@ -355,6 +392,7 @@ if ($atBoot -contains 'engine.support_entfernen.3.beim_neustart') {
 if ($atBoot -contains 'engine.support_entfernen.10.beim_neustart') { $ex += 'capability' }
 $diff = Compare-State $before $s $ex
 Check 'the PC is as before' ($diff.Count -eq 0) $diff
+Check-Hers 'after the removal' $false
 Check 'nothing ran from the task''s name' (-not (Get-ChildItem . -Filter 'injected-by-a-name' -ErrorAction Ignore)) $null
 Check 'no process of jules-support is left' (@(Get-Process -IncludeUserName | Where-Object { $_.UserName -match 'jules-support' }).Count -eq 0) $null
 Check 'her gate folder is gone' (-not (Test-Path "$herProfile\AppData\Local\JulesSolutions\gate")) $null

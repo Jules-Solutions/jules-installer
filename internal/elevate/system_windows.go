@@ -684,8 +684,12 @@ type shellExecuteInfo struct {
 }
 
 // Relaunch starts this program with runas and --elevated <plan>, the one administrator prompt, and waits for it. It
-// returns the elevated phase's exit code, or ErrCancelled when she or the administrator said no.
+// returns the elevated phase's exit code, or ErrCancelled when she or the administrator said no. While another elevated
+// run is at work it returns ErrRunning, without a prompt where it can tell before.
 func Relaunch(ctx context.Context, planPath string) (int, error) {
+	if Working() {
+		return -1, ErrRunning
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return -1, err
@@ -729,7 +733,7 @@ func Relaunch(ctx context.Context, planPath string) (int, error) {
 	if err := windows.GetExitCodeProcess(sei.hProcess, &code); err != nil {
 		return -1, err
 	}
-	return int(code), nil
+	return int(code), exitError(int(code))
 }
 
 // ownSession is the Remote Desktop Services session this process runs in; session 0 (services) has nobody signed in.

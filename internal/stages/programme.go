@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,8 +37,9 @@ type ProgrammeStage struct {
 	ProgramInstalled func() bool
 	Log              Logf
 
-	mu    sync.Mutex
-	later chan struct{} // closed by «Später mit Administrator»
+	mu     sync.Mutex
+	later  chan struct{} // closed by «Später mit Administrator» after a no at the prompt
+	failed []string      // the rows that wait after an admin part that failed: «Später mit Administrator» leaves them
 }
 
 var _ Stage = (*ProgrammeStage)(nil)
@@ -47,6 +49,9 @@ const onePassword = "1password,op"
 
 // Enter implements Stage.
 func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, error) {
+	p.mu.Lock()
+	p.failed = nil
+	p.mu.Unlock()
 	u.Update(func(st *gui.State) {
 		delete(st.Progress, gui.PageProgramme)
 		delete(st.Notes, gui.PageProgramme)
@@ -67,6 +72,13 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 			return "", err
 		}
 		u.Phase(gui.PhaseRunning)
+	}
+	// An elevated run of an earlier start may still install the very programs 5b looks for.
+	if err := awaitAdmin(ctx, p.Machine, gui.PageProgramme, u, p.Log); err != nil {
+		return "", err
+	}
+	if p.Machine != nil {
+		p.Setup.lookForSupport(u) // page 9 belongs to her run when it is there, whatever she chose
 	}
 	// 5b: her programs, as her, no prompt. The rows that wait for the machine scope are what 5c installs.
 	u.Update(func(st *gui.State) { st.Programmes.Part = "user" })
@@ -128,7 +140,7 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 		missing = append(missing, rowSupport)
 	}
 	u.Update(func(st *gui.State) { st.Programmes.Part = "admin" })
-	res, err := p.Machine.Run(ctx, plan)
+	res, err := runElevated(ctx, p.Machine, plan, gui.PageProgramme, u, p.Log)
 	switch {
 	case errors.Is(err, elevate.ErrCancelled):
 		if sup != nil {
@@ -140,10 +152,7 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 		if sup != nil {
 			p.Outcome.setSupport(supportFailed)
 		}
-		u.Update(func(st *gui.State) {
-			st.Programmes.Missing, st.Notes[gui.PageProgramme] = missing, gui.T(noteAdminFehler)
-		})
-		return "", err
+		return "", p.adminFailed(u, missing, err)
 	}
 	showResult(res, u.Line, p.Log)
 	if sup != nil {
@@ -154,8 +163,7 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 		sstep = sup.Step
 	}
 	if failed := failedSteps(plan, res, sstep); len(failed) > 0 {
-		u.Update(func(st *gui.State) { st.Notes[gui.PageProgramme] = gui.T(noteAdminFehler) })
-		return "", fmt.Errorf("%w: the admin part's steps %s", ErrStepFailed, strings.Join(failed, ", "))
+		return "", p.adminFailed(u, stillMissing(machine, failed), fmt.Errorf("%w: the admin part's steps %s", ErrStepFailed, strings.Join(failed, ", ")))
 	}
 	if len(rest) > 0 {
 		u.Update(func(st *gui.State) { st.Programmes.Part, st.Programmes.Missing = "ohne_admin", rest })
@@ -163,6 +171,43 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 	}
 	u.Update(func(st *gui.State) { st.Programmes.Part = "done" })
 	return StageDone, nil
+}
+
+// adminFailed is 5c after an admin part that did not finish, whatever the reason: a policy that forbids the prompt, a run
+// without a result, a program that did not install. The page fails and offers to try again; and because all that is hers
+// alone is done, it offers «Später mit Administrator» as well. Without that way on, one failed part would cost her the
+// workspace and Claude (REQ-GI-005).
+func (p *ProgrammeStage) adminFailed(u PageUpdater, missing []string, err error) error {
+	p.mu.Lock()
+	p.failed = append([]string{}, missing...)
+	p.mu.Unlock()
+	note := noteAdminFehler
+	if errors.Is(err, elevate.ErrRunning) {
+		note = noteAdminBusy
+	}
+	u.Update(func(st *gui.State) {
+		st.Programmes.AdminFailed, st.Programmes.Missing = true, missing
+		st.Notes[gui.PageProgramme] = gui.T(note)
+	})
+	return err
+}
+
+// stillMissing are the rows the failed machine steps were to do, and those no machine step does.
+func stillMissing(rows, failed []string) []string {
+	out := []string{}
+	for _, r := range rows {
+		step := ""
+		switch {
+		case r == rowLongPaths:
+			step = planPrepare
+		case slices.Contains(elevate.MachinePackages, r):
+			step = planToolchain
+		}
+		if step == "" || slices.Contains(failed, step) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // waitLater is 5c after she said no at the prompt (REQ-GI-005): the page names what is missing and waits for
@@ -184,16 +229,27 @@ func (p *ProgrammeStage) waitLater(ctx context.Context, u PageUpdater, missing [
 }
 
 // Act implements Stage: «Später mit Administrator» goes on without the machine part.
-func (p *ProgrammeStage) Act(_ context.Context, action, _ string, _ PageUpdater) (bool, error) {
+func (p *ProgrammeStage) Act(_ context.Context, action, _ string, u PageUpdater) (bool, error) {
 	if action != gui.ActSpaeter {
 		return false, nil
 	}
 	p.mu.Lock()
-	if p.later != nil {
+	defer p.mu.Unlock()
+	switch {
+	case p.later != nil:
 		close(p.later)
 		p.later = nil
+	case p.failed != nil: // the page has failed; now it waits, and she goes on
+		if err := p.Setup.Mark(gui.PageProgramme, StageWaiting); err != nil {
+			return true, err
+		}
+		p.failed = nil
+		u.Update(func(st *gui.State) {
+			st.Programmes.AdminFailed, st.Programmes.AdminCancelled = false, true
+			delete(st.Notes, gui.PageProgramme)
+		})
+		u.Phase(gui.PhaseDone)
 	}
-	p.mu.Unlock()
 	return true, nil
 }
 

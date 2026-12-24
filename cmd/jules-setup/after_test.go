@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -152,6 +153,10 @@ func TestEarlierRun(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", local)
 	t.Setenv(setupstate.EnvOverride, "")
 	resumeBundle(t)
+	there, lookErr := false, error(nil)
+	keep := supportInstalled
+	supportInstalled = func() (bool, error) { return there, lookErr }
+	t.Cleanup(func() { supportInstalled = keep })
 	config := func() gui.RunConfig {
 		t.Helper()
 		cfg, err := windowConfig(exeFile(t), io.Discard)
@@ -229,5 +234,32 @@ func TestEarlierRun(t *testing.T) {
 	d.Key.Stored("op://v/i/f")
 	if e = config().State.Earlier; e == nil || e.Page != gui.PageJulesLocal {
 		t.Errorf("her key is stored: %+v; want page 6", e)
+	}
+	// Support access on her PC brings page 9 into a run in which she chose none; where the PC does not answer, her choice
+	// stands in.
+	for _, c := range []struct {
+		there  bool
+		err    error
+		choice string
+		want   bool
+		page   gui.PageID
+	}{
+		{true, nil, setupstate.SupportNone, true, gui.PageFernwartung},
+		{false, nil, setupstate.SupportNone, false, ""},
+		{false, nil, setupstate.SupportStanding, false, gui.PageFernwartung},
+		{false, errors.New("access denied"), setupstate.SupportStanding, true, gui.PageFernwartung},
+		{false, errors.New("access denied"), setupstate.SupportNone, false, ""},
+	} {
+		there, lookErr = c.there, c.err
+		e = mark(func(r *setupstate.Record) {
+			r.Consent.Support = c.choice
+			for _, p := range stages.AfterConsent {
+				r.Stages[string(p)] = setupstate.StageDone
+			}
+			delete(r.Stages, string(gui.PageFernwartung))
+		})
+		if e == nil || e.SupportThere != c.want || e.Page != c.page || !e.Last {
+			t.Errorf("there %v, %v, she chose %s: %+v; want there %v, page %q", c.there, c.err, c.choice, e, c.want, c.page)
+		}
 	}
 }

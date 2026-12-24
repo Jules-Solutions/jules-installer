@@ -151,6 +151,16 @@ sie = "Das hat nicht geklappt. Versuchen Sie es nochmals oder rufen Sie Jules an
 du = "{ziel} ist gerade nicht erreichbar. Prüf deine Internetverbindung und versuch es nochmals."
 sie = "{ziel} ist gerade nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es nochmals."
 
+# Drafts of t26 part 2 (his read at t52): only one part with an
+# administrator works at a time.
+[common.admin_arbeitet]
+du = "Ein Teil mit Administrator arbeitet noch, von einem früheren Start dieses Programms. Das Programm wartet, bis er fertig ist. Das kann einige Minuten dauern."
+sie = "Ein Teil mit Administrator arbeitet noch, von einem früheren Start dieses Programms. Das Programm wartet, bis er fertig ist. Das kann einige Minuten dauern."
+
+[common.admin_belegt]
+du = "Ein Teil mit Administrator arbeitet noch, von einem früheren Start dieses Programms. Versuch es in ein paar Minuten nochmals."
+sie = "Ein Teil mit Administrator arbeitet noch, von einem früheren Start dieses Programms. Versuchen Sie es bitte in ein paar Minuten nochmals."
+
 [common.protokoll]
 du = "Das Protokoll liegt in {pfad}."
 sie = "Das Protokoll liegt in {pfad}."
@@ -890,6 +900,10 @@ sie = "Ihr Schlüssel für Jules Solutions ist nicht in Ihrem 1Password. Schlies
 du = "Der Teil mit Administrator ist nicht fertig geworden. Im Protokoll steht, woran es lag. Versuch es nochmals, oder ruf Jules an."
 sie = "Der Teil mit Administrator ist nicht fertig geworden. Im Protokoll steht, woran es lag. Versuchen Sie es bitte nochmals, oder rufen Sie Jules an."
 
+[programme.admin_fehlt]
+du = "Es fehlt noch: {liste}. Mit «Später mit Administrator» geht es ohne diesen Teil weiter."
+sie = "Es fehlt noch: {liste}. Mit «Später mit Administrator» geht es ohne diesen Teil weiter."
+
 # Program names, one per id the engine reports (step 20, step 45 and the
 # elevated phase). Names are the same in both variants.
 
@@ -1177,6 +1191,14 @@ sie = "Die Fernwartung kommt mit der nächsten Version dieses Programms. Bis dah
 du = "Du hast dich gegen die Fernwartung entschieden. Auf diesem Laptop ist nichts dafür eingerichtet, und niemand kann sich verbinden."
 sie = "Sie haben sich gegen die Fernwartung entschieden. Auf diesem Computer ist nichts dafür eingerichtet, und niemand kann sich verbinden."
 
+[fernwartung.abgewaehlt]
+du = "Auf diesem Laptop ist noch eine Fernwartung von früher eingerichtet, auch wenn du jetzt «nicht einrichten» gewählt hast. Sie bleibt, wie sie ist, bis du sie entfernst."
+sie = "Auf diesem Computer ist noch eine Fernwartung von früher eingerichtet, auch wenn Sie jetzt «nicht einrichten» gewählt haben. Sie bleibt, wie sie ist, bis Sie sie entfernen."
+
+[fernwartung.von_frueher]
+du = "Die Fernwartung ist von früher eingerichtet und bleibt, wie sie war. Neu eingerichtet ist sie dieses Mal nicht. Frag Jules, ob das nötig ist."
+sie = "Die Fernwartung ist von früher eingerichtet und bleibt, wie sie war. Neu eingerichtet ist sie dieses Mal nicht. Fragen Sie Jules, ob das nötig ist."
+
 [fernwartung.admin]
 du = "Für die Fernwartung fragt Windows jetzt nochmals, ob das Programm Änderungen vornehmen darf. Klick auf «Ja». Bist du kein Administrator, gib Name und Passwort des Administrators ein."
 sie = "Für die Fernwartung fragt Windows jetzt nochmals, ob das Programm Änderungen vornehmen darf. Klicken Sie auf «Ja». Sind Sie kein Administrator, geben Sie Name und Passwort des Administrators ein."
@@ -1188,6 +1210,14 @@ sie = "Die Fernwartung ist eingerichtet und geschlossen. Im Startmenü finden Si
 [fernwartung.fehlgeschlagen]
 du = "Die Fernwartung konnte nicht eingerichtet werden. Im Protokoll steht, woran es lag. Versuch es nochmals, oder entferne mit «Fernwartung entfernen», was schon eingerichtet ist. Geht es wieder nicht, ruf Jules an."
 sie = "Die Fernwartung konnte nicht eingerichtet werden. Im Protokoll steht, woran es lag. Versuchen Sie es nochmals, oder entfernen Sie mit «Fernwartung entfernen», was schon eingerichtet ist. Geht es wieder nicht, rufen Sie Jules an."
+
+[fernwartung.fehlgeschlagen_leer]
+du = "Die Fernwartung konnte nicht eingerichtet werden. Auf diesem Laptop ist nichts davon eingerichtet, und niemand kann sich verbinden. Im Protokoll steht, woran es lag. Versuch es nochmals, oder geh weiter und ruf Jules an."
+sie = "Die Fernwartung konnte nicht eingerichtet werden. Auf diesem Computer ist nichts davon eingerichtet, und niemand kann sich verbinden. Im Protokoll steht, woran es lag. Versuchen Sie es nochmals, oder gehen Sie weiter und rufen Sie Jules an."
+
+[fernwartung.spaeter_knopf]
+du = "Später mit Jules"
+sie = "Später mit Jules"
 
 [fernwartung.spaeter]
 du = "Die Fernwartung ist noch nicht eingerichtet: Dafür braucht Windows einmal die Zustimmung eines Administrators. Ruf Jules an, er richtet sie mit dir ein."
@@ -1338,8 +1368,13 @@ du = "Alles, was dieses Programm eingerichtet hat, ist rückgängig gemacht. Dei
 sie = "Alles, was dieses Programm eingerichtet hat, ist rückgängig gemacht. Ihr Arbeitsbereich bleibt erhalten."
 
 [rueckgaengig.teilweise]
-du = "Nicht alles liess sich rückgängig machen (Schritt {schritte}). Der Rest ist rückgängig gemacht. Ruf Jules an."
-sie = "Nicht alles liess sich rückgängig machen (Schritt {schritte}). Der Rest ist rückgängig gemacht. Rufen Sie Jules an."
+du = "Nicht alles liess sich rückgängig machen. Geblieben ist: {liste}. Der Rest ist rückgängig gemacht. Ruf Jules an."
+sie = "Nicht alles liess sich rückgängig machen. Geblieben ist: {liste}. Der Rest ist rückgängig gemacht. Rufen Sie Jules an."
+
+# In that list, for a part that has no name of its own.
+[rueckgaengig.schritt]
+du = "Schritt {nummer}"
+sie = "Schritt {nummer}"
 
 [rueckgaengig.liste_fehler]
 du = "Das Programm konnte nicht zusammenstellen, was es rückgängig machen würde. Es wurde nichts geändert. Ruf Jules an."
@@ -1604,6 +1639,11 @@ sie = "wird eingeschaltet"
 [engine.10.lange_pfade_eingeschaltet]
 du = "eingeschaltet"
 sie = "eingeschaltet"
+
+# In the undo's list; the window writes it, the step does not.
+[engine.10.lange_pfade_zurueck]
+du = "werden zurückgesetzt"
+sie = "werden zurückgesetzt"
 
 [engine.10.machine_ohne_admin]
 du = "Für diesen Teil braucht es einmal einen Administrator."

@@ -15,6 +15,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/keystore"
 	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
+	"github.com/Jules-Solutions/jules-installer/internal/support"
 )
 
 // Stage is one page's stage after her consent (flow.md pages 5 to 10). Enter runs it and says how the state record
@@ -54,10 +55,44 @@ type Setup struct {
 	// FindKey finds her key's item in 1Password when page 5a did not store it in this run (a resumed run).
 	FindKey func(ctx context.Context) (keystore.Ref, error)
 	State   func() (string, error) // the state record; nil: setupstate.Path
-	Log     Logf
+	// SupportThere looks whether support access is on her PC; nil: support.Installed.
+	SupportThere func() (bool, error)
+	Log          Logf
 
 	mu  sync.Mutex
 	ref keystore.Ref
+}
+
+// lookForSupport asks her PC whether support access is there, whole or in part, and tells the pages. Her choice in this
+// run does not say it: an earlier run may have set it up, and one without an administrator never did. Only where the PC
+// does not answer does her choice stand in.
+func (s *Setup) lookForSupport(u PageUpdater) bool {
+	look := s.SupportThere
+	if look == nil {
+		look = support.Installed
+	}
+	there, err := look()
+	if err != nil {
+		s.Log.printf("fernwartung: whether it is on this PC: %v; going by her choice", err)
+	}
+	u.Update(func(st *gui.State) {
+		if err != nil {
+			there = supportChosen(st.Consent.Support)
+		}
+		st.SupportThere = there
+	})
+	return there
+}
+
+// SupportDeclined writes her «Fernwartung entfernen» into her consent: she chose «nicht einrichten» after all. Without
+// it a later start that comes past page 5, for a part that still waits, would set it up again.
+func (s *Setup) SupportDeclined(u PageUpdater) error {
+	u.Update(func(st *gui.State) { st.Consent.Support = gui.SupportNone })
+	return s.update(func(r *setupstate.Record) {
+		if r.Consent != nil {
+			r.Consent.Support = setupstate.SupportNone
+		}
+	})
 }
 
 // Disk is her bundle on disk: unpacked from memory in a run that signed in, from the earlier run's zip in a
@@ -156,14 +191,13 @@ func (s *Setup) UndoBegins(at time.Time) error {
 	return s.update(func(r *setupstate.Record) { r.Undo = setupstate.NewUndo(at) })
 }
 
-// unfinishedUndo is the undo the record holds the mark of, or nil.
-func (s *Setup) unfinishedUndo() (*setupstate.Undo, error) {
+// record reads the state record.
+func (s *Setup) record() (setupstate.Record, error) {
 	p, err := s.statePath()
 	if err != nil {
-		return nil, err
+		return setupstate.Record{}, err
 	}
-	r, err := setupstate.Read(p)
-	return r.Undo, err
+	return setupstate.Read(p)
 }
 
 // Withdraw takes her consent out of the state record after a full «Rückgängig machen», with page 4's mark, the marks
@@ -172,14 +206,18 @@ func (s *Setup) Withdraw() error {
 	return s.update(func(r *setupstate.Record) {
 		r.Consent, r.Undo = nil, nil
 		delete(r.Stages, string(gui.PageEinverstanden))
+		delete(r.Stages, string(gui.PageFertig))
 		forgetAfterConsent(r)
 	})
 }
 
-// forgetAfterConsent takes out the marks of the stages after page 4.
+// forgetAfterConsent takes out the marks of the stages after page 4, but not page 10's: what an earlier run set up is still
+// there, and that mark keeps «Rückgängig machen» within reach when the new run stops on the way (contracts.md section 5).
 func forgetAfterConsent(r *setupstate.Record) {
 	for _, pg := range AfterConsent {
-		delete(r.Stages, string(pg))
+		if pg != gui.PageFertig {
+			delete(r.Stages, string(pg))
+		}
 	}
 }
 

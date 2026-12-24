@@ -45,6 +45,22 @@ func TestAfterConsentStatesBuild(t *testing.T) {
 				s.Phases[PageFernwartung] = PhaseFailed
 				s.Notes[PageFernwartung] = T("fernwartung.fehlgeschlagen")
 			}},
+			{PageFernwartung, func(s *State) {
+				s.Support.Step = "fehlgeschlagen"
+				s.Phases[PageFernwartung] = PhaseFailed
+				s.Notes[PageFernwartung] = T("fernwartung.fehlgeschlagen_leer")
+			}},
+			{PageFernwartung, func(s *State) { s.Support.Step = "abgewaehlt" }},
+			{PageFernwartung, func(s *State) { s.Support.Step = "von_frueher" }},
+			{PageProgramme, func(s *State) {
+				s.Programmes = Programmes{Part: "admin", AdminFailed: true, Missing: []string{"langpfade", "node"}}
+				s.Phases[PageProgramme] = PhaseFailed
+				s.Notes[PageProgramme] = T("common.admin_belegt")
+			}},
+			{PageProgramme, func(s *State) {
+				s.Phases[PageProgramme] = PhaseRunning
+				s.Notes[PageProgramme] = T("common.admin_arbeitet")
+			}},
 			{PageFernwartung, func(s *State) { s.Support.Step = "entfernen" }},
 			{PageFernwartung, func(s *State) { s.Support.Step = "entfernt" }},
 			{PageFertig, func(s *State) { s.Undo = "liste"; s.UndoAdmin = true; s.Progress[PageFertig] = plan }},
@@ -155,17 +171,35 @@ func TestFernwartungStatesAndRemoval(t *testing.T) {
 	cat := catalog(t)
 	for step, removable := range map[string]bool{
 		"nicht_gebaut": false, "nicht_gewaehlt": false, "admin": false, "spaeter": false, "entfernen": false,
-		"entfernt": false, "abgelehnt": false, "eingerichtet": true, "fehlgeschlagen": true,
+		"entfernt": false, "abgelehnt": false, "eingerichtet": true, "fehlgeschlagen": true, "abgewaehlt": true, "von_frueher": true,
 	} {
 		s := richState(t, i18n.Du)
 		s.Consent.Given = true
-		s.Support.Step = step
+		s.Support.Step, s.SupportThere = step, true
 		vm, err := SceneView(cat, s, PageFernwartung)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if hasAction(vm, ActEntfernen) != removable {
 			t.Errorf("%s: «Fernwartung entfernen» offered %v, want %v", step, !removable, removable)
+		}
+	}
+	// A setup that failed and left nothing has nothing to remove; and whether it left something or not, she can try again
+	// or go on. Once she has gone on, only «Weiter» is left.
+	for _, there := range []bool{true, false} {
+		s := richState(t, i18n.Du)
+		s.Consent.Given = true
+		s.Support.Step, s.SupportThere, s.Phases[PageFernwartung] = "fehlgeschlagen", there, PhaseFailed
+		vm, err := SceneView(cat, s, PageFernwartung)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasAction(vm, ActEntfernen) != there || !hasAction(vm, ActNochmals) || !hasAction(vm, ActSpaeter) || canGoOn(vm) {
+			t.Errorf("failed, a part left %v: %+v", there, vm.Actions)
+		}
+		s.Phases[PageFernwartung] = PhaseDone
+		if vm, err = SceneView(cat, s, PageFernwartung); err != nil || hasAction(vm, ActSpaeter) || hasAction(vm, ActNochmals) || !canGoOn(vm) {
+			t.Errorf("failed, later, a part left %v: %v, %+v", there, err, vm.Actions)
 		}
 	}
 	// Removed: the page names the rest Windows deletes at its next start only when there is one.
@@ -198,6 +232,72 @@ func TestFernwartungStatesAndRemoval(t *testing.T) {
 	}
 }
 
+// canGoOn: «Weiter» is there and can be clicked.
+func canGoOn(vm ViewModel) bool {
+	return slices.ContainsFunc(vm.Actions, func(a Action) bool { return a.ID == ActWeiter && !a.Disabled })
+}
+
+// Page 5 after an administrator's part that did not finish: the page names what is missing, and beside «Nochmals
+// versuchen» is a way on. Once she has taken it, only «Weiter» is left.
+func TestAdminPartFailedHasAWayOn(t *testing.T) {
+	cat := catalog(t)
+	for _, c := range []struct {
+		missing []string
+		want    string
+	}{
+		{[]string{"node", "langpfade"}, "Es fehlt noch: Node.js, Lange Dateipfade."},
+		{nil, "Es fehlt noch: die Einstellungen für den ganzen Laptop."},
+	} {
+		s := richState(t, i18n.Du)
+		s.Consent.Given = true
+		s.Programmes, s.Phases[PageProgramme] = Programmes{Part: "admin", AdminFailed: true, Missing: c.missing}, PhaseFailed
+		s.Notes[PageProgramme] = T("programme.admin_fehler")
+		vm, err := SceneView(cat, s, PageProgramme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// First what happened, once, then what is missing; and nothing any more of a prompt that waits for her «Ja».
+		text, failed := blockText(vm), "Der Teil mit Administrator ist nicht fertig geworden."
+		if i := strings.Index(text, failed); i < 0 || i > strings.Index(text, c.want) || strings.Count(text, failed) != 1 || strings.Contains(text, "Jetzt fragt Windows") {
+			t.Errorf("failed, %v missing: %q", c.missing, text)
+		}
+		if !strings.Contains(blockText(vm), c.want) || !hasAction(vm, ActNochmals) || !hasAction(vm, ActSpaeter) || canGoOn(vm) {
+			t.Errorf("failed, %v missing: %q, %+v", c.missing, blockText(vm), vm.Actions)
+		}
+		s.Programmes.AdminFailed, s.Programmes.AdminCancelled, s.Phases[PageProgramme] = false, true, PhaseDone
+		delete(s.Notes, PageProgramme)
+		if vm, err = SceneView(cat, s, PageProgramme); err != nil || hasAction(vm, ActSpaeter) || hasAction(vm, ActNochmals) || !canGoOn(vm) {
+			t.Errorf("later, %v missing: %v, %+v", c.missing, err, vm.Actions)
+		}
+	}
+	// While the page still waits for her answer to the prompt she cancelled, «Später» is the way on, as before.
+	s := richState(t, i18n.Du)
+	s.Consent.Given = true
+	s.Programmes, s.Phases[PageProgramme] = Programmes{Part: "admin", AdminCancelled: true, Missing: []string{"node"}}, PhaseWaiting
+	if vm, err := SceneView(cat, s, PageProgramme); err != nil || !hasAction(vm, ActSpaeter) || canGoOn(vm) {
+		t.Errorf("cancelled: %v, %+v", err, vm.Actions)
+	}
+}
+
+// What an undo has left is named as its list named it, each name once; a step without a name by its number, the machine
+// part without its record as what it is.
+func TestUndoNamesWhatIsLeft(t *testing.T) {
+	cat := catalog(t)
+	s := richState(t, i18n.Du)
+	s.Consent.Given = true
+	s.Undo, s.UndoOpen = "teilweise", true
+	s.UndoFailed = []UndoPart{{Step: "support-entfernen", Row: "fernwartung"}, {Step: "20", Row: "node"},
+		{Step: "20", Row: "node"}, {Step: "60"}, {}}
+	vm, err := SceneView(cat, s, PageFertig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Geblieben ist: Fernwartung, Node.js, Schritt 60, die Einstellungen für den ganzen Laptop."
+	if !strings.Contains(blockText(vm), want) {
+		t.Errorf("page 10 says %q, want %q", blockText(vm), want)
+	}
+}
+
 // Page 10 says what is true: everything is set up only when no part waits for Jules or an administrator; the Start-menu
 // entry is named only when the support is there; and once she reverts, nothing of what is gone is promised. An undo that
 // has not finished is said with the time it began, and its button is then the page's first.
@@ -212,15 +312,10 @@ func TestFertigSaysWhatIsTrue(t *testing.T) {
 		set  func(s *State)
 		want []string
 	}{
-		{"everything is set up", func(s *State) { s.Support.Step = "eingerichtet" }, []string{"all", "entry", "keep", "revert", "start"}},
-		{"a resumed run on page 10", func(*State) {}, []string{"all", "entry", "keep", "revert", "start"}},
-		{"support not chosen", func(s *State) { s.Consent.Support, s.Support.Step = SupportNone, "nicht_gewaehlt" }, []string{"all", "help", "keep", "revert", "start"}},
-		{"support removed on page 9", func(s *State) { s.Support.Step = "entfernt" }, []string{"all", "help", "keep", "revert", "start"}},
-		{"support refused", func(s *State) { s.Support.Step = "abgelehnt" }, []string{"help", "keep", "open", "revert", "start"}},
-		{"support later, with an administrator", func(s *State) { s.Support.Step = "spaeter" }, []string{"help", "keep", "open", "revert", "start"}},
-		{"support not in this build", func(s *State) { s.Support.Step = "nicht_gebaut" }, []string{"help", "keep", "open", "revert", "start"}},
-		{"the prompt cancelled", func(s *State) { s.Programmes.AdminCancelled = true }, []string{"entry", "keep", "open", "revert", "start"}},
-		{"programs wait for an administrator", func(s *State) { s.Programmes.Part = "ohne_admin" }, []string{"entry", "keep", "open", "revert", "start"}},
+		{"everything is set up", func(*State) {}, []string{"all", "entry", "keep", "revert", "start"}},
+		{"without support", func(s *State) { s.Fertig.Help = false }, []string{"all", "help", "keep", "revert", "start"}},
+		{"a part waits", func(s *State) { s.Fertig.Open = true }, []string{"entry", "keep", "open", "revert", "start"}},
+		{"support waits", func(s *State) { s.Fertig.Open, s.Fertig.Help = true, false }, []string{"help", "keep", "open", "revert", "start"}},
 		{"the undo's list is being made", func(s *State) { s.Undo = "sucht" }, []string{"all", "entry", "keep", "revert", "seeking", "start"}},
 		{"the undo's list", func(s *State) { s.Undo = "liste" }, []string{"all", "entry", "keep", "revert", "start"}},
 		{"the undo runs", func(s *State) { s.Undo = "laeuft"; pending(s) }, []string{"help", "keep"}},
@@ -234,7 +329,7 @@ func TestFertigSaysWhatIsTrue(t *testing.T) {
 	} {
 		s := richState(t, i18n.Du)
 		s.Consent.Given, s.Consent.Support, s.Fertig.Shortcut, s.Fertig.Folder = true, SupportOnRequest, "Beispiel", `C:\Users\anna\Beispiel`
-		s.Programmes, s.Support, s.Undo = Programmes{Part: "done"}, SupportStage{}, ""
+		s.Programmes, s.Support, s.Undo, s.Fertig.Help = Programmes{Part: "done"}, SupportStage{}, "", true
 		c.set(s)
 		vm, err := SceneView(cat, s, PageFertig)
 		if err != nil {

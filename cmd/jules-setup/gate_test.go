@@ -59,20 +59,22 @@ func TestDispatchSubcommandWindow(t *testing.T) {
 		err      error
 		atBoot   bool
 		declined bool
+		busy     bool
 		ok       bool
 	}{
-		{"done", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "check"}}}, nil, false, false, true},
-		{"a rest at the next boot", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "note", TextKey: "engine.support_entfernen.3.beim_neustart"}}}, nil, true, false, true},
-		{"cancelled", failed, elevate.ErrCancelled, false, true, false},
-		{"failed", failed, broken, false, false, false},
+		{"done", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "check"}}}, nil, false, false, false, true},
+		{"a rest at the next boot", elevate.StepResult{Lines: []engine.Line{{Kind: "change"}, {Kind: "note", TextKey: "engine.support_entfernen.3.beim_neustart"}}}, nil, true, false, false, true},
+		{"cancelled", failed, elevate.ErrCancelled, false, true, false, false},
+		{"another run is at work", failed, elevate.ErrRunning, false, false, true, false},
+		{"failed", failed, broken, false, false, false, false},
 	} {
 		calls := 0
 		removeElevated = func(context.Context) (elevate.StepResult, error) { calls++; return c.res, c.err }
 		atBoot, err := remove()
-		if calls != 1 || atBoot != c.atBoot || (err == nil) != c.ok || errors.Is(err, window.ErrRemovalDeclined) != c.declined {
+		if calls != 1 || atBoot != c.atBoot || (err == nil) != c.ok || errors.Is(err, window.ErrRemovalDeclined) != c.declined || errors.Is(err, window.ErrRemovalBusy) != c.busy {
 			t.Errorf("%s: calls %d at boot %t err %v", c.name, calls, atBoot, err)
 		}
-		if c.err != nil && !c.declined && !errors.Is(err, c.err) {
+		if c.err != nil && !c.declined && !c.busy && !errors.Is(err, c.err) {
 			t.Errorf("%s: the cause is lost: %v", c.name, err)
 		}
 	}

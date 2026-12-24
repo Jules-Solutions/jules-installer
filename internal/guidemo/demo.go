@@ -134,7 +134,7 @@ func Scene(page gui.PageID, addr i18n.Address) *gui.State {
 	case gui.PageFertig:
 		s.Consent.Given = true
 		done(gui.Pages...)
-		s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + p.Name + `\Beispiel.Life`, Shortcut: "Beispiel.Life", LogPath: `%LOCALAPPDATA%\JulesSolutions\installer\log-20261130-2142.txt`, CanDelete: true}
+		s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + p.Name + `\Beispiel.Life`, Shortcut: "Beispiel.Life", LogPath: `%LOCALAPPDATA%\JulesSolutions\installer\log-20261130-2142.txt`, CanDelete: true, Help: s.SupportChosen()}
 	}
 	return s
 }
@@ -260,7 +260,7 @@ func (d *Driver) Enter(ctx context.Context, page gui.PageID, u *gui.Updater) err
 	case gui.PageFertig:
 		u.Update(func(s *gui.State) {
 			name := strings.TrimSpace(s.Name)
-			s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + name + `\Beispiel.Life`, Shortcut: "Beispiel.Life", CanDelete: true}
+			s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + name + `\Beispiel.Life`, Shortcut: "Beispiel.Life", CanDelete: true, Help: s.SupportChosen()}
 		})
 	}
 	return nil

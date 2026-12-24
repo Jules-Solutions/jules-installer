@@ -29,6 +29,53 @@ type Elevated interface {
 	// the run left no result of its own; ErrPlanRefused, with the result, when the plan was refused before its first
 	// step.
 	Run(ctx context.Context, p elevate.Plan) (elevate.Result, error)
+	// Settle returns once no elevated run is at work any more: closing her window does not end one, so an earlier
+	// start's may go on. It calls waiting once if it has to wait. What the stages read of the PC before that is on its
+	// way to being something else.
+	Settle(ctx context.Context, waiting func()) error
+}
+
+// An elevated run of an earlier start is still at work: the page waits for it, or it has given up waiting.
+const (
+	noteAdminWorking = i18n.Key("common.admin_arbeitet")
+	noteAdminBusy    = i18n.Key("common.admin_belegt")
+)
+
+// awaitAdmin waits for an earlier start's elevated run, and the page says so meanwhile. m may be nil.
+func awaitAdmin(ctx context.Context, m Elevated, page gui.PageID, u PageUpdater, log Logf) error {
+	_, err := awaitedAdmin(ctx, m, page, u, log)
+	return err
+}
+
+// runElevated is m.Run for a page: when another elevated run turns out to be at work, it waits for that one and tries
+// once more. Where there is nothing to wait for it does not try again: that would only be a second prompt.
+func runElevated(ctx context.Context, m Elevated, p elevate.Plan, page gui.PageID, u PageUpdater, log Logf) (elevate.Result, error) {
+	res, err := m.Run(ctx, p)
+	if !errors.Is(err, elevate.ErrRunning) {
+		return res, err
+	}
+	waited, werr := awaitedAdmin(ctx, m, page, u, log)
+	if werr != nil || !waited {
+		return res, errors.Join(err, werr)
+	}
+	return m.Run(ctx, p)
+}
+
+// awaitedAdmin is awaitAdmin, and reports whether it had to wait.
+func awaitedAdmin(ctx context.Context, m Elevated, page gui.PageID, u PageUpdater, log Logf) (waited bool, err error) {
+	if m == nil {
+		return false, nil
+	}
+	err = m.Settle(ctx, func() {
+		waited = true
+		log.printf("admin part: an earlier run is still at work; waiting for it")
+		u.Update(func(st *gui.State) { st.Notes[page] = gui.T(noteAdminWorking) })
+		u.Phase(gui.PhaseRunning)
+	})
+	if waited {
+		u.Update(func(st *gui.State) { delete(st.Notes, page) })
+	}
+	return waited, err
 }
 
 // ErrNoResult: the elevated phase ended without a result of this run. It did not start, it could not write one, or
@@ -64,10 +111,19 @@ type Relaunch struct {
 	DataDir    func() (string, error)                                  // nil: elevate.DefaultDataDir
 	ReadResult func(dataDir, runID string) (elevate.Result, error)     // nil: elevate.ReadResult
 	Now        func() time.Time                                        // nil: time.Now
+	Wait       func(ctx context.Context, waiting func()) error         // nil: elevate.Wait
 	Log        Logf
 }
 
 var _ Elevated = (*Relaunch)(nil)
+
+// Settle implements Elevated.
+func (r *Relaunch) Settle(ctx context.Context, waiting func()) error {
+	if r.Wait != nil {
+		return r.Wait(ctx, waiting)
+	}
+	return elevate.Wait(ctx, waiting)
+}
 
 // Run implements Elevated.
 func (r *Relaunch) Run(ctx context.Context, p elevate.Plan) (elevate.Result, error) {
@@ -220,6 +276,12 @@ const (
 	supportNotHere = "nicht_gebaut" // this build cannot set it up
 )
 
+// What page 9 says of support access that an earlier run left.
+const (
+	supportUnwanted = "abgewaehlt"  // it is there, and she chose «nicht einrichten»
+	supportEarlier  = "von_frueher" // it is there, as it was: this run did not set it up anew
+)
+
 // MachineOutcome carries what page 5's elevated run did for the support setup to page 9, within one run of the
 // program. Page 9 takes it once: a resumed run, or «Nochmals versuchen» on page 9, has none, and page 9 then runs
 // the support setup in an elevated run of its own.
@@ -343,7 +405,8 @@ func showResult(res elevate.Result, line func(string), log Logf) {
 // pcKind is the support setup's pc argument (support-gate.md, setup 2): support.PCManaged on a PC a company
 // manages, where jules-support stays visible on the sign-in screen, else support.PCPrivate. It reads step 00's
 // newest record in dir (%LOCALAPPDATA%\JulesSolutions) by step 00's own rule: joined to Entra ID or to a domain
-// (dsregcmd), or enrolled with an MDM server. Without a readable record it answers managed: nothing is hidden.
+// (dsregcmd), or enrolled with an MDM server. It is private only when both facts say so: without a readable record, or
+// with one that dsregcmd gave no answer for, it answers managed, and nothing is hidden.
 func pcKind(dir string, read func(string) ([]byte, error), log Logf) string {
 	if read == nil {
 		read = os.ReadFile
@@ -365,12 +428,11 @@ func pcKind(dir string, read func(string) ([]byte, error), log Logf) string {
 		return support.PCManaged
 	}
 	str := func(k string) string { s, _ := facts[k].(string); return s }
-	managed := strings.EqualFold(str("AzureAdJoined"), "YES") || strings.EqualFold(str("DomainJoined"), "YES") ||
-		strings.Contains(strings.ToLower(str("mdm")), "ms dm server")
-	if managed {
-		return support.PCManaged
+	if strings.EqualFold(str("AzureAdJoined"), "NO") && strings.EqualFold(str("DomainJoined"), "NO") &&
+		!strings.Contains(strings.ToLower(str("mdm")), "ms dm server") {
+		return support.PCPrivate
 	}
-	return support.PCPrivate
+	return support.PCManaged
 }
 
 // preflightDir is where step 00 writes its record: %LOCALAPPDATA%\JulesSolutions.
@@ -456,11 +518,11 @@ func readMachineRecord(dataDir string, read func(string) ([]byte, error)) (machi
 }
 
 // machineUndoPlan is the elevated phase's plan for «Rückgängig machen», in reverse order of the setup: the support
-// removal when she chose support, step 20's machine-wide packages and step 10's long paths when the machine record
-// names them. Each entry reverts only what its own record names, so a part never set up is kept as it is.
-func machineUndoPlan(rec machineRecord, supportChosen bool) elevate.Plan {
+// removal when support access is on this PC, step 20's machine-wide packages and step 10's long paths when the machine
+// record names them. Each entry reverts only what its own record names, so a part never set up is kept as it is.
+func machineUndoPlan(rec machineRecord, supportThere bool) elevate.Plan {
 	var p elevate.Plan
-	if supportChosen {
+	if supportThere {
 		p = append(p, elevate.Entry{Step: support.RemoveStep, Args: map[string]string{}})
 	}
 	if len(rec.packages) > 0 {
@@ -476,12 +538,18 @@ func machineUndoPlan(rec machineRecord, supportChosen bool) elevate.Plan {
 // rowSupport is the row of the support setup on the pages' lists.
 const rowSupport = "fernwartung"
 
+// What the undo's list says of the machine's rows. Without a text of its own a planned row reads «wird eingerichtet».
+const (
+	textRemoved = "engine.20.deinstallieren"
+	textReset   = "engine.10.lange_pfade_zurueck"
+)
+
 // machineUndoRows are the rows the «Rückgängig machen» list shows for the machine part: what the machine undo plan
 // would revert, as the engine's -WhatIf pass would name it.
-func machineUndoRows(rec machineRecord, supportChosen bool) []gui.EngineEvent {
+func machineUndoRows(rec machineRecord, supportThere bool) []gui.EngineEvent {
 	var rows []gui.EngineEvent
-	if supportChosen {
-		rows = append(rows, gui.EngineEvent{V: 1, Step: support.RemoveStep, Kind: gui.KindPlan, ID: rowSupport})
+	if supportThere {
+		rows = append(rows, gui.EngineEvent{V: 1, Step: support.RemoveStep, Kind: gui.KindPlan, ID: rowSupport, TextKey: textRemoved})
 	}
 	for _, id := range rec.packages {
 		name := machinePackageNames[id]
@@ -489,10 +557,10 @@ func machineUndoRows(rec machineRecord, supportChosen bool) []gui.EngineEvent {
 			name = id
 		}
 		rows = append(rows, gui.EngineEvent{V: 1, Step: planToolchain, Kind: gui.KindPlan, ID: name,
-			TextKey: "engine.20.deinstallieren", Args: map[string]string{"id": id}})
+			TextKey: textRemoved, Args: map[string]string{"id": id}})
 	}
 	if rec.longPaths {
-		rows = append(rows, gui.EngineEvent{V: 1, Step: planPrepare, Kind: gui.KindPlan, ID: rowLongPaths})
+		rows = append(rows, gui.EngineEvent{V: 1, Step: planPrepare, Kind: gui.KindPlan, ID: rowLongPaths, TextKey: textReset})
 	}
 	return rows
 }
