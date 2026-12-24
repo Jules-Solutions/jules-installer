@@ -13,6 +13,7 @@ import (
 // are held, and removes none that is.
 type fakeFS struct {
 	dirs      map[string]bool
+	hers      string // a folder that not administrators alone may change
 	junctions map[string]string
 	held      map[string]bool
 }
@@ -37,8 +38,8 @@ func (f *fakeFS) JunctionTarget(p string) (string, error) {
 }
 func (f *fakeFS) Hold(p string) (func(), error) {
 	k := strings.ToLower(p)
-	if _, link := f.junctions[k]; link || !f.dirs[k] {
-		return nil, fmt.Errorf("%s is not a plain folder", p)
+	if _, link := f.junctions[k]; link || !f.dirs[k] || k == strings.ToLower(f.hers) {
+		return nil, fmt.Errorf("%s is not a plain folder of the administrators", p)
 	}
 	f.held[k] = true
 	return func() { delete(f.held, k) }, nil
@@ -150,6 +151,15 @@ func TestVaultAliasRefusesWhatIsInTheWay(t *testing.T) {
 	if err := run(linkAbove); err == nil || len(linkAbove.junctions) != 1 {
 		t.Errorf("a link above the link is accepted (%v): %v", err, linkAbove.junctions)
 	}
+	for _, p := range []string{`C:\Users`, `C:\Users\altname`, `C:\Users\altname\a`} {
+		hers := newFakeFS(append(base, `C:\Users\altname`, `C:\Users\altname\a`)...)
+		hers.hers = p
+		n := len(hers.dirs)
+		err := VaultAlias{FS: hers}.Run(context.Background(), map[string]string{"link": `C:\Users\altname\a\b\Vault`, "target": `C:\Users\anna\Vault`}, testContext(), func(engine.Line) {})
+		if err == nil || len(hers.dirs) != n || len(hers.junctions) != 0 || len(hers.held) != 0 {
+			t.Errorf("%s is hers: %v; folders %v, links %v, held %v", p, err, hers.dirs, hers.junctions, hers.held)
+		}
+	}
 	noProfiles := newFakeFS(base[1:]...)
 	if err := run(noProfiles); err == nil || noProfiles.dirs[`c:\users`] {
 		t.Errorf("the profiles folder is made (%v)", err)
@@ -166,6 +176,12 @@ func TestVaultAliasRefusesWhatIsInTheWay(t *testing.T) {
 	linkedTarget.junctions[strings.ToLower(`C:\Users\anna\Vault`)] = `C:\Windows`
 	if err := run(linkedTarget); err == nil {
 		t.Error("a target that is itself a link is accepted")
+	}
+	// undo works only below folders of the administrators, too
+	made := newFakeFS(append(base, `C:\Users\altname`)...)
+	made.junctions[`c:\users\altname\vault`], made.hers = `C:\Users\anna\Vault`, `C:\Users\altname`
+	if err := RemoveVaultAlias(made, `C:\Users\altname\Vault`, []string{`C:\Users\altname`}); err == nil || len(made.junctions) != 1 {
+		t.Errorf("undo in a folder of hers: %v; links %v", err, made.junctions)
 	}
 	// undo never removes a plain folder at the link
 	if err := RemoveVaultAlias(plain, `C:\Users\altname\Vault`, nil); err == nil {

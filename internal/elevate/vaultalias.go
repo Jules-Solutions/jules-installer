@@ -16,9 +16,10 @@ const VaultAliasStep = "vault-alias"
 // VaultAlias makes the absolute path her vault's files were written against resolve on this PC: a directory junction
 // at link that points to target, her clone. The allow-list: link lies under the profiles folder (C:\Users) but in no
 // user's profile folder and not in Public or Default; target lies inside her own profile folder; neither contains
-// the other. At run time target must be an existing folder (not a reparse point) holding a git repository, and an
-// existing link is accepted only when it already is this junction. "Rückgängig machen" removes the junction and the
-// folders this step created for it (RemoveVaultAlias); the change line carries both.
+// the other. At run time target must be an existing folder (not a reparse point) holding a git repository, an
+// existing link is accepted only when it already is this junction, and every folder above the link must be one that
+// administrators alone may change; C:\Users is, and what is made below it takes that over. "Rückgängig machen" removes
+// the junction and the folders this step created for it (RemoveVaultAlias); the change line carries both.
 type VaultAlias struct {
 	FS AliasFS // nil: the real file system (Windows only)
 }
@@ -33,12 +34,13 @@ type AliasFS interface {
 	MakeJunction(link, target string) error
 	// RemoveDir removes an empty folder or a junction (never what a junction points to).
 	RemoveDir(p string) error
-	// Hold opens the folder p itself and refuses a link or a file: until release it stays where it is.
+	// Hold opens the folder p itself. It refuses a link, a file, and a folder that others than administrators may
+	// change. Until release p is neither moved nor deleted.
 	Hold(p string) (release func(), err error)
 }
 
-// held are the folders above a link, held open from the outermost in, so that none of them can be moved or replaced
-// while the step works on what is below them.
+// held are the folders above a link, each looked at and held open from the outermost in, before the step works on what
+// is below it.
 type held struct {
 	fs       AliasFS
 	paths    []string
