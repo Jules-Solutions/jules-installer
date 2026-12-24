@@ -377,6 +377,9 @@ func (r *removeRun) bootTask() error {
 	if err != nil {
 		return err
 	}
+	if err := r.m.PrepareTaskFolder(ProfileTaskFolder); err != nil {
+		return fmt.Errorf("the task folder %s: %w", ProfileTaskFolder, err)
+	}
 	if err := r.m.RegisterTask(ProfileTaskFolder, ProfileTaskName, xml); err != nil {
 		return err
 	}

@@ -194,7 +194,7 @@ func TestProfileTaskXML(t *testing.T) {
 		t.Errorf("task:\n%s", s)
 	}
 	script := decodedCommand(t, s)
-	if !strings.Contains(script, "SID='"+sid+"'") || !strings.Contains(script, "-TaskName '"+ProfileTaskName+"'") {
+	if !strings.Contains(script, "SID='"+sid+"'") || !strings.Contains(script, "GetFolder('"+ProfileTaskFolder+"').DeleteTask('"+ProfileTaskName+"', 0)") {
 		t.Errorf("script:\n%s", script)
 	}
 	for _, bad := range []string{"S-1-5-18", "S-1-5-21-1' ; calc ; '", ""} {

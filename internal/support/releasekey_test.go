@@ -28,10 +28,11 @@ func TestReleaseKeyInThisBuild(t *testing.T) {
 }
 
 // A build without the flag, a developer's or CI's, carries no key and says so. What the setup then does is
-// TestSetupWithoutAKeyChangesNothing.
+// TestSetupWithoutAKeyChangesNothing, which has nothing to say in a build with one: a key written into key.go would
+// reach every build, so this test fails there.
 func TestBuildWithoutTheFlagHasNoKey(t *testing.T) {
 	if PublicKeyED25519 != "" {
-		t.Skip("this build carries a support key")
+		t.Fatal("this build carries a support key: only the release build sets one, from .goreleaser.yaml")
 	}
 	if err := Available(); err != ErrNoSupportKey {
 		t.Fatalf("Available() = %v, want ErrNoSupportKey", err)

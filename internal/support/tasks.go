@@ -10,14 +10,15 @@ import (
 )
 
 // The scheduled tasks. The guard lives in the gate's own folder, so the removal can take every task in it (removal
-// step 8: never a fixed list, a task added later goes too). The profile task of the removal lives outside that folder,
-// because the removal empties the folder before it creates that task.
+// step 8: never a fixed list, a task added later goes too). The profile task of the removal has a folder of its own,
+// because the removal takes the gate's; it takes that folder away itself when it is done. Every folder is made anew for
+// its task, for SYSTEM and the Administrators only (PrepareTaskFolder).
 const (
 	TaskFolder         = gate.GuardTaskFolder
 	SetupTaskFolder    = TaskFolder + " Einrichtung" // setup's own one-shot tasks; empty and gone after each
 	GuardTaskName      = gate.GuardTaskName
 	ProfileTaskName    = "Jules Fernwartung Profil entfernen"
-	ProfileTaskFolder  = `\`
+	ProfileTaskFolder  = TaskFolder + " Neustart"
 	guardEvery         = "PT1M"
 	guardTimeLimit     = "PT1M" // a hung guard never holds back the next run (VM session 2)
 	profileTimeLimit   = "PT5M"
@@ -60,8 +61,8 @@ func GuardTaskXML(exe string) (string, error) {
 }
 
 // ProfileTaskXML is the removal's one-shot boot task (removal step 3): at the next boot, as SYSTEM, it deletes
-// jules-support's profile by SID, then itself once the profile is gone. Its command is inline (no script file at run
-// time), encoded, so no quoting reaches the SID, which must be an account SID.
+// jules-support's profile by SID, then itself and its folder once the profile is gone. Its command is inline (no script
+// file at run time), encoded, so no quoting reaches the SID, which must be an account SID.
 func ProfileTaskXML(powershell, sid string) (string, error) {
 	if err := checkTaskExe(powershell); err != nil {
 		return "", err
@@ -72,8 +73,12 @@ func ProfileTaskXML(powershell, sid string) (string, error) {
 	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 $p = Get-CimInstance Win32_UserProfile -Filter "SID='%s'"
 if ($p) { Remove-CimInstance -InputObject $p }
-if (-not (Get-CimInstance Win32_UserProfile -Filter "SID='%[1]s'")) { Unregister-ScheduledTask -TaskPath '%s' -TaskName '%s' -Confirm:$false }`,
-		sid, ProfileTaskFolder, ProfileTaskName)
+if (-not (Get-CimInstance Win32_UserProfile -Filter "SID='%[1]s'")) {
+  $s = New-Object -ComObject Schedule.Service; $s.Connect()
+  $s.GetFolder('%s').DeleteTask('%s', 0)
+  $s.GetFolder('\').DeleteFolder('%s', 0)
+}`,
+		sid, ProfileTaskFolder, ProfileTaskName, strings.TrimPrefix(ProfileTaskFolder, `\`))
 	t := task{
 		Version: taskSchemaVersion, XMLNS: taskSchemaNS,
 		Info:       info{Description: "Jules Fernwartung: entfernt das Profil des Kontos jules-support beim Neustart, dann sich selbst."},

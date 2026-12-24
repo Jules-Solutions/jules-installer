@@ -614,6 +614,30 @@ func (winAliasFS) RemoveDir(p string) error {
 	return windows.RemoveDirectory(name) // on a junction: the junction, never what it points to
 }
 
+// Hold opens the folder to read it, and shares it with nobody who wants to move or delete it. Windows asks that only of
+// those who opened it to read or write: a look at its attributes alone would hold nothing.
+func (winAliasFS) Hold(p string) (func(), error) {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(h, &info)
+	if a := info.FileAttributes; err == nil && (a&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || a&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+		err = fmt.Errorf("%s is not a plain folder", p)
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return func() { windows.CloseHandle(h) }, nil
+}
+
 // MakeJunction creates the folder link and makes it a mount point (a directory junction) to target, natively: no
 // shell parses the paths.
 func (winAliasFS) MakeJunction(link, target string) error {
