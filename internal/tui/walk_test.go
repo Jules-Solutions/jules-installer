@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/auth"
 	"github.com/Jules-Solutions/jules-installer/internal/config"
 	"github.com/Jules-Solutions/jules-installer/internal/setup"
+	"github.com/Jules-Solutions/jules-installer/internal/signin"
 )
 
 // These tests walk the screens as a user does: the real program in Bubbletea's own loop, its input the bytes a terminal
@@ -33,9 +35,19 @@ const (
 	badKey  = "dck_refused"
 )
 
-// authServer stands for jules-auth: it knows goodKey, and its sign-in page sends the browser back with it.
+// authServer stands for jules-auth: it knows goodKey, its sign-in page sends the browser back with a one-time code, and
+// the code with its verifier buys goodKey.
 func authServer(t *testing.T) *httptest.Server {
+	return authServerTo(t, func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `{"api_key":"`+goodKey+`","user_id":"u"}`)
+	})
+}
+
+// authServerTo is authServer whose exchange of a right code and verifier answers with token.
+func authServerTo(t *testing.T, token func(http.ResponseWriter)) *httptest.Server {
 	t.Helper()
+	var mu sync.Mutex
+	challenges := map[string]string{} // one-time code -> code_challenge
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/auth/api-key/verify", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -51,7 +63,29 @@ func authServer(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("/installer/authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		http.Redirect(w, r, q.Get("redirect_uri")+"?"+url.Values{"state": {q.Get("state")}, "api_key": {goodKey}}.Encode(), http.StatusFound)
+		if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
+			http.Error(w, "no PKCE", http.StatusBadRequest)
+			return
+		}
+		code := fmt.Sprintf("code-%d", time.Now().UnixNano())
+		mu.Lock()
+		challenges[code] = q.Get("code_challenge")
+		mu.Unlock()
+		http.Redirect(w, r, q.Get("redirect_uri")+"?"+url.Values{"state": {q.Get("state")}, "code": {code}}.Encode(), http.StatusFound)
+	})
+	mux.HandleFunc("/api/auth/installer/token", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Code, Verifier string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		mu.Lock()
+		challenge, ok := challenges[in.Code]
+		delete(challenges, in.Code)
+		mu.Unlock()
+		if !ok || signin.Challenge(in.Verifier) != challenge {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		token(w)
 	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
@@ -355,8 +389,9 @@ func TestWalkTheBrowser(t *testing.T) {
 	w.see("Choose Your Install")
 	w.send("2" + enter)
 	w.see("Authenticated successfully", "browser")
-	if u := <-opened; !strings.Contains(u, "/installer/authorize?redirect_uri=http://127.0.0.1:") {
-		t.Errorf("the browser opened %s", u)
+	if u, err := url.Parse(<-opened); err != nil || u.Path != "/installer/authorize" ||
+		!strings.HasPrefix(u.Query().Get("redirect_uri"), "http://127.0.0.1:") || u.Query().Get("code_challenge_method") != "S256" {
+		t.Errorf("the browser opened %v, %v", u, err)
 	}
 	w.send(enter)
 	w.see("Environment Audit", "auto-installed") // the question: a key during the scan is dropped
@@ -367,6 +402,32 @@ func TestWalkTheBrowser(t *testing.T) {
 	w.send("q")
 	w.end()
 	has(t, filepath.Join(home, ".claude.json"), goodKey)
+}
+
+// An account that waits for approval: the screen says so and offers to stop and come back later, at once.
+func TestWalkNotApprovedYet(t *testing.T) {
+	home := newHome(t)
+	swap(t, &auth.OpenURL, func(u string) error {
+		go func() {
+			if resp, err := http.Get(u); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	})
+	w := start(t, home, authServerTo(t, func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"access_denied","error_description":"not approved"}`)
+	}).URL)
+	w.send(enter)
+	w.see("Choose Your Install")
+	w.send("2" + enter)
+	w.see("Your account is not approved yet", "run the installer again later")
+	w.send("q")
+	w.end()
+	if cfg := w.config(); cfg.Auth.APIKey != "" {
+		t.Error("a key was saved")
+	}
 }
 
 // A refused key and a PC without a network: the reason, and the field for another try. Each try starts empty.

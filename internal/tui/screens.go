@@ -225,6 +225,12 @@ func renderAuth(m Model) string {
 	case authStateBrowser:
 		if m.authErrMsg != "" {
 			sb.WriteString(wrapped("  "+errorStyle.Render("✗"), m.authErrMsg, bodyStyle, m.width, 6))
+			if m.authLater {
+				sb.WriteString("\n  " + mutedStyle.Render("Press ") + highlightStyle.Render("q") +
+					mutedStyle.Render(" to stop now and run the installer again later, or ") +
+					highlightStyle.Render("b") + mutedStyle.Render(" to try again."))
+				break
+			}
 			sb.WriteString("\n  " + mutedStyle.Render("Press ") + highlightStyle.Render("b") + mutedStyle.Render(" to open the browser again, or ") +
 				highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
 			break
@@ -236,6 +242,8 @@ func renderAuth(m Model) string {
 		sb.WriteString("\n\n")
 		sb.WriteString("  " + mutedStyle.Render("If the browser didn't open, press ") +
 			highlightStyle.Render("k") + mutedStyle.Render(" to paste a key."))
+		sb.WriteString("\n  " + mutedStyle.Render("If the browser says your account waits for approval, press ") +
+			highlightStyle.Render("q") + mutedStyle.Render(" and run the installer again later."))
 
 	case authStateDevice:
 		sb.WriteString("  " + subtitleStyle.Render("Device Code"))
