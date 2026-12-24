@@ -50,4 +50,8 @@ func TestTheLinkedProgramRunsAsInvoker(t *testing.T) {
 	if !strings.Contains(string(m), `level="asInvoker"`) || strings.Contains(string(m), "requireAdministrator") {
 		t.Fatalf("the linked program's manifest does not say asInvoker:\n%s", m)
 	}
+	// The manifest stays strict: it asks Windows for nothing the program does not need.
+	if strings.Contains(string(m), "dependentAssembly") {
+		t.Errorf("the linked program's manifest asks for another assembly:\n%s", m)
+	}
 }

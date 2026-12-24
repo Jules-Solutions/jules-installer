@@ -564,15 +564,20 @@ func buildStepEnv(environ []string, f winenv.Folders, tmp, installDir string) []
 	return append(f.Build(environ, tmp, installDir), "JULES_ENGINE_MACHINE=1")
 }
 
-// Exec runs a step hidden with exactly env (StepEnv): nothing of the calling process's environment reaches it.
+// Exec runs a step hidden with exactly env (StepEnv), in System32: nothing of the calling process's environment reaches it,
+// and it does not stand in the folder of the download.
 func (systemEnv) Exec(ctx context.Context, exe string, args, env []string) ([]byte, int, error) {
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, -1, err
+	}
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = env
+	cmd.Env, cmd.Dir = env, sys
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	err := cmd.Run()
+	err = cmd.Run()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return out.Bytes(), ee.ExitCode(), nil // a step's exit 1 is its result, not an error of ours
@@ -699,9 +704,17 @@ func Relaunch(ctx context.Context, planPath string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	sys, err := windows.GetSystemDirectory() // the elevated phase does not stand in the folder of the download
+	if err != nil {
+		return -1, err
+	}
+	dir, err := windows.UTF16PtrFromString(sys)
+	if err != nil {
+		return -1, err
+	}
 	// No zone check: the download carries the mark of the web, and the Attachment Manager's warning would be a second
 	// prompt before UAC's. The mark itself stays on the file (page 1 reads it).
-	sei := shellExecuteInfo{fMask: seeMaskNoCloseProcess | seeMaskNoAsync | seeMaskNoZoneChecks, lpVerb: verb, lpFile: file, lpParameters: params}
+	sei := shellExecuteInfo{fMask: seeMaskNoCloseProcess | seeMaskNoAsync | seeMaskNoZoneChecks, lpVerb: verb, lpFile: file, lpParameters: params, lpDirectory: dir}
 	sei.cbSize = uint32(unsafe.Sizeof(sei))
 	if r, _, e := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei))); r == 0 {
 		if errors.Is(e, windows.ERROR_CANCELLED) {
