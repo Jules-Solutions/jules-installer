@@ -439,8 +439,9 @@ Check 'there is nothing left to remove' ($r.Code -eq 0 -and $diff.Count -eq 0 -a
 
 if ($waits) {
     Section 'What the next start does'
-    # Without a restart: Windows holds the profile's part of the registry until one, so it is taken out by hand here. The
-    # task runs once before that, which must leave all three, and then again.
+    # Without a restart: Windows holds the profile of jules-support until one and lets nobody take it out. So the task runs
+    # once as it is, which must leave all three, and then for another account, whose profile Windows has let go of: the
+    # same task with that account's SID in it.
     function Invoke-BootTask {
         Start-ScheduledTask -TaskPath "$bootFolder\" -TaskName $bootName
         for ($i = 0; $i -lt 60; $i++) {
@@ -453,12 +454,23 @@ if ($waits) {
     Invoke-BootTask
     $s = Get-State
     Check 'while Windows holds the profile, the task stays for the next start' ($s.bootTask -and $s.bootFolder -and $s.profiles -match [regex]::Escape($supportSid)) $null
-    $said = foreach ($k in "${supportSid}_Classes", $supportSid) { "${k}: " + ((reg.exe unload "HKU\$k" 2>&1 | Out-String).Trim()) }
-    Write-Host "       $($said -join "`n       ")"
+    $otherSid = (New-LocalUser -Name 'ci-other' -Password $pw).SID.Value
+    $null = Start-Process "$env:SystemRoot\System32\whoami.exe" -Credential ([pscredential]::new("$env:COMPUTERNAME\ci-other", $pw)) -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput (Join-Path $hersDir 'other.txt')
+    $its = { Get-CimInstance Win32_UserProfile -Filter "SID='$otherSid'" }
+    for ($i = 0; $i -lt 60 -and (& $its).Loaded; $i++) { Start-Sleep 1 }
+    Check 'the other account has a profile, and Windows has let go of it' ((& $its) -and -not (& $its).Loaded) (& $its | Select-Object LocalPath, Loaded | ConvertTo-Json -Compress)
+    $boot = Get-TaskFolder $bootFolder
+    $xml = $boot.GetTask($bootName).Xml
+    $code = [regex]::Match($xml, '-EncodedCommand ([A-Za-z0-9+/=]+)').Groups[1].Value
+    $script = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($code))
+    $itsCode = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script.Replace($supportSid, $otherSid)))
+    if (-not $code -or $itsCode -ceq $code) { throw "the task's command does not name ${supportSid}: $script" }
+    $null = $boot.RegisterTask($bootName, $xml.Replace($code, $itsCode), 4, 'S-1-5-18', $null, 5)
     Invoke-BootTask
+    Remove-LocalUser -Name 'ci-other'
     $s = Get-State
-    $diff = Compare-State $before $s ($ex | Where-Object { $_ -notin 'bootTask', 'bootFolder', 'profiles' })
-    Check 'then the profile, the task and its folder go' ($diff.Count -eq 0) $diff
+    $diff = Compare-State $before $s ($ex | Where-Object { $_ -notin 'bootTask', 'bootFolder' })
+    Check 'then the profile, the task and its folder go' ($diff.Count -eq 0 -and $s.profiles -notmatch $otherSid) (@($diff) + $s.profiles)
 }
 
 Section 'The modules'
