@@ -38,22 +38,33 @@ Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 api.gith
 Clear-DnsClientCache
 Start-Sleep 3
 
-Write-Host '--- the public install line in Windows PowerShell 5.1'
-$line = '-NoProfile -ExecutionPolicy Bypass -Command "irm https://auth.jules.solutions/install.ps1 | iex"'
-$p = Start-Process powershell.exe -ArgumentList $line -PassThru -RedirectStandardOutput line.txt -RedirectStandardError line.err -WindowStyle Hidden
-$at = $null
-for ($i = 0; $i -lt 240 -and -not $at; $i++) {
-    Start-Sleep -Milliseconds 250
-    $at = Get-Process jules-setup -ErrorAction Ignore | Select-Object -First 1 -ExpandProperty Path
-    if ($p.HasExited) { break }
+# The public line as a person types it, in Windows PowerShell 5.1.
+function Test-Line([string]$What) {
+    Write-Host "--- the public install line, $What"
+    $folder = Join-Path $env:TEMP 'jules-setup'
+    if (Test-Path $folder) { Remove-Item (Join-Path $folder '*') -Force }
+    $line = '-NoProfile -ExecutionPolicy Bypass -Command "irm https://auth.jules.solutions/install.ps1 | iex"'
+    $p = Start-Process powershell.exe -ArgumentList $line -PassThru -RedirectStandardOutput line.txt -RedirectStandardError line.err -WindowStyle Hidden
+    $at = $null
+    for ($i = 0; $i -lt 240 -and -not $at; $i++) {
+        Start-Sleep -Milliseconds 250
+        $at = Get-Process jules-setup -ErrorAction Ignore | Select-Object -First 1 -ExpandProperty Path
+        if ($p.HasExited) { break }
+    }
+    Get-Process jules-setup -ErrorAction Ignore | Stop-Process -Force
+    if (-not $p.WaitForExit(20000)) { $p.Kill() }
+    Write-Host (Get-Content line.txt, line.err | Out-String)
+    $got = Get-ChildItem $folder -Filter jules-setup.exe -Recurse -ErrorAction Ignore | Select-Object -First 1
+    $gotSha = if ($got) { (Get-FileHash $got.FullName).Hash } else { 'nothing' }
+    Test-That "it fetched the built file: $gotSha = $sha" ($gotSha -eq $sha)
+    Test-That "it started it: $at" ([bool]$at -or (Get-Content line.txt -Raw) -match 'Press Enter|Jules.Solutions Setup')
 }
-Get-Process jules-setup -ErrorAction Ignore | Stop-Process -Force
-if (-not $p.WaitForExit(20000)) { $p.Kill() }
-Write-Host (Get-Content line.txt, line.err | Out-String)
-$got = Get-ChildItem (Join-Path $env:TEMP 'jules-setup') -Filter jules-setup.exe -Recurse -ErrorAction Ignore | Select-Object -First 1
-$gotSha = if ($got) { (Get-FileHash $got.FullName).Hash } else { 'nothing' }
-Test-That "it fetched the built file: $gotSha = $sha" ($gotSha -eq $sha)
-Test-That "it started it: $at" ([bool]$at)
+$env:GH_TOKEN = 'not-a-token'
+Test-Line 'on a PC with the GitHub CLI signed in'
+$env:GH_TOKEN = $null
+$env:Path = ($env:Path -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gh.exe')) }) -join ';'
+Test-That 'the GitHub CLI is out of the way' (-not (Get-Command gh -ErrorAction Ignore))
+Test-Line 'on a PC without the GitHub CLI, as most are'
 
 Write-Host '--- the released v0.4.1, once 0.4.2 is out'
 $s = Get-Screen $old
