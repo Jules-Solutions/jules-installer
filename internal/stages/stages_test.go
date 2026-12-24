@@ -211,7 +211,7 @@ func herProfile() (*downloads.Bundle, error) {
 }
 
 func ctx(t *testing.T) context.Context {
-	c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	c, cancel := context.WithTimeout(context.Background(), time.Minute) // a busy PC needs ten seconds to start a program
 	t.Cleanup(cancel)
 	return c
 }

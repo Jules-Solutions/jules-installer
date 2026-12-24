@@ -42,6 +42,7 @@ type Controller struct {
 	notify   func(ViewModel)
 	quit     func()
 	logw     io.Writer
+	resume   bool
 }
 
 // Options configures a Controller.
@@ -49,6 +50,8 @@ type Options struct {
 	Notify func(ViewModel) // called after every change, outside the lock
 	Quit   func()          // closes the window
 	Log    io.Writer       // engine lines that are not ##JS lines, and errors
+	// Resume goes on with her earlier run at once (--resume, contracts.md section 5). Without it page 1 offers it.
+	Resume bool
 }
 
 // NewController starts on page 1.
@@ -64,7 +67,7 @@ func NewController(cat *i18n.Catalog, st *State, drv Driver, o Options) *Control
 		o.Log = io.Discard
 	}
 	return &Controller{cat: cat, st: st, drv: drv, owner: map[PageID]*Updater{}, ctx: ctx, cancel: cancel,
-		notify: o.Notify, quit: o.Quit, logw: o.Log}
+		notify: o.Notify, quit: o.Quit, logw: o.Log, resume: o.Resume}
 }
 
 // visible lists the pages of her run: page 9 only if she chose support.
@@ -122,9 +125,22 @@ func (c *Controller) changed() {
 	c.notify(vm)
 }
 
-// Start enters page 1.
+// Start enters page 1, or goes on with her earlier run (Options.Resume). After an undo that has not finished it is page
+// 10, with or without Resume. Without an earlier run it is page 1: a page after the consent page is never entered before
+// her consent is in the state (REQ-GI-003).
 func (c *Controller) Start() {
-	c.enter(Pages[0])
+	c.mu.Lock()
+	switch e := c.st.Earlier; {
+	case e != nil && e.Undo:
+		c.cur = c.st.goOn(PageFertig)
+	case c.resume && e.goesOn():
+		c.cur = c.st.goOn(e.Page)
+	case c.resume && e != nil && e.Last:
+		c.cur = c.st.goOn(PageFertig)
+	}
+	page := Pages[c.cur]
+	c.mu.Unlock()
+	c.enter(page)
 	c.changed()
 }
 
@@ -139,7 +155,24 @@ func (c *Controller) Act(id, value string) error {
 			c.mu.Unlock()
 			return ErrNotYet
 		}
+		c.st.Earlier = nil // she starts anew: page 4 asks her again
 		next := c.nextLocked()
+		c.mu.Unlock()
+		return c.goTo(next)
+	case ActWeitermachen:
+		if page != PageWillkommen || !c.st.Earlier.goesOn() {
+			c.mu.Unlock()
+			return ErrNotYet
+		}
+		next := c.st.goOn(c.st.Earlier.Page)
+		c.mu.Unlock()
+		return c.goTo(next)
+	case ActLetzteSeite:
+		if page != PageWillkommen || c.st.Earlier == nil || !c.st.Earlier.Last {
+			c.mu.Unlock()
+			return ErrNotYet
+		}
+		next := c.st.goOn(PageFertig)
 		c.mu.Unlock()
 		return c.goTo(next)
 	case ActWeiter:

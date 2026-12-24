@@ -118,6 +118,7 @@ func Scene(page gui.PageID, addr i18n.Address) *gui.State {
 		ev, _, _ = gui.ParseLine(js("45", "check", "pruefsumme", "jules_local.geprueft"))
 		pr.Apply(ev)
 		s.Progress[gui.PageJulesLocal] = pr
+		s.MCPConnected = true // the preview shows the page as its replay ends, after step 50's check on page 7
 		done(gui.PageJulesLocal)
 	case gui.PageProfil:
 		s.Consent.Given = true
@@ -133,7 +134,7 @@ func Scene(page gui.PageID, addr i18n.Address) *gui.State {
 	case gui.PageFertig:
 		s.Consent.Given = true
 		done(gui.Pages...)
-		s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + p.Name + `\Beispiel.Life`, Shortcut: "Beispiel.Life", LogPath: `%LOCALAPPDATA%\JulesSolutions\installer\log-20261130-2142.txt`}
+		s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + p.Name + `\Beispiel.Life`, Shortcut: "Beispiel.Life", LogPath: `%LOCALAPPDATA%\JulesSolutions\installer\log-20261130-2142.txt`, CanDelete: true}
 	}
 	return s
 }
@@ -231,7 +232,7 @@ func (d *Driver) Enter(ctx context.Context, page gui.PageID, u *gui.Updater) err
 		if err := lines("70", profileSteps); err != nil {
 			return err
 		}
-		u.Update(func(s *gui.State) { s.Profil.Step = "fertig" })
+		u.Update(func(s *gui.State) { s.Profil.Step = "fertig"; s.MCPConnected = true })
 	case gui.PageClaude:
 		u.Update(func(s *gui.State) {
 			s.Servers = []gui.Server{{Name: "JS-MCP"}, {Name: "jules-local"}}
@@ -259,7 +260,7 @@ func (d *Driver) Enter(ctx context.Context, page gui.PageID, u *gui.Updater) err
 	case gui.PageFertig:
 		u.Update(func(s *gui.State) {
 			name := strings.TrimSpace(s.Name)
-			s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + name + `\Beispiel.Life`, Shortcut: "Beispiel.Life"}
+			s.Fertig = gui.FertigInfo{Folder: `C:\Users\` + name + `\Beispiel.Life`, Shortcut: "Beispiel.Life", CanDelete: true}
 		})
 	}
 	return nil

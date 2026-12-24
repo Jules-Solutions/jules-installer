@@ -120,6 +120,7 @@ func installerHost(cfg RunConfig) (*Host, *Controller, error) {
 		Notify: h.Notify,
 		Quit:   h.Quit,
 		Log:    cfg.Log,
+		Resume: cfg.Resume,
 	})
 	h.Model = ctl
 	h.Start = ctl.Start

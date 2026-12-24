@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -30,7 +31,8 @@ func main() {
 	// --- CLI flags ---
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 	vFlag := flag.Bool("v", false, "Print version and exit (short)")
-	resumeFlag := flag.Bool("resume", false, "Resume from existing config, skipping completed steps")
+	resumeFlag := flag.Bool("resume", false, "Resume: the window at the first stage after her consent not marked done; the terminal from its config")
+	headlessFlag := flag.Bool("headless", false, "The terminal installer instead of the window (the window is the default on Windows)")
 	// --tier skips the interactive Tier picker. Accepts '1'/'2' (friendly),
 	// 'tier1'/'tier2' (canonical), or 'full'/'remote' (descriptive).
 	tierFlag := flag.String("tier", "", "Skip tier picker: 1|tier1|full (local install) or 2|tier2|remote (MCP-only)")
@@ -57,9 +59,10 @@ func main() {
 		os.Exit(runElevated(*elevatedFlag))
 	}
 
-	// --window: the guided installer's window (gi-ui, window.go).
-	if *windowFlag {
-		os.Exit(windowMain(os.Stderr))
+	// The guided installer's window (window.go): the default on Windows; --headless keeps the terminal installer.
+	// Without a window she gets one box in German (noWindow), never the terminal installer, which is English.
+	if useWindow(runtime.GOOS, *windowFlag, *headlessFlag, *yesFlag, *tierFlag) {
+		os.Exit(windowMain(os.Stderr, *resumeFlag))
 	}
 
 	// Resolve --tier flag → canonical config.Tier value.

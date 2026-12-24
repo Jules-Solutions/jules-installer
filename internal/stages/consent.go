@@ -30,9 +30,11 @@ type StateReader interface {
 //     elevated (contracts section 1), so it has no -WhatIf before her consent. What it will do is named from the user
 //     scope's own lines (step 20 plans the machine-wide packages, step 10 the long paths), from her support choice,
 //     and from the program folder, which the elevated phase always installs.
-//   - Steps 45 and 50, and the profile's steps (30 to 70): they need the jules-local wheel set and the unpacked
-//     profile bundle, which come after her consent (t26). The page names their parts in its fixed groups: her
-//     account and key, GitHub, her workspace.
+//
+// Steps 45 and 50 and the profile's steps (30 to 70) need her profile bundle unpacked: ConsentStage.After runs their
+// -WhatIf pass from it (step 45 plans the download without fetching it, step 50 runs without -KeyItem, so nothing of
+// her 1Password is read before her consent). The page names their parts in its fixed groups: her account and key,
+// GitHub, her workspace.
 var planScripts = []string{"10-Prepare-Windows.ps1", "20-Install-Toolchain.ps1"}
 
 // ConsentStage is page 4, «Einverstanden?» (flow.md page 4): the -WhatIf pass, then her consent, recorded in the
@@ -49,6 +51,11 @@ type ConsentStage struct {
 	Installer        string // the program's version, "<version>+<commit>"
 	Now              func() time.Time
 	Log              Logf
+	// After, with Setup, runs the -WhatIf pass of steps 45 and 50 and of the profile's steps from her bundle
+	// unpacked (Setup.Disk); Channel is step 45's logged-in download. Nil: only planScripts.
+	After   Runner
+	Setup   *Setup
+	Channel string
 
 	mu   sync.Mutex
 	stop context.CancelFunc // ends the current -WhatIf pass: at «Abbrechen», or when the next one starts
@@ -141,26 +148,27 @@ func (c *ConsentStage) pass(u *pageRun) error {
 	var ids []string
 	seen := map[string]bool{}
 	admin, failed := false, false
+	onLine := func(raw string) {
+		u.Line(raw)
+		ev, ok, perr := gui.ParseLine(raw)
+		if !ok || perr != nil {
+			return
+		}
+		switch ev.Kind {
+		case gui.KindPlan:
+			if !seen[ev.ID] {
+				seen[ev.ID] = true
+				ids = append(ids, ev.ID)
+			}
+			if ev.Args["scope"] == "Machine" {
+				admin = true
+			}
+		case gui.KindMiss:
+			failed = true
+		}
+	}
 	for _, script := range planScripts {
-		exit, stderr, err := c.Steps.Run(ctx, script, []string{"-WhatIf", "-Client", client}, func(raw string) {
-			u.Line(raw)
-			ev, ok, perr := gui.ParseLine(raw)
-			if !ok || perr != nil {
-				return
-			}
-			switch ev.Kind {
-			case gui.KindPlan:
-				if !seen[ev.ID] {
-					seen[ev.ID] = true
-					ids = append(ids, ev.ID)
-				}
-				if ev.Args["scope"] == "Machine" {
-					admin = true
-				}
-			case gui.KindMiss:
-				failed = true
-			}
-		})
+		exit, stderr, err := c.Steps.Run(ctx, script, []string{"-WhatIf", "-Client", client}, onLine)
 		if err != nil {
 			return err
 		}
@@ -170,6 +178,23 @@ func (c *ConsentStage) pass(u *pageRun) error {
 		if exit != 0 {
 			failed = true
 			c.Log.printf("einverstanden: step %s -WhatIf ended with %d; stderr: %s", script, exit, stderr)
+		}
+	}
+	after, err := c.afterSteps()
+	if err != nil {
+		return err
+	}
+	for _, s := range after {
+		exit, stderr, err := c.After.RunStep(ctx, s, onLine)
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err() // «Abbrechen»: the rest of the pass does not run
+		}
+		if exit != 0 {
+			failed = true
+			c.Log.printf("einverstanden: step %s -WhatIf ended with %d; stderr: %s", s.ID, exit, stderr)
 		}
 	}
 	if failed {
@@ -284,7 +309,12 @@ func (c *ConsentStage) record(r StateReader) error {
 	res, err := setupstate.Update(p, func(rec *setupstate.Record) error {
 		rec.Installer = c.Installer
 		rec.Consent = setupstate.NewConsent(at, c.Catalog, support, true)
-		for _, pg := range []gui.PageID{gui.PageAnmelden, gui.PagePruefen, gui.PageEinverstanden} {
+		forgetAfterConsent(rec) // an earlier run's marks say nothing about what she agreed to now
+		// An undo mark is still here only when the start could not read her profile on disk, without which no undo runs.
+		// She has set her PC up anew since, and a later start must not offer to take that away as the rest of the old undo.
+		rec.Undo = nil
+		rec.Stages[string(gui.PageAnmelden)] = setupstate.StagePartial // done once page 5a has stored her key (Setup.KeyStored)
+		for _, pg := range []gui.PageID{gui.PagePruefen, gui.PageEinverstanden} {
 			rec.Stages[string(pg)] = setupstate.StageDone
 		}
 		return nil
@@ -297,4 +327,25 @@ func (c *ConsentStage) record(r StateReader) error {
 	}
 	c.Log.printf("einverstanden: her consent is recorded in %s (support %s)", p, support)
 	return nil
+}
+
+// afterSteps is the -WhatIf pass of the steps after her consent that run from her bundle: step 45, then the profile's
+// steps with step 50 in their number order, as pages 6 and 7 run them. Every one carries -WhatIf.
+func (c *ConsentStage) afterSteps() ([]Step, error) {
+	if c.After == nil || c.Setup == nil {
+		return nil, nil
+	}
+	d, err := c.Setup.Disk()
+	if err != nil {
+		return nil, err
+	}
+	lib, err := c.After.Lib()
+	if err != nil {
+		return nil, err
+	}
+	prof, err := profilSteps(d, lib, d.ProfileJSON(), true)
+	if err != nil {
+		return nil, err
+	}
+	return append(julesLocalSteps(d, c.Channel, "", true), prof...), nil
 }

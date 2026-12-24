@@ -360,12 +360,14 @@ func TestConsentPlansWithWhatIfOnly(t *testing.T) {
 }
 
 // Her consent is recorded at her click (contracts section 5): the program's version, her consent with the time,
-// the catalog she read, her support choice and the list of what leaves this computer, and pages 2 to 4 done. The
+// the catalog she read, her support choice and the list of what leaves this computer, and pages 3 and 4 done. The
 // engine's record in the same file is kept.
 func TestConsentRecordsAtHerClick(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "setup-state.json")
-	if err := os.WriteFile(state, []byte(`{"version":1,"created":"2026-12-01","toolchainInstalled":["Git.Git"]}`), 0o644); err != nil {
+	if err := os.WriteFile(state, []byte(`{"version":1,"created":"2026-12-01","toolchainInstalled":["Git.Git"],`+
+		`"undo":{"started":"2026-12-02T08:00:00Z"},`+ // one that no start could finish: her profile was gone from her disk
+		`"stages":{"anmelden":"done","programme":"done","jules_local":"waiting","fertig":"done"}}`), 0o644); err != nil { // the marks of an earlier run go
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 13, 9, 30, 0, 0, time.UTC)
@@ -384,7 +386,7 @@ func TestConsentRecordsAtHerClick(t *testing.T) {
 		"version": 1.0, "created": "2026-12-01", "toolchainInstalled": []any{"Git.Git"},
 		"installer": "1.0.0+abc1234",
 		"consent":   map[string]any{"at": "2026-12-13T09:30:00Z", "catalog": "cafe01", "support": "staendig", "leaves_pc_shown": true},
-		"stages":    map[string]any{"anmelden": "done", "pruefen": "done", "einverstanden": "done"},
+		"stages":    map[string]any{"anmelden": "partial", "pruefen": "done", "einverstanden": "done"}, // the sign-in is done with her key stored
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("record\n got %v\nwant %v", got, want)

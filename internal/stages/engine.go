@@ -16,6 +16,7 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/engine"
 	"github.com/Jules-Solutions/jules-installer/internal/proc"
+	"github.com/Jules-Solutions/jules-installer/internal/runlog"
 )
 
 // Steps runs one engine step in her scope (contracts.md section 1) and hands every line it prints to line, as it
@@ -56,44 +57,9 @@ type Engine struct {
 	mu sync.Mutex // one extraction at a time
 }
 
-// Run implements Steps.
+// Run implements Steps: one engine step, as RunStep runs it.
 func (e *Engine) Run(ctx context.Context, script string, args []string, line func(string)) (int, string, error) {
-	dir, m, err := e.copy()
-	if err != nil {
-		return 0, "", err
-	}
-	if _, ok := m["steps/"+script]; !ok || strings.ContainsAny(script, `/\:`) {
-		return 0, "", fmt.Errorf("stages: %q is not a step of the engine", script)
-	}
-	ps, err := windowsPowerShell()
-	if err != nil {
-		return 0, "", err
-	}
-	env := os.Environ()
-	if e.Temp != "" {
-		if err := os.MkdirAll(e.Temp, 0o755); err != nil {
-			return 0, "", fmt.Errorf("stages: temp folder: %w", err)
-		}
-		env = withEnv(env, "TEMP", e.Temp)
-		env = withEnv(env, "TMP", e.Temp)
-		// Windows PowerShell keeps a module analysis cache in %LOCALAPPDATA%\Microsoft\Windows\PowerShell; before
-		// her consent it goes into our temp folder too (REQ-GI-003). winget's own logs, from step 00's
-		// `winget --version`, are not ours to move: the VM diff (t50) names them.
-		env = withEnv(env, "PSModuleAnalysisCachePath", filepath.Join(e.Temp, "ModuleAnalysisCache"))
-	}
-	argv := append([]string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-		"-File", filepath.Join(dir, "steps", script), "-Report", "json", "-Scope", "User"}, args...)
-	run := e.Exec
-	if run == nil {
-		run = execStep
-	}
-	e.Log.printf("engine: step %s %s", script, strings.Join(args, " "))
-	exit, stderr, err := run(ctx, ps, argv, env, line)
-	if err != nil {
-		return exit, stderr, fmt.Errorf("stages: step %s: %w", script, err)
-	}
-	e.Log.printf("engine: step %s ended with %d", script, exit)
-	return exit, stderr, nil
+	return e.RunStep(ctx, Step{Script: script, Args: args}, line)
 }
 
 // copy writes and checks her copy of the engine.
@@ -172,7 +138,7 @@ func execStep(ctx context.Context, exe string, args, env []string, line func(str
 	scanErr := sc.Err()
 	_, _ = io.Copy(io.Discard, out) // a line over maxLine stops the scanner: drain, so the step never blocks on a full pipe
 	err = cmd.Wait()
-	stderr := strings.TrimSpace(errb.String())
+	stderr := runlog.Mask(strings.TrimSpace(errb.String())) // whole, and before the cut: half a key has no shape to mask
 	if len(stderr) > stderrKeep {
 		stderr = "..." + stderr[len(stderr)-stderrKeep:]
 	}

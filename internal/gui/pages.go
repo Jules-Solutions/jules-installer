@@ -67,28 +67,32 @@ func (t *tr) action(id string, k i18n.Key, primary bool) Action {
 
 // Action ids the frontend sends back.
 const (
-	ActWeiter        = "weiter"
-	ActZurueck       = "zurueck"
-	ActLos           = "los"
-	ActEinverstanden = "einverstanden"
-	ActAbbrechen     = "abbrechen"
-	ActWahl          = "wahl"     // value: the support mode
-	ActOptional      = "optional" // value: "<name>=true|false"
-	ActBericht       = "bericht"
-	ActNochmals      = "nochmals"
-	ActBrowser       = "browser"
-	ActEinfuegen     = "einfuegen"  // page 2: the key paste instead of the browser
-	ActSchluessel    = "schluessel" // value: the pasted key
-	ActSpaeter       = "spaeter"
-	ActZweiGeraeteOK = "zwei_geraete_ok"
-	ActEntfernen     = "entfernen"
-	ActLoeschenJa    = "loeschen_ja"
-	ActLoeschenNein  = "loeschen_nein"
-	ActSchliessen    = "schliessen"
-	ActSchliessenJa  = "schliessen_ja"
-	ActSchliessenNo  = "schliessen_nein"
-	ActRueckgaengig  = "rueckgaengig"
-	ActUebersicht    = "uebersicht" // "Was wird installiert?"
+	ActWeiter           = "weiter"
+	ActZurueck          = "zurueck"
+	ActLos              = "los"
+	ActWeitermachen     = "weitermachen" // page 1: go on with her earlier run
+	ActLetzteSeite      = "letzte_seite" // page 1: straight to page 10, which an earlier run reached
+	ActEinverstanden    = "einverstanden"
+	ActAbbrechen        = "abbrechen"
+	ActWahl             = "wahl"     // value: the support mode
+	ActOptional         = "optional" // value: "<name>=true|false"
+	ActBericht          = "bericht"
+	ActNochmals         = "nochmals"
+	ActBrowser          = "browser"
+	ActEinfuegen        = "einfuegen"  // page 2: the key paste instead of the browser
+	ActSchluessel       = "schluessel" // value: the pasted key
+	ActSpaeter          = "spaeter"
+	ActZweiGeraeteOK    = "zwei_geraete_ok"
+	ActEntfernen        = "entfernen"
+	ActLoeschenJa       = "loeschen_ja"
+	ActLoeschenNein     = "loeschen_nein"
+	ActSchliessen       = "schliessen"
+	ActSchliessenJa     = "schliessen_ja"
+	ActSchliessenNo     = "schliessen_nein"
+	ActRueckgaengig     = "rueckgaengig"
+	ActRueckgaengigJa   = "rueckgaengig_ja"   // page 10: revert what the list names
+	ActRueckgaengigNein = "rueckgaengig_nein" // page 10: keep everything
+	ActUebersicht       = "uebersicht"        // "Was wird installiert?"
 )
 
 // pageNav tells Build where the page sits in her run.
@@ -208,6 +212,24 @@ func hasPrimary(as []Action) bool {
 
 func buildWillkommen(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("willkommen.titel")
+	if s.Earlier != nil {
+		anew := t.action(ActLos, "willkommen.neu_beginnen", false)
+		on := t.action(ActWeitermachen, "willkommen.weitermachen", !s.Earlier.Last)
+		last := t.action(ActLetzteSeite, "willkommen.letzte_seite", true)
+		text := i18n.Key("willkommen.unfertig")
+		switch goesOn := s.Earlier.goesOn(); {
+		case s.Earlier.Last && goesOn:
+			text, vm.Actions = "willkommen.eingerichtet_offen", append(vm.Actions, anew, on, last)
+		case s.Earlier.Last:
+			text, vm.Actions = "willkommen.eingerichtet", append(vm.Actions, anew, last)
+		case s.Earlier.Page == PageAnmelden: // to begin anew would be the same
+			text, vm.Actions = "willkommen.unfertig_anmelden", append(vm.Actions, on)
+		default:
+			vm.Actions = append(vm.Actions, anew, on)
+		}
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, text, nil))
+		return
+	}
 	if s.Name != "" {
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "willkommen.text", map[string]string{"name": s.Name}))
 	} else {
@@ -472,6 +494,14 @@ func buildProgramme(t *tr, s *State, vm *ViewModel) {
 	case "admin":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "programme.uac", nil), t.picture("uac-ja"),
 			t.para(BlockText, "programme.uac_taskleiste", nil), t.picture("uac-taskleiste"))
+	case "ohne_admin":
+		// The machine part is not built in this version: the page names what waits for it.
+		names := rowNames(t, s.Programmes.Missing)
+		if len(names) == 0 {
+			names = []string{t.k("programme.admin_teile")}
+		}
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "programme.admin_nicht_gebaut",
+			map[string]string{"liste": strings.Join(names, ", ")}))
 	case "done":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "programme.fertig", nil))
 	}
@@ -490,9 +520,27 @@ func buildJulesLocal(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("jules_local.titel")
 	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "jules_local.text", nil))
 	appendProgress(t, s, PageJulesLocal, vm)
-	if s.Phases[PageJulesLocal] == PhaseDone {
+	// Claude is connected once step 50 has checked her key against JS-MCP; it runs on page 7, after her vault is
+	// there, so the line shows where that check passed.
+	if s.Phases[PageJulesLocal] == PhaseDone && s.MCPConnected {
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "jules_local.verbunden", nil))
 	}
+}
+
+// rowNames are the catalog's names of engine row ids; an id without one goes to the log, never to the page.
+func rowNames(t *tr, ids []string) []string {
+	var names, unnamed []string
+	for _, id := range ids {
+		if n, ok := t.v.RowLabel(id); ok {
+			names = append(names, n)
+		} else {
+			unnamed = append(unnamed, id)
+		}
+	}
+	if len(unnamed) > 0 {
+		logUnknown(PageProgramme, unnamed)
+	}
+	return names
 }
 
 func buildProfil(t *tr, s *State, vm *ViewModel) {
@@ -510,6 +558,10 @@ func buildProfil(t *tr, s *State, vm *ViewModel) {
 		vm.Actions = append(vm.Actions, t.action(ActZweiGeraeteOK, "profil.zwei_geraete_ok", true))
 	case "github":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "profil.github", nil), t.picture("github-anmelden"))
+		if s.Profil.Code != "" {
+			vm.Blocks = append(vm.Blocks, t.para(BlockText, "profil.github_code",
+				map[string]string{"code": s.Profil.Code, "url": s.Profil.URL}))
+		}
 	case "klon":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "profil.klon", map[string]string{"ordner": folder, "groesse": size}))
 	case "umgebung":
@@ -518,13 +570,16 @@ func buildProfil(t *tr, s *State, vm *ViewModel) {
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "profil.einrichtung", nil))
 	case "fertig":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "profil.fertig", nil))
+		if s.MCPConnected {
+			vm.Blocks = append(vm.Blocks, t.note(ToneOK, "jules_local.verbunden", nil))
+		}
 	}
 	appendProgress(t, s, PageProfil, vm)
 }
 
 func buildClaude(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("claude.titel")
-	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "claude.anmelden", nil), t.picture("claude-login"))
+	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "claude.anmelden", nil), t.para(BlockText, "claude.1password", nil), t.picture("claude-login"))
 	if len(s.Servers) > 0 {
 		var rows []Row
 		for _, sv := range s.Servers {
@@ -533,6 +588,8 @@ func buildClaude(t *tr, s *State, vm *ViewModel) {
 				rows = append(rows, Row{Label: sv.Name, Value: Rich(t.k("claude.pruefung")), Tone: ToneRun})
 			case sv.Connected:
 				rows = append(rows, Row{Label: t.s("claude.verbunden", map[string]string{"server": sv.Name}), Tone: ToneOK})
+			case s.Phases[PageClaude] != PhaseFailed: // the program goes on looking: no reason to call Jules yet
+				rows = append(rows, Row{Label: t.s("claude.noch_nicht", map[string]string{"server": sv.Name}), Tone: ToneRun})
 			default:
 				rows = append(rows, Row{Label: t.s("claude.nicht_verbunden", map[string]string{"server": sv.Name}), Tone: ToneFail})
 			}
@@ -543,6 +600,11 @@ func buildClaude(t *tr, s *State, vm *ViewModel) {
 
 func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fernwartung.titel")
+	if s.Support.Step == "nicht_gebaut" {
+		// Not built in this version: the page says so, and there is nothing set up to remove.
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.nicht_gebaut", nil))
+		return
+	}
 	switch s.Support.Step {
 	case "falsches_netz":
 		vm.Blocks = append(vm.Blocks, t.note(ToneStop, "fernwartung.falsches_netz", nil))
@@ -574,30 +636,106 @@ func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	vm.Actions = append(vm.Actions, Action{ID: ActEntfernen, Label: t.k("fernwartung.entfernen"), Quiet: true})
 }
 
+// supportAbsent: this run left no support on her PC, though she chose it: this build cannot set it up.
+func supportAbsent(s *State) bool { return s.Support.Step == "nicht_gebaut" }
+
+// waits: a part of the setup still waits for Jules or an administrator.
+func waits(s *State) bool {
+	return s.Programmes.Part == "ohne_admin" || s.Programmes.AdminCancelled || supportAbsent(s)
+}
+
 func buildFertig(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fertig.titel")
-	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text", nil))
-	if s.Fertig.Folder != "" {
+	// undone: «Rückgängig machen» runs or has run, now or in an earlier run that did not finish. What the setup left is
+	// then no longer what the page may promise.
+	undone := s.Undo == "laeuft" || s.Undo == "fertig" || s.Undo == "teilweise" || s.UndoOpen
+	switch {
+	case s.Undo == "fertig":
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.fertig", nil))
+	case s.Undo == "laeuft" || s.Undo == "teilweise": // the rows say what is reverted, the page's note what was not
+	case undone && s.UndoSince == "":
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.offen_ohne_zeit", nil))
+	case undone:
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.offen", map[string]string{"zeit": s.UndoSince}))
+	case waits(s):
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text_offen", nil))
+	default:
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text", nil))
+	}
+	if s.Fertig.Folder != "" && !undone { // an undo may have moved it aside; one that stays is named below
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.wo", map[string]string{"ordner": s.Fertig.Folder}))
 	}
-	if s.Fertig.Shortcut != "" {
+	if s.Fertig.Shortcut != "" && !undone {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.starten", map[string]string{"verknuepfung": s.Fertig.Shortcut}))
 	}
-	if s.SupportChosen() {
+	if s.SupportChosen() && !supportAbsent(s) && !undone { // the Start-menu entry the text names is there
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe", nil))
 	} else {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe_ohne_fernwartung", nil))
 	}
-	vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.rueckgaengig", nil))
+	if !undone {
+		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.rueckgaengig", nil))
+	}
 	if s.Fertig.LogPath != "" {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "common.protokoll", map[string]string{"pfad": s.Fertig.LogPath}))
 	}
-	vm.Blocks = append(vm.Blocks, t.group("fertig.loeschen_frage"))
-	vm.Actions = append(vm.Actions,
-		Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: true},
-		Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true},
-		t.action(ActLoeschenNein, "fertig.loeschen_nein", false),
-		t.action(ActLoeschenJa, "fertig.loeschen_ja", true))
+	// «Rückgängig machen»: the rows of its -Uninstall pass, while it runs and after.
+	switch s.Undo {
+	case "sucht":
+		vm.Blocks = append(vm.Blocks, t.note(ToneRun, "rueckgaengig.sucht", nil))
+	case "laeuft", "fertig", "teilweise":
+		appendProgress(t, s, PageFertig, vm)
+	}
+	var stays []Block
+	if s.UndoKept {
+		stays = append(stays, t.para(BlockText, "rueckgaengig.arbeit_bleibt", map[string]string{"ordner": s.Fertig.Folder}))
+	}
+	stays = append(stays, t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem}))
+	switch s.Undo {
+	case "fertig":
+		vm.Blocks = append(vm.Blocks, stays...)
+	case "teilweise":
+		vm.Blocks = append(vm.Blocks, stays[:len(stays)-1]...)
+	}
+	// To finish an undo that did not is what she came back for: its button is the page's first.
+	finish := s.UndoOpen && (s.Undo == "" || s.Undo == "sucht")
+	if s.Undo != "fertig" {
+		vm.Actions = append(vm.Actions, Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: !finish, Primary: finish,
+			Disabled: s.Undo == "laeuft" || s.Undo == "sucht"})
+	}
+	if !s.NoReport {
+		vm.Actions = append(vm.Actions, Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true})
+	}
+	if s.Fertig.CanDelete && (!undone || s.Undo == "fertig") {
+		vm.Blocks = append(vm.Blocks, t.group("fertig.loeschen_frage"))
+		vm.Actions = append(vm.Actions,
+			t.action(ActLoeschenNein, "fertig.loeschen_nein", false),
+			t.action(ActLoeschenJa, "fertig.loeschen_ja", true))
+	} else {
+		// No installed copy yet: the download is what «Rückgängig machen» runs from later, so it stays.
+		if s.Undo != "fertig" {
+			vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.installer_behalten", nil))
+		}
+		vm.Actions = append(vm.Actions, t.action(ActSchliessen, "common.schliessen", !finish))
+	}
+	if s.Undo == "liste" {
+		var rows []Row
+		if pr, ok := s.Progress[PageFertig]; ok {
+			var unknown []string
+			rows, unknown = pr.Rows(t.v)
+			if len(unknown) > 0 {
+				logUnknown(PageFertig, unknown)
+			}
+		}
+		vm.Dialog = &Dialog{
+			Spans:  Rich(t.k("rueckgaengig.frage")),
+			Blocks: append([]Block{{Kind: BlockList, Rows: rows}}, stays...),
+			Actions: []Action{
+				t.action(ActRueckgaengigNein, "common.abbrechen", false),
+				t.action(ActRueckgaengigJa, "common.rueckgaengig", true),
+			},
+		}
+	}
 }
 
 func appendProgress(t *tr, s *State, page PageID, vm *ViewModel) {

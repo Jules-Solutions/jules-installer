@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/Jules-Solutions/jules-installer/internal/proc"
 )
 
 // The list is the library's: an update that sets another one turns this red.
@@ -23,7 +25,7 @@ func TestWebView2EnvIsWhatTheLibrarySets(t *testing.T) {
 	for _, m := range regexp.MustCompile(`os\.Setenv\("([^"]+)"`).FindAllSubmatch(src, -1) {
 		set = append(set, string(m[1]))
 	}
-	if !sameSet(set, webview2Env) || len(set) == 0 {
-		t.Errorf("go-webview2 sets %v; webview2Env is %v", set, webview2Env)
+	if !sameSet(set, proc.WebView2Env) || len(set) == 0 {
+		t.Errorf("go-webview2 sets %v; proc.WebView2Env is %v", set, proc.WebView2Env)
 	}
 }

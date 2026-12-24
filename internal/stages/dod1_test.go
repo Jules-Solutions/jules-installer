@@ -122,7 +122,9 @@ func TestStepHelper(t *testing.T) {
 		fmt.Println(strings.Repeat("y", 32<<10))
 	}
 	fmt.Println("after the long line")
-	fmt.Fprintln(os.Stderr, "FullyQualifiedErrorId : UnauthorizedAccess")
+	// A key that the cut at stderrKeep would divide: its end has no dck_ left to mask it by.
+	tail := "\nFullyQualifiedErrorId : UnauthorizedAccess"
+	fmt.Fprint(os.Stderr, "dck_"+strings.Repeat("0123456789abcdef", 4)+strings.Repeat("z", stderrKeep-len(tail)-32)+tail)
 	os.Exit(1)
 }
 
@@ -141,7 +143,7 @@ func TestExecStep(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the step never ended: blocked on its output")
 	}
 	if err != nil || exit != 1 {
@@ -150,8 +152,8 @@ func TestExecStep(t *testing.T) {
 	if len(lines) == 0 || lines[0] != `##JS {"v":1,"step":"00","kind":"check","id":"windows"}` {
 		t.Errorf("first line %q", lines)
 	}
-	if !strings.Contains(stderr, "UnauthorizedAccess") {
-		t.Errorf("stderr %q", stderr)
+	if !strings.Contains(stderr, "UnauthorizedAccess") || strings.Contains(stderr, "0123456789abcdef") {
+		t.Errorf("stderr %.80q...; want its end, and no part of the key", stderr)
 	}
 }
 

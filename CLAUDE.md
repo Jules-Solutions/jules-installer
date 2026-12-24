@@ -20,8 +20,17 @@ A `v*` tag starts `release.yml`: it calls `ci.yml` and `integration.yml` on the 
 ## Architecture
 
 ```
-cmd/jules-setup/main.go  →  parses flags (--tier, --local-tools-mcp, --yes, --resume),
-                            dispatches to runner.Run (headless) or TUI (interactive)
+cmd/jules-setup/main.go  →  parses flags (--tier, --local-tools-mcp, --yes, --resume, --headless);
+                            on Windows opens the guided installer's window (window.go, after.go)
+                            unless --headless, --yes or --tier; else runner.Run (headless) or TUI.
+                            A window that cannot open (no WebView2, a build without it) is one box in German
+                            and the end of the program (nowindow.go), never the terminal installer
+internal/proc/           →  every program the window starts: no console window, the PATH as it is now, and without
+                            the WEBVIEW2_ variables the window's library sets in this process (Environ)
+internal/stages/         →  the window's stages, pages 2 to 10: the engine's and the profile's
+                            steps in her scope, the stage marks in setup-state.json, --resume,
+                            «Rückgängig machen»; the machine part (5c) and page 9 wait for t26 part 2
+internal/runlog/         →  the window's log file under %LOCALAPPDATA%\JulesSolutions\installer, masked
 cmd/jules-setup/gate.go  →  routes `jules-setup gate status|fertig|run|guard` to internal/gate and
                             `gate helper` to internal/gate/helper and `gate window` to internal/gate/window,
                             before the installer's flags are parsed
@@ -46,7 +55,8 @@ internal/config/         →  config types (incl. Tier, MCPPath, LocalToolsMCP),
                             (MCPURL, APIURL, AuthURL); MCPURL is written nowhere else in the Go code,
                             file I/O (~/.config/jules/config.toml)
 internal/console/        →  Windows: the console a verb needs. The release is a console program, so a shell waits for it;
-                            a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets what)
+                            a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets
+                            what; useWindow in after.go answers there too whether a start opens the window)
 internal/winclip/        →  Windows: empties the clipboard after she pasted her key
 tools/keyscan/           →  looks for the platform key on a PC after an install: files, names, alternate data streams.
                             Not part of the installer; its exit codes are in main.go
@@ -71,9 +81,11 @@ Welcome → Tier pick → Auth → Audit → [Tier 1: Setup questions → Vault 
                                     → [Tier 2:                                   → MCP write                      → Done]
 ```
 
-Re-run (no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Sign in again / Toggle local-tools MCP (Tier 1) / Exit.
+Re-run of the terminal installer (`--headless` on Windows; no `--resume`, valid `config.toml` with tier present) shows a menu: Change tier / Re-run audit / Re-write MCP / Sign in again / Toggle local-tools MCP (Tier 1) / Exit.
 
 The terminal screens are tested by walking them (`internal/tui/walk_test.go`): the real program in Bubbletea's loop, its input the bytes a terminal sends, its output what a window of 80x24 shows. A new screen or field gets a walk. Bubbletea drops lines from the top when a screen is taller than the window; `fit` breaks lines that are wider.
+
+The window has a resume of its own (platform repo `docs/units/guided-installer/contracts.md` section 5): a plain start that finds her consent in `setup-state.json` offers «Weitermachen» on page 1, `--resume` goes on without asking. It goes on at the first stage marked neither `done` nor `waiting` (`internal/stages/resume.go`), and only when the consent is for this version and its texts. `waiting` is a stage whose own part is done while another part waits for an administrator or a later version. The sign-in is `done` only once her key is in her 1Password; before that a start goes back to it. Page 10, once reached, is offered directly on page 1 in every version of the program. An undo writes the key `undo` before its first step; a start that finds it goes to page 10 and offers to finish the undo, and only a finished one takes the key away. Step 30 `-Uninstall` ends with 4 when her workspace stays because work of her own is in it; the other steps go on.
 
 ## Auth Flow
 

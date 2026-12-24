@@ -32,6 +32,7 @@ type fakeOp struct {
 	list     string // op item list answer
 	create   string // op item create answer (it carries the value, as the real one does)
 	read     string // op read answer
+	get      string // op item get answer (it carries the value, as the real one does)
 	fail     map[string]error
 	calls    []*call
 }
@@ -55,6 +56,8 @@ func (f *fakeOp) Run(_ context.Context, _ string, args []string, stdin []byte) (
 		out = ""
 	case "read --no-newline":
 		out = f.read
+	case "item get":
+		out = f.get
 	}
 	c.out = []byte(out)
 	return c.out, nil

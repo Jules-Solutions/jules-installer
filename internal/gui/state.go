@@ -87,6 +87,7 @@ type State struct {
 	Phases  map[PageID]Phase
 	Notes   map[PageID]Text // one status sentence per page, set by its stage
 	Consent Consent
+	Earlier *Earlier // an earlier run of hers that page 1 offers to go on with; nil: none
 
 	SignIn SignIn
 	Check  []CheckRow // the preview's rows of page 3; the program shows step 00's lines (Progress) instead
@@ -107,6 +108,43 @@ type State struct {
 	Servers    []Server
 	Support    SupportStage
 	Fertig     FertigInfo
+	// MCPConnected: step 50 checked her key against JS-MCP (HTTP 200): Claude is connected to Jules Solutions.
+	MCPConnected bool
+	// Undo is «Rückgängig machen» on page 10: "" (not asked), "sucht" (the list is being made), "liste" (the list to
+	// confirm), "laeuft", "fertig", "teilweise" (a step failed).
+	Undo string
+	// UndoOpen: an undo began and has not finished, in this run or in an earlier one, at UndoSince (empty: not known).
+	UndoOpen  bool
+	UndoSince string
+	// UndoKept: her workspace stays, because work of her own is in it.
+	UndoKept bool
+}
+
+// Earlier is an earlier run of hers, from the state record and her bundle on disk (contracts.md section 5).
+type Earlier struct {
+	Page    PageID // where «Weitermachen» goes on: the sign-in, or a page after the consent page; empty: nowhere
+	Last    bool   // page 10 was reached: page 1 offers it directly
+	Undo    bool   // an undo has not finished: the start goes to page 10
+	Support string // her support choice, as her consent records it
+	Profile *profile.Profile
+}
+
+// goesOn: «Weitermachen» has a page to go on at.
+func (e *Earlier) goesOn() bool {
+	return e != nil && (e.Page == PageAnmelden || indexOf(e.Page) > consentIndex)
+}
+
+// goOn takes the earlier run up at page: her profile, and past the consent page the consent it holds. At the sign-in she
+// starts again with the pages that follow it, and page 4 asks her again.
+func (s *State) goOn(page PageID) int {
+	e := s.Earlier
+	s.Earlier = nil
+	s.ApplyProfile(e.Profile)
+	i := indexOf(page)
+	if i > consentIndex {
+		s.Consent.Given, s.Consent.Support = true, e.Support
+	}
+	return i
 }
 
 // Consent is her answer on page 4.
@@ -127,7 +165,7 @@ type SignIn struct {
 
 // Programmes is page 5's sub-state: 5a 1Password, 5b her tools, 5c the admin prompt.
 type Programmes struct {
-	Part           string // "1p", "user", "admin", "done"
+	Part           string // "1p", "user", "admin", "ohne_admin" (the machine part is not built in this version), "done"
 	OnePassword    string // "installieren", "anleitung", "hello", "fertig"
 	AdminCancelled bool
 	Missing        []string // program ids that wait for an admin
@@ -137,6 +175,8 @@ type Programmes struct {
 type ProfilStage struct {
 	Step       string // "zwei_geraete", "github", "klon", "umgebung", "einrichtung", "fertig"
 	OriginDate string // for a two-machine client: the date of origin's last commit
+	Code       string // "github": the one-time code she types on GitHub's page
+	URL        string // "github": that page
 }
 
 // Server is one MCP server in `claude mcp list` (page 8).
@@ -158,6 +198,10 @@ type FertigInfo struct {
 	Folder   string
 	Shortcut string
 	LogPath  string
+	KeyItem  string // her key's item in 1Password, which «Rückgängig machen» leaves there
+	// CanDelete: the question whether the downloaded installer goes is asked (the installed copy is there, and the
+	// running program is her download).
+	CanDelete bool
 }
 
 // NewState is the state at launch: her name and form of address from the

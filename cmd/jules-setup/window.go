@@ -1,12 +1,12 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/downloads"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
@@ -27,36 +27,36 @@ const apiURL = "https://api.jules.solutions"
 // calls it: 5a installs it while the program runs.
 const opBin = "op"
 
-// windowFlag opens the window instead of the terminal installer.
+// windowFlag asks for the window on any OS; on Windows it is the default (useWindow).
 var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags "+gui.WindowBuildTags+")")
 
-// windowMain is --window: it opens the guided installer's window, blocks
-// until it closes and returns the exit code. It is opt-in until t27 makes it
-// the default and retires the terminal installer: pages 3 and 4 come with
-// t21's engine, 5b onward with t26, and until then those pages say so
-// instead of passing. Without a window (noWindow) she gets one box in German
-// and the run ends.
-func windowMain(logw io.Writer) int {
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintf(logw, "window: %v\n", err)
-		return 1
+// executable is os.Executable; the tests replace it.
+var executable = os.Executable
+
+// windowMain opens the guided installer's window, blocks until it closes and
+// returns the exit code: the program's default on Windows (useWindow). Its log
+// goes to stderr and to %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt.
+// Page 1 offers to go on with an earlier run of hers (earlierRun); resume goes
+// on at once. Without a window, whatever the reason, she gets one box in German
+// and the run ends (noWindow): she double-clicked, and the log alone would tell
+// her nothing.
+func windowMain(stderr io.Writer, resume bool) int {
+	logw := openRunLog(stderr, time.Now())
+	defer logw.close()
+	var cfg gui.RunConfig
+	exe, err := executable()
+	if err == nil {
+		cfg, err = windowConfig(exe, logw)
 	}
-	cfg, err := windowConfig(exe, logw)
 	if err != nil {
-		fmt.Fprintf(logw, "window: %v\n", err)
-		return 1
-	}
-	err = runGUI(cfg)
-	switch {
-	case err == nil:
-		return 0
-	case errors.Is(err, gui.ErrNoWindow):
+		cfg.Catalog, _ = i18n.Default()
 		return noWindow(cfg, err, logw)
-	default:
-		fmt.Fprintf(logw, "window: %v\n", err)
-		return 1
 	}
+	cfg.Resume = resume
+	if err = runGUI(cfg); err != nil {
+		return noWindow(cfg, err, logw)
+	}
+	return 0
 }
 
 // herClipboard is her clipboard as page 2 uses it: read through the window,
@@ -155,12 +155,18 @@ func windowConfig(exe string, logw io.Writer) (gui.RunConfig, error) {
 		before.Temp = filepath.Join(idir, "temp")
 	}
 	check := &stages.CheckStage{Steps: before, Bundle: si.Bundle, Log: logf} // no report sender: jules-api has no route yet
-	consent := &stages.ConsentStage{Steps: before, Bundle: si.Bundle, Catalog: cat.Version(),
-		Installer: version.Version + "+" + version.Commit, Log: logf}
+	installer := version.Version + "+" + version.Commit
+	consent := &stages.ConsentStage{Steps: before, Bundle: si.Bundle, Catalog: cat.Version(), Installer: installer, Log: logf}
+	drv := &stages.Driver{SignIn: si, Check: check, Consent: consent, Key: key, Next: stages.Unbuilt{}}
+	afterConsent(drv, exe, logw, logf) // pages 5 to 10 (after.go)
+	st := gui.NewState(addr, hint.Name)
+	if st.Earlier = earlierRun(installer, cat.Version(), logf); st.Earlier != nil {
+		st.Address, st.Name = st.Earlier.Profile.Address, st.Earlier.Profile.Name // page 1 knows her
+	}
 	return gui.RunConfig{
 		Catalog:   cat,
-		State:     gui.NewState(addr, hint.Name),
-		Driver:    &stages.Driver{SignIn: si, Check: check, Consent: consent, Key: key, Next: stages.Unbuilt{}},
+		State:     st,
+		Driver:    drv,
 		Log:       logw,
 		Clipboard: clip,
 	}, nil
