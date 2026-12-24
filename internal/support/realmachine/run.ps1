@@ -175,6 +175,7 @@ if ($OpenSSH -eq 'own') {
     Set-ItemProperty 'HKLM:\SOFTWARE\OpenSSH' DefaultShell "$env:SystemRoot\System32\cmd.exe"
     Set-AdminKey
 }
+$null = Get-Hers # Windows makes her profile at her first sign-in, so it belongs to what was there before
 $before = Get-State
 $before | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
 if (($before.capability -eq 'Installed') -ne ($OpenSSH -ne 'none') -or ($before.sshdConfig -ne 'none') -ne ($OpenSSH -eq 'own')) { throw "this machine is not a PC with OpenSSH: $OpenSSH" }
