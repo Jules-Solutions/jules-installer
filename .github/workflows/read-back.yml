@@ -1,0 +1,22 @@
+name: read back
+on:
+  push:
+    branches: [try/read-back-7]
+permissions:
+  contents: read
+jobs:
+  line:
+    name: the public line on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./back7.ps1
+      - if: runner.os != 'Windows'
+        run: bash back.sh
