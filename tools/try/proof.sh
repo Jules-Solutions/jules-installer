@@ -20,7 +20,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 
   -addext subjectAltName=DNS:api.github.com,DNS:github.com 2>/dev/null
 sudo cp cert.pem /usr/local/share/ca-certificates/standin.crt
 sudo update-ca-certificates >/dev/null
-sudo python3 tools/try/standin.py out cert.pem key.pem out/real.json requests.txt &
+sudo python3 tools/try/standin.py out cert.pem key.pem out/release.json requests.txt &
 echo '127.0.0.1 api.github.com github.com' | sudo tee -a /etc/hosts >/dev/null
 sleep 3
 echo '--- the public install line'

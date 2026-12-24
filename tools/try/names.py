@@ -31,7 +31,4 @@ for o in sorted(old.iterdir()):
     same = inside(o) == inside(n)
     bad += not same
     print(n.name, "holds", inside(n), "as before" if same else f"- WRONG, before {inside(o)}")
-notes = dist / "CHANGELOG.md"
-print("notes:", repr(notes.read_text(encoding="utf-8")) if notes.exists() else "no CHANGELOG.md")
-bad += not notes.exists() or notes.read_text(encoding="utf-8").strip() != "Repairs for Windows. Please update."
 sys.exit(bool(bad))

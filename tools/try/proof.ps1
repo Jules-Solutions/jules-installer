@@ -33,7 +33,7 @@ Test-That 'no notice while 0.4.1 is the newest' ($s -notmatch 'Update available'
 $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
 & $openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj '/CN=stand-in' -addext 'subjectAltName=DNS:api.github.com,DNS:github.com' 2>$null
 Import-Certificate cert.pem -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-$srv = Start-Process python -ArgumentList 'tools/try/standin.py', 'out', 'cert.pem', 'key.pem', 'out/real.json', 'requests.txt' -PassThru -NoNewWindow
+$srv = Start-Process python -ArgumentList 'tools/try/standin.py', 'out', 'cert.pem', 'key.pem', 'out/release.json', 'requests.txt' -PassThru -NoNewWindow
 Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 api.github.com`r`n127.0.0.1 github.com"
 Clear-DnsClientCache
 Start-Sleep 3

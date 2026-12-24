@@ -59,20 +59,30 @@ jobs:
         with:
           distribution: goreleaser
           version: "v2.20.6"
-          args: release --clean --skip=publish,validate --release-notes .github/release-notes.md
+          install-only: true
+      - name: GoReleaser makes and publishes 0.4.2, to a recorder on this machine
         env:
           GORELEASER_CURRENT_TAG: v0.4.2
           GORELEASER_PREVIOUS_TAG: v0.4.1
-      - name: names, sums and contents against v0.4.1
+          GITHUB_TOKEN: not-a-token
+        run: |
+          python3 tools/try/publish.py serve 8099 "$RUNNER_TEMP/sent" &
+          sleep 2
+          config="$RUNNER_TEMP/goreleaser.yaml"
+          { cat .goreleaser.yaml; printf '\ngithub_urls:\n  api: http://127.0.0.1:8099/api/v3/\n  upload: http://127.0.0.1:8099/api/uploads/\n  download: http://127.0.0.1:8099/\n'; } > "$config"
+          diff .goreleaser.yaml "$config" || true
+          goreleaser release --clean --skip=validate --config "$config" --release-notes .github/release-notes.md
+      - name: the release and its files against v0.4.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api repos/Jules-Solutions/jules-installer/releases/tags/v0.4.1 > real.json
           gh release download v0.4.1 --repo Jules-Solutions/jules-installer --pattern 'jules-setup_*' -D old
+          python3 tools/try/publish.py judge "$RUNNER_TEMP/sent" real.json
+          python3 tools/try/names.py "$RUNNER_TEMP/sent/assets" old real.json
           mkdir out
-          cp dist/*.zip dist/*.tar.gz dist/checksums.txt real.json out/
+          cp "$RUNNER_TEMP"/sent/assets/* "$RUNNER_TEMP/sent/release.json" out/
           cp -r old out/old
-          python3 tools/try/names.py dist old real.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: built

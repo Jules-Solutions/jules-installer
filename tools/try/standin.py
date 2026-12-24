@@ -1,14 +1,13 @@
 # Plays api.github.com and github.com for this throwaway machine: the release of the built files, as if it were out.
-# standin.py <dist> <cert> <key> <the real release as JSON> <log>
+# standin.py <dist> <cert> <key> <the release as JSON> <log>
 import http.server
-import json
 import pathlib
 import socketserver
 import ssl
 import sys
 
 dist, cert, key, real, log = map(pathlib.Path, sys.argv[1:6])
-release = json.dumps(json.loads(real.read_text(encoding="utf-8").replace("0.4.1", "0.4.2"))).encode()
+release = real.read_bytes()
 FILES = "/Jules-Solutions/jules-installer/releases/download/v0.4.2/"
 
 
