@@ -3,6 +3,7 @@ package elevate
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -32,6 +33,50 @@ type AliasFS interface {
 	MakeJunction(link, target string) error
 	// RemoveDir removes an empty folder or a junction (never what a junction points to).
 	RemoveDir(p string) error
+	// Hold opens the folder p itself and refuses a link or a file: until release it stays where it is.
+	Hold(p string) (release func(), err error)
+}
+
+// held are the folders above a link, held open from the outermost in, so that none of them can be moved or replaced
+// while the step works on what is below them.
+type held struct {
+	fs       AliasFS
+	paths    []string
+	releases []func()
+}
+
+func (h *held) hold(p string) error {
+	release, err := h.fs.Hold(p)
+	if err != nil {
+		return err
+	}
+	h.paths, h.releases = append(h.paths, p), append(h.releases, release)
+	return nil
+}
+
+// releaseFrom lets go of p and of what is below it.
+func (h *held) releaseFrom(p string) {
+	for n := len(h.paths) - 1; n >= 0 && (samePath(h.paths[n], p) || strictlyUnder(p, h.paths[n])); n-- {
+		h.releases[n]()
+		h.paths, h.releases = h.paths[:n], h.releases[:n]
+	}
+}
+
+func (h *held) releaseAll() {
+	for n := len(h.releases) - 1; n >= 0; n-- {
+		h.releases[n]()
+	}
+	h.paths, h.releases = nil, nil
+}
+
+// above are the folders above p, the outermost first, without the drive.
+func above(p string) []string {
+	var out []string
+	for q := parentWin(p); len(q) > 3; q = parentWin(q) {
+		out = append(out, q)
+	}
+	slices.Reverse(out)
+	return out
 }
 
 var reservedProfileFolders = []string{"Public", "Default", "Default User", "All Users"}
@@ -138,25 +183,26 @@ func (v VaultAlias) Run(_ context.Context, args map[string]string, c Context, em
 			Args: map[string]string{"link": link, "target": target}})
 		return nil
 	}
-	// the folders between the profiles folder and the link that do not exist yet, outermost first
+	// The folders above the link, the outermost first: held, and between the profiles folder and the link made where
+	// they are not there.
 	users, _ := cleanWinPath(c.UsersRoot)
+	h := held{fs: fs}
+	defer h.releaseAll()
 	var created []string
-	for p := parentWin(link); strictlyUnder(users, p); p = parentWin(p) {
-		ok, isDir, isReparse, err := fs.Stat(p)
-		if err != nil {
+	for _, p := range above(link) {
+		ok, _, _, err := fs.Stat(p)
+		switch {
+		case err != nil:
 			return err
-		}
-		if ok {
-			if !isDir || isReparse {
-				return fmt.Errorf("%s is in the way of the link", p)
+		case !ok && !strictlyUnder(users, p):
+			return fmt.Errorf("the profiles folder %s is not there", users)
+		case !ok:
+			if err := fs.Mkdir(p); err != nil {
+				return err
 			}
-			break
+			created = append(created, p)
 		}
-		created = append(created, p)
-	}
-	sort.Slice(created, func(i, j int) bool { return len(created[i]) < len(created[j]) })
-	for _, p := range created {
-		if err := fs.Mkdir(p); err != nil {
+		if err := h.hold(p); err != nil {
 			return err
 		}
 	}
@@ -179,6 +225,20 @@ func RemoveVaultAlias(fs AliasFS, link string, created []string) error {
 	if err != nil {
 		return err
 	}
+	h := held{fs: fs}
+	defer h.releaseAll()
+	for _, p := range above(l) {
+		ok, _, _, err := fs.Stat(p)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			break
+		}
+		if err := h.hold(p); err != nil {
+			return err
+		}
+	}
 	exists, _, isReparse, err := fs.Stat(l)
 	if err != nil {
 		return err
@@ -198,6 +258,7 @@ func RemoveVaultAlias(fs AliasFS, link string, created []string) error {
 		if err != nil || !strictlyUnder(cp, l) {
 			continue // only folders above the link, as Run recorded them
 		}
+		h.releaseFrom(cp) // what is held cannot be removed
 		if err := fs.RemoveDir(cp); err != nil {
 			return err
 		}

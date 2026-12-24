@@ -103,11 +103,13 @@ func TestRemovalUndoesSetup(t *testing.T) {
 }
 
 // Removal step 3's trap (VM 250): the profile stays loaded until the next boot. The step is pending, and a one-shot boot
-// task OUTSIDE the gate's task folder, which step 8 removes, deletes the profile by SID.
+// task OUTSIDE the gate's task folder, which step 8 removes, deletes the profile by SID. Its folder is made anew for it,
+// whatever lay there, so that only SYSTEM and the Administrators can change what runs at the next start.
 func TestRemovalLeavesTheProfileToABootTask(t *testing.T) {
 	f := installed(t)
 	sid := f.users[SupportUser]
 	f.profileInUse = true
+	f.tasks[ProfileTaskFolder] = map[string]string{ProfileTaskName: "<another/>", "another": "<another/>"}
 	reps, out := runRemoval(t, f)
 	if o := outcomes(reps); o[3] != Pending || o[8] != Done || o[12] != Done {
 		t.Fatalf("outcomes %v (%v)", o, reps)
@@ -116,10 +118,13 @@ func TestRemovalLeavesTheProfileToABootTask(t *testing.T) {
 		t.Errorf("step 3's line %+v", out[2])
 	}
 	xml, ok := f.tasks[ProfileTaskFolder][ProfileTaskName]
-	if !ok {
-		t.Fatalf("no boot task; tasks %v", f.tasks)
+	if !ok || len(f.tasks) != 1 || len(f.tasks[ProfileTaskFolder]) != 1 {
+		t.Fatalf("want the boot task alone in its folder; tasks %v", f.tasks)
 	}
-	if script := decodedCommand(t, xml); !strings.Contains(script, "SID='"+sid+"'") || !strings.Contains(script, "Unregister-ScheduledTask") {
+	if made, set := f.index("PrepareTaskFolder "+ProfileTaskFolder), f.index("RegisterTask "+ProfileTaskFolder+`\`+ProfileTaskName); made < 0 || set < made {
+		t.Errorf("the folder is made in call %d, the task in call %d", made, set)
+	}
+	if script := decodedCommand(t, xml); !strings.Contains(script, "SID='"+sid+"'") || !strings.Contains(script, "DeleteFolder('"+strings.TrimPrefix(ProfileTaskFolder, `\`)+"', 0)") {
 		t.Errorf("boot task script:\n%s", script)
 	}
 	if _, ok := f.users[SupportUser]; ok {

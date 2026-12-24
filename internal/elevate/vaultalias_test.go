@@ -2,20 +2,23 @@ package elevate
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/engine"
 )
 
-// fakeFS is a Windows-like file system in memory: keys are clean paths, lower case.
+// fakeFS is a Windows-like file system in memory: keys are clean paths, lower case. It writes only below folders that
+// are held, and removes none that is.
 type fakeFS struct {
 	dirs      map[string]bool
 	junctions map[string]string
+	held      map[string]bool
 }
 
 func newFakeFS(dirs ...string) *fakeFS {
-	f := &fakeFS{dirs: map[string]bool{}, junctions: map[string]string{}}
+	f := &fakeFS{dirs: map[string]bool{}, junctions: map[string]string{}, held: map[string]bool{}}
 	for _, d := range dirs {
 		f.dirs[strings.ToLower(d)] = true
 	}
@@ -32,10 +35,41 @@ func (f *fakeFS) Stat(p string) (bool, bool, bool, error) {
 func (f *fakeFS) JunctionTarget(p string) (string, error) {
 	return f.junctions[strings.ToLower(p)], nil
 }
-func (f *fakeFS) Mkdir(p string) error           { f.dirs[strings.ToLower(p)] = true; return nil }
-func (f *fakeFS) MakeJunction(l, t string) error { f.junctions[strings.ToLower(l)] = t; return nil }
+func (f *fakeFS) Hold(p string) (func(), error) {
+	k := strings.ToLower(p)
+	if _, link := f.junctions[k]; link || !f.dirs[k] {
+		return nil, fmt.Errorf("%s is not a plain folder", p)
+	}
+	f.held[k] = true
+	return func() { delete(f.held, k) }, nil
+}
+
+// notHeld names a folder above p that could be moved now.
+func (f *fakeFS) notHeld(p string) error {
+	for q := strings.ToLower(parentWin(p)); len(q) > 3; q = parentWin(q) {
+		if !f.held[q] {
+			return fmt.Errorf("%s is changed, and nobody holds %s", p, q)
+		}
+	}
+	return nil
+}
+
+func (f *fakeFS) Mkdir(p string) error {
+	f.dirs[strings.ToLower(p)] = true
+	return f.notHeld(p)
+}
+func (f *fakeFS) MakeJunction(l, t string) error {
+	f.junctions[strings.ToLower(l)] = t
+	return f.notHeld(l)
+}
 func (f *fakeFS) RemoveDir(p string) error {
 	k := strings.ToLower(p)
+	if err := f.notHeld(p); err != nil {
+		return err
+	}
+	if f.held[k] {
+		return fmt.Errorf("%s is held", p)
+	}
 	delete(f.junctions, k)
 	delete(f.dirs, k)
 	return nil
@@ -73,6 +107,28 @@ func TestVaultAliasCreatesTheJunctionAndRecordsWhatItCreated(t *testing.T) {
 	if len(fs.junctions) != 0 || fs.dirs[strings.ToLower(`C:\Users\altname`)] || !fs.dirs[strings.ToLower(`C:\Users\anna\Vault`)] {
 		t.Fatalf("after undo: junctions %v, dirs %v", fs.junctions, fs.dirs)
 	}
+	if len(fs.held) != 0 {
+		t.Errorf("still held: %v", fs.held)
+	}
+}
+
+// Folders above the link: some are there and stay, the others are made, and an undo takes away what was made.
+func TestVaultAliasBelowSeveralFolders(t *testing.T) {
+	fs := newFakeFS(`C:\Users`, `C:\Users\altname`, `C:\Users\anna`, `C:\Users\anna\Vault`, `C:\Users\anna\Vault\.git`)
+	args := map[string]string{"link": `C:\Users\altname\a\b\Vault`, "target": `C:\Users\anna\Vault`}
+	created := ""
+	if err := (VaultAlias{FS: fs}).Run(context.Background(), args, testContext(), func(l engine.Line) { created = l.Args["created"] }); err != nil {
+		t.Fatal(err)
+	}
+	if want := `C:\Users\altname\a;C:\Users\altname\a\b`; created != want {
+		t.Fatalf("created %q, want %q", created, want)
+	}
+	if err := RemoveVaultAlias(fs, args["link"], strings.Split(created, ";")); err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.junctions) != 0 || fs.dirs[`c:\users\altname\a`] || !fs.dirs[`c:\users\altname`] || len(fs.held) != 0 {
+		t.Fatalf("after undo: junctions %v, dirs %v, held %v", fs.junctions, fs.dirs, fs.held)
+	}
 }
 
 func TestVaultAliasRefusesWhatIsInTheWay(t *testing.T) {
@@ -88,6 +144,11 @@ func TestVaultAliasRefusesWhatIsInTheWay(t *testing.T) {
 	elsewhere.junctions[strings.ToLower(`C:\Users\altname\Vault`)] = `C:\Windows`
 	if err := run(elsewhere); err == nil {
 		t.Error("an existing junction that points elsewhere is accepted")
+	}
+	linkAbove := newFakeFS(base...)
+	linkAbove.junctions[strings.ToLower(`C:\Users\altname`)] = `C:\Windows`
+	if err := run(linkAbove); err == nil || len(linkAbove.junctions) != 1 {
+		t.Errorf("a link above the link is accepted (%v): %v", err, linkAbove.junctions)
 	}
 	noGit := newFakeFS(`C:\Users`, `C:\Users\anna`, `C:\Users\anna\Vault`)
 	if err := run(noGit); err == nil {
