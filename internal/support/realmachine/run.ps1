@@ -119,11 +119,13 @@ function Check-Hers([string]$when, [bool]$there) {
     Check "${when}: she sees that support access is $(if ($there) { 'there' } else { 'not there' }), and no run at work" ($h.there -eq $there -and -not $h.error -and -not $h.working) ($h | ConvertTo-Json -Compress)
 }
 
-# Runs a script in her account, an ordinary one, and returns what it writes and its error.
+# Runs a script in her account, an ordinary one, and returns what it writes and its error. It goes there as a file: with
+# another account's sign-in Windows takes a command line of 1024 characters at most.
 function Invoke-AsHer([string]$script) {
     $out = Join-Path $hersDir 'as-her.txt'
-    $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ErrorActionPreference = 'Stop'; try { $script } catch { 'refused: ' + `$_.Exception.Message }"))
-    $null = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $code -Credential $herLogin -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+    $file = Join-Path $hersDir 'as-her.ps1'
+    Set-Content $file -Encoding utf8BOM "`$ErrorActionPreference = 'Stop'; try { $script } catch { 'refused: ' + `$_.Exception.Message }"
+    $null = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $file -Credential $herLogin -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err"
     ((Get-Content $out, "$out.err" -Raw) -join '').Trim()
 }
 

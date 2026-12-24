@@ -150,6 +150,10 @@ func TestVaultAliasRefusesWhatIsInTheWay(t *testing.T) {
 	if err := run(linkAbove); err == nil || len(linkAbove.junctions) != 1 {
 		t.Errorf("a link above the link is accepted (%v): %v", err, linkAbove.junctions)
 	}
+	noProfiles := newFakeFS(base[1:]...)
+	if err := run(noProfiles); err == nil || noProfiles.dirs[`c:\users`] {
+		t.Errorf("the profiles folder is made (%v)", err)
+	}
 	noGit := newFakeFS(`C:\Users`, `C:\Users\anna`, `C:\Users\anna\Vault`)
 	if err := run(noGit); err == nil {
 		t.Error("a target without a git repository is accepted")
