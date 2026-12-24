@@ -5,8 +5,15 @@ name: Support setup on a real Windows
 # a fake PC, and a fake answers what its author believes. internal/support/realmachine holds the program and the script.
 
 on:
-  push:
-    branches: [try/admin-folders]
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/support/**"
+      - "internal/gate/**"
+      - "internal/elevate/**"
+      - "internal/winenv/**"
+      - ".github/workflows/support-machine.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
