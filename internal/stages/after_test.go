@@ -993,7 +993,7 @@ func TestFertigDeletesOnlyHerDownload(t *testing.T) {
 	if mark, err := f.Enter(ctx(t), u); err != nil || mark != StageDone {
 		t.Fatal(mark, err)
 	}
-	if u.st.Fertig.CanDelete || !u.st.NoReport || u.st.Fertig.Shortcut != "Beispiel" || u.st.Fertig.LogPath != `C:\log.txt` {
+	if u.st.Fertig.CanDelete || u.st.Fertig.ProgramCopy || !u.st.NoReport || u.st.Fertig.Shortcut != "Beispiel" || u.st.Fertig.LogPath != `C:\log.txt` {
 		t.Errorf("fertig %+v, no report %v", u.st.Fertig, u.st.NoReport)
 	}
 	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || len(recycled) > 0 {
@@ -1002,6 +1002,9 @@ func TestFertigDeletesOnlyHerDownload(t *testing.T) {
 	installed = true
 	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || !slices.Equal(recycled, []string{exe}) {
 		t.Errorf("installed copy: %v, recycled %v", err, recycled)
+	}
+	if _, err := f.Enter(ctx(t), u); err != nil || !u.st.Fertig.CanDelete || !u.st.Fertig.ProgramCopy {
+		t.Errorf("installed copy: %v, fertig %+v; want the question and the copy", err, u.st.Fertig)
 	}
 	f.Installer = filepath.Join(home, "Desktop", "Jules-Solutions-Installer.exe")
 	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || len(recycled) != 1 {
@@ -1069,7 +1072,7 @@ func TestAfterTextsInCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	for k, vars := range map[i18n.Key][]string{
-		noteProfilNichtSauber: {"zweig"}, noteProfilNichtVerbunden: nil, noteUndoFertig: nil, noteUndoTeilweise: {"schritte"},
+		noteProfilNichtSauber: {"zweig"}, noteProfilNichtVerbunden: nil, noteUndoTeilweise: {"schritte"},
 		noteUndoNichts: nil, noteUndoListe: nil, noteKeinSchluessel: nil,
 	} {
 		if !cat.Has(k) {

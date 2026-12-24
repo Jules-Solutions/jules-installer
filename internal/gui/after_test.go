@@ -125,14 +125,26 @@ func TestFertigPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	program, err := cat.For(i18n.Du).T("rueckgaengig.bleibt_programm", nil) // only when there is a copy of the program
+	if err != nil {
+		t.Fatal(err)
+	}
 	for undo, want := range map[string][2]bool{"": {false, false}, "liste": {true, false}, "laeuft": {false, false}, "fertig": {false, true}} {
-		s.Undo = undo
-		if vm, err = SceneView(cat, s, PageFertig); err != nil {
-			t.Fatal(err)
-		}
-		inDialog := vm.Dialog != nil && strings.Contains(blockText(ViewModel{Blocks: vm.Dialog.Blocks}), stays)
-		if onPage := strings.Contains(blockText(vm), stays); inDialog != want[0] || onPage != want[1] {
-			t.Errorf("undo %q: what stays is in the dialog %v, on the page %v; want %v", undo, inDialog, onPage, want)
+		for _, copied := range []bool{false, true} {
+			s.Undo, s.Fertig.ProgramCopy = undo, copied
+			if vm, err = SceneView(cat, s, PageFertig); err != nil {
+				t.Fatal(err)
+			}
+			dialog, page := "", blockText(vm)
+			if vm.Dialog != nil {
+				dialog = blockText(ViewModel{Blocks: vm.Dialog.Blocks})
+			}
+			if got := [2]bool{strings.Contains(dialog, stays), strings.Contains(page, stays)}; got != want {
+				t.Errorf("undo %q: what stays is in the dialog and on the page %v; want %v", undo, got, want)
+			}
+			if got := [2]bool{strings.Contains(dialog, program), strings.Contains(page, program)}; got != [2]bool{want[0] && copied, want[1] && copied} {
+				t.Errorf("undo %q, a copy of the program %v: named in the dialog and on the page %v", undo, copied, got)
+			}
 		}
 	}
 }
@@ -143,7 +155,7 @@ func TestFernwartungStatesAndRemoval(t *testing.T) {
 	cat := catalog(t)
 	for step, removable := range map[string]bool{
 		"nicht_gebaut": false, "nicht_gewaehlt": false, "admin": false, "spaeter": false, "entfernen": false,
-		"entfernt": false, "eingerichtet": true, "fehlgeschlagen": true,
+		"entfernt": false, "abgelehnt": false, "eingerichtet": true, "fehlgeschlagen": true,
 	} {
 		s := richState(t, i18n.Du)
 		s.Consent.Given = true
@@ -154,6 +166,20 @@ func TestFernwartungStatesAndRemoval(t *testing.T) {
 		}
 		if hasAction(vm, ActEntfernen) != removable {
 			t.Errorf("%s: «Fernwartung entfernen» offered %v, want %v", step, !removable, removable)
+		}
+	}
+	// Removed: the page names the rest Windows deletes at its next start only when there is one.
+	rest, _ := cat.For(i18n.Du).T("gate.fenster.entfernt_neustart", nil)
+	for _, on := range []bool{false, true} {
+		s := richState(t, i18n.Du)
+		s.Consent.Given = true
+		s.Support.Step, s.Support.AtBoot = "entfernt", on
+		vm, err := SceneView(cat, s, PageFernwartung)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(blockText(vm), rest); got != on {
+			t.Errorf("removed with a rest %v: the page names it %v", on, got)
 		}
 	}
 	admin, _ := cat.For(i18n.Du).T("rueckgaengig.admin", nil)
@@ -168,6 +194,62 @@ func TestFernwartungStatesAndRemoval(t *testing.T) {
 		}
 		if got := strings.Contains(blockText(ViewModel{Blocks: vm.Dialog.Blocks}), admin); got != on {
 			t.Errorf("undo list with a machine part %v: says it asks for an administrator %v", on, got)
+		}
+	}
+}
+
+// Page 10 says only what is true: «Alles ist eingerichtet» when nothing waits, the Start-menu entry «Jules Fernwartung»
+// only when it is there, and after «Rückgängig machen» that it is reverted, in place of how to start what is gone.
+func TestFertigSaysWhatIsTrue(t *testing.T) {
+	cat := catalog(t)
+	keys := map[string]i18n.Key{"all": "fertig.text", "open": "fertig.text_offen", "entry": "fertig.hilfe", "help": "fertig.hilfe_ohne_fernwartung",
+		"start": "fertig.starten", "undone": "rueckgaengig.fertig", "keep": "fertig.installer_behalten"}
+	for _, c := range []struct {
+		name string
+		set  func(s *State)
+		want []string
+	}{
+		{"everything is set up", func(s *State) { s.Support.Step = "eingerichtet" }, []string{"all", "entry", "keep", "start"}},
+		{"a resumed run on page 10", func(*State) {}, []string{"all", "entry", "keep", "start"}},
+		{"support not chosen", func(s *State) { s.Consent.Support, s.Support.Step = SupportNone, "nicht_gewaehlt" }, []string{"all", "help", "keep", "start"}},
+		{"support removed on page 9", func(s *State) { s.Support.Step = "entfernt" }, []string{"all", "help", "keep", "start"}},
+		{"support refused", func(s *State) { s.Support.Step = "abgelehnt" }, []string{"help", "keep", "open", "start"}},
+		{"support not in this build", func(s *State) { s.Support.Step = "nicht_gebaut" }, []string{"help", "keep", "open", "start"}},
+		{"the prompt cancelled", func(s *State) { s.Programmes.AdminCancelled, s.Support.Step = true, "spaeter" }, []string{"help", "keep", "open", "start"}},
+		{"programs wait for an administrator", func(s *State) { s.Programmes.Part, s.Support.Step = "ohne_admin", "eingerichtet" }, []string{"entry", "keep", "open", "start"}},
+		{"the undo's list", func(s *State) { s.Undo, s.Support.Step = "liste", "eingerichtet" }, []string{"all", "entry", "keep", "start"}},
+		{"the undo runs", func(s *State) { s.Undo, s.Support.Step = "laeuft", "eingerichtet" }, []string{"help", "keep"}},
+		{"undone in part", func(s *State) { s.Undo, s.Support.Step = "teilweise", "eingerichtet" }, []string{"help", "keep"}},
+		{"undone", func(s *State) { s.Undo, s.Support.Step = "fertig", "eingerichtet" }, []string{"help", "undone"}},
+	} {
+		s := richState(t, i18n.Du)
+		s.Consent.Given, s.Consent.Support, s.Fertig.Shortcut = true, SupportOnRequest, "Beispiel"
+		s.Programmes = Programmes{Part: "done"}
+		c.set(s)
+		vm, err := SceneView(cat, s, PageFertig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for name, k := range keys {
+			vars := map[string]string{}
+			if k == "fertig.starten" {
+				vars["verknuepfung"] = s.Fertig.Shortcut
+			}
+			text, err := cat.For(i18n.Du).T(k, vars)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(blockText(vm), text) {
+				got = append(got, name)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: page 10 says %v, want %v", c.name, got, c.want)
+		}
+		if hasAction(vm, ActRueckgaengig) != (s.Undo != "fertig") {
+			t.Errorf("%s: «Rückgängig machen» offered %v", c.name, hasAction(vm, ActRueckgaengig))
 		}
 	}
 }

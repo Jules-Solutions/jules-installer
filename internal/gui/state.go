@@ -175,11 +175,13 @@ type Server struct {
 // SupportStage is page 9's sub-state.
 type SupportStage struct {
 	// The machine part (stages.SupportStage): "nicht_gewaehlt", "nicht_gebaut", "admin" (its own prompt),
-	// "eingerichtet", "fehlgeschlagen", "spaeter" (the prompt was cancelled), "entfernen", "entfernt".
+	// "eingerichtet", "fehlgeschlagen", "abgelehnt" (something on this PC stands in the way; the page's note says
+	// what), "spaeter" (the prompt was cancelled), "entfernen", "entfernt".
 	// Tailscale and the test with Jules: "tailscale", "falsches_netz", "teilen", "test", "ok".
 	Step    string
 	Tailnet string
 	Since   string // the time of the test connection
+	AtBoot  bool   // removed, and Windows deletes a small rest at the next start
 }
 
 // FertigInfo is what page 10 names.
@@ -188,6 +190,9 @@ type FertigInfo struct {
 	Shortcut string
 	LogPath  string
 	KeyItem  string // her key's item in 1Password, which «Rückgängig machen» leaves there
+	// ProgramCopy: the elevated phase's copy of this program is in %ProgramFiles%, which «Rückgängig machen» leaves there
+	// too.
+	ProgramCopy bool
 	// CanDelete: the question whether the downloaded installer goes is asked (the installed copy is there, and the
 	// running program is her download).
 	CanDelete bool

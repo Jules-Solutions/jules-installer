@@ -88,6 +88,19 @@ func resultOf(p elevate.Plan, failed ...string) elevate.Result {
 	return res
 }
 
+// refusedFor is the elevated phase's result when the support setup finds key in its way (support.Refused): the plan's
+// other steps are done, and the refusal's line names the reason.
+func refusedFor(p elevate.Plan, key string) elevate.Result {
+	res := resultOf(p, support.SetupStep)
+	for i := range res.Steps {
+		if res.Steps[i].Step == support.SetupStep {
+			line := (&support.Refused{Key: key, Args: map[string]string{"programm": `C:\ssh\sshd.exe`, "zeile": "Port 2222", "regel": "SSH"}}).Line()
+			res.Steps[i].Exit, res.Steps[i].Lines = -1, []engine.Line{line}
+		}
+	}
+	return res
+}
+
 func answerWith(err error) func(elevate.Plan) (elevate.Result, error) {
 	return func(elevate.Plan) (elevate.Result, error) { return elevate.Result{}, err }
 }
@@ -95,7 +108,7 @@ func answerWith(err error) func(elevate.Plan) (elevate.Result, error) {
 // The plan for the rows her run left to the machine scope, in the setup's order, passes the elevated phase's
 // allow-list; a row no machine step does stays missing; a run for the program's copy alone gets step 00.
 func TestMachinePlan(t *testing.T) {
-	sup, err := supportEntry(gui.SupportOnRequest, support.PCPrivate, func() error { return nil })
+	sup, err := supportEntry(gui.SupportOnRequest, support.PCPrivate, i18n.Du, func() error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +116,7 @@ func TestMachinePlan(t *testing.T) {
 	want := elevate.Plan{
 		{Step: planPrepare, Args: map[string]string{}},
 		{Step: planToolchain, Args: map[string]string{"Only": strings.Join(elevate.MachinePackages, ",")}},
-		{Step: support.SetupStep, Args: map[string]string{support.ArgMode: gui.SupportOnRequest, support.ArgPC: support.PCPrivate}},
+		{Step: support.SetupStep, Args: map[string]string{support.ArgMode: gui.SupportOnRequest, support.ArgPC: support.PCPrivate, support.ArgAddress: "du"}},
 	}
 	if !reflect.DeepEqual(p, want) || !slices.Equal(rest, []string{"unbekannt"}) {
 		t.Errorf("plan %+v, rest %v; want %+v and the unknown row", p, rest, want)
@@ -117,26 +130,32 @@ func TestMachinePlan(t *testing.T) {
 }
 
 // Her choice on page 4 is the support setup's mode (the same word in the window and the gate); a mode this build
-// does not offer, or a build without the support key, gives no entry, so the plan is never refused for it.
+// does not offer, or a build without the support key, gives no entry, so the plan is never refused for it. Her form
+// of address goes with it, for the gate's own window; without one the entry names none.
 func TestSupportEntry(t *testing.T) {
 	if gate.Mode(gui.SupportOnRequest) != gate.ModeAufAnfrage || gate.Mode(gui.SupportStanding) != gate.ModeStaendig {
 		t.Fatal("the window's support choices and the gate's modes differ")
 	}
 	ok := func() error { return nil }
 	for _, m := range support.Offered {
-		e, err := supportEntry(string(m), support.PCManaged, ok)
-		if err != nil || e.Step != support.SetupStep {
-			t.Errorf("offered mode %s: %+v %v", m, e, err)
-			continue
-		}
-		if err := (support.Setup{}).Validate(e.Args, testMachine); err != nil {
-			t.Errorf("the support setup refuses its entry %+v: %v", e.Args, err)
+		for _, a := range append([]i18n.Address{""}, i18n.Addresses...) {
+			e, err := supportEntry(string(m), support.PCManaged, a, ok)
+			if err != nil || e.Step != support.SetupStep {
+				t.Errorf("offered mode %s: %+v %v", m, e, err)
+				continue
+			}
+			if got, there := e.Args[support.ArgAddress]; got != string(a) || there != (a != "") {
+				t.Errorf("address %q: the entry has %+v", a, e.Args)
+			}
+			if err := (support.Setup{}).Validate(e.Args, testMachine); err != nil {
+				t.Errorf("the support setup refuses its entry %+v: %v", e.Args, err)
+			}
 		}
 	}
-	if _, err := supportEntry(gui.SupportStanding, support.PCPrivate, ok); !errors.Is(err, errModeNotOffered) {
+	if _, err := supportEntry(gui.SupportStanding, support.PCPrivate, i18n.Du, ok); !errors.Is(err, errModeNotOffered) {
 		t.Errorf("standing mode: %v, want errModeNotOffered", err)
 	}
-	if _, err := supportEntry(gui.SupportOnRequest, support.PCPrivate, func() error { return support.ErrNoSupportKey }); !errors.Is(err, support.ErrNoSupportKey) {
+	if _, err := supportEntry(gui.SupportOnRequest, support.PCPrivate, i18n.Du, func() error { return support.ErrNoSupportKey }); !errors.Is(err, support.ErrNoSupportKey) {
 		t.Errorf("no support key: %v", err)
 	}
 }
@@ -363,7 +382,7 @@ func programmeWithMachine(t *testing.T, m Elevated, out map[string][]string) (*P
 		SupportAvailable: func() error { return nil }, PC: func() string { return support.PCPrivate },
 		ProgramInstalled: func() bool { return true }}
 	u := newLineUpdater()
-	u.st.Consent.Support = gui.SupportOnRequest
+	u.st.Consent.Support, u.st.Address = gui.SupportOnRequest, i18n.Du
 	return p, u, o
 }
 
@@ -387,7 +406,7 @@ func TestProgrammeMachinePart(t *testing.T) {
 	want := elevate.Plan{
 		{Step: planPrepare, Args: map[string]string{}},
 		{Step: planToolchain, Args: map[string]string{"Only": "node"}},
-		{Step: support.SetupStep, Args: map[string]string{support.ArgMode: gui.SupportOnRequest, support.ArgPC: support.PCPrivate}},
+		{Step: support.SetupStep, Args: map[string]string{support.ArgMode: gui.SupportOnRequest, support.ArgPC: support.PCPrivate, support.ArgAddress: "du"}},
 	}
 	if len(runs) != 1 || !reflect.DeepEqual(runs[0], want) {
 		t.Fatalf("elevated runs %+v, want one: %+v", runs, want)
@@ -411,6 +430,13 @@ func TestProgrammeMachinePart(t *testing.T) {
 	p2, u2, o2 := programmeWithMachine(t, m2, her5b)
 	if mark, err := p2.Enter(ctx(t), u2); err != nil || mark != StageDone || o2.takeSupport() != supportFailed {
 		t.Errorf("support failed: %q %v", mark, err)
+	}
+
+	// Something on this PC stands in the way of the support setup: the same, and page 9 is told what.
+	mr := &fakeElevated{answer: func(p elevate.Plan) (elevate.Result, error) { return refusedFor(p, "firewall_aus"), nil }}
+	pr, ur, or := programmeWithMachine(t, mr, her5b)
+	if mark, err := pr.Enter(ctx(t), ur); err != nil || mark != StageDone || or.reason().Key != "engine.support.abgelehnt.firewall_aus" || or.takeSupport() != supportRefused {
+		t.Errorf("support refused: %q %v, page 9 is told %+v", mark, err, or.reason())
 	}
 
 	// A machine step fails: the page fails with the note, «Nochmals versuchen» runs it again.
@@ -491,7 +517,7 @@ func supportStage(t *testing.T, m Elevated) (*SupportStage, *lineUpdater, string
 	s := &SupportStage{Machine: m, Outcome: &MachineOutcome{}, Available: func() error { return nil },
 		PC: func() string { return support.PCManaged }, Setup: setup}
 	u := newLineUpdater()
-	u.st.Consent.Support = gui.SupportOnRequest
+	u.st.Consent.Support, u.st.Address = gui.SupportOnRequest, i18n.Du
 	return s, u, state
 }
 
@@ -536,7 +562,7 @@ func TestSupportStage(t *testing.T) {
 	if mark, err := s.Enter(ctx(t), u); err != nil || mark != StageDone || u.st.Support.Step != supportSetUp {
 		t.Fatalf("again: %q %v, step %q", mark, err, u.st.Support.Step)
 	}
-	want := elevate.Plan{{Step: support.SetupStep, Args: map[string]string{support.ArgMode: gui.SupportOnRequest, support.ArgPC: support.PCManaged}}}
+	want := elevate.Plan{{Step: support.SetupStep, Args: map[string]string{support.ArgMode: gui.SupportOnRequest, support.ArgPC: support.PCManaged, support.ArgAddress: "du"}}}
 	if r := m.runs(); len(r) != 1 || !reflect.DeepEqual(r[0], want) {
 		t.Errorf("own run %+v, want %+v", r, want)
 	} else {
@@ -553,6 +579,60 @@ func TestSupportStage(t *testing.T) {
 	s, u, _ = supportStage(t, m)
 	if _, err := s.Enter(ctx(t), u); !errors.Is(err, ErrSupportFailed) || u.st.Support.Step != supportFailed {
 		t.Errorf("own run failed: %v, step %q", err, u.st.Support.Step)
+	}
+}
+
+// Something on this PC stands in the way of the support setup, and nothing was changed: page 9 says what it is in her
+// form of address, whether page 5's run found it or the page's own, and offers neither a removal nor another try. Her
+// run goes on, and a later start tries again. Every reason the setup knows is tried.
+func TestSupportRefused(t *testing.T) {
+	cat, err := i18n.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(support.RefusedKeys) == 0 {
+		t.Fatal("no reasons: nothing would be checked")
+	}
+	for _, key := range support.RefusedKeys {
+		for _, a := range i18n.Addresses {
+			for _, onPage5 := range []bool{true, false} {
+				m := &fakeElevated{answer: func(p elevate.Plan) (elevate.Result, error) { return refusedFor(p, key), nil }}
+				s, u, _ := supportStage(t, m)
+				u.st.Address, u.st.Consent.Given = a, true
+				if onPage5 {
+					s.Outcome.setResult(refusedFor(elevate.Plan{{Step: support.SetupStep}}, key))
+				}
+				if mark, err := s.Enter(ctx(t), u); err != nil || mark != StageWaiting || u.st.Support.Step != supportRefused || (len(m.runs()) == 0) != onPage5 {
+					t.Errorf("%s, page 5 %v: %q %v, step %q, %d runs", key, onPage5, mark, err, u.st.Support.Step, len(m.runs()))
+					continue
+				}
+				u.st.Phases[gui.PageFernwartung] = gui.PhaseDone // as the controller sets it when a stage ends without an error
+				vm, err := gui.SceneView(cat, u.st, gui.PageFernwartung)
+				if err != nil {
+					t.Fatal(err)
+				}
+				line := (&support.Refused{Key: key, Args: map[string]string{"programm": `C:\ssh\sshd.exe`, "zeile": "Port 2222", "regel": "SSH"}}).Line()
+				want, err := cat.For(a).T(i18n.Key(line.TextKey), line.Args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var page strings.Builder
+				for _, b := range vm.Blocks {
+					for _, sp := range b.Spans {
+						page.WriteString(sp.Text)
+					}
+				}
+				var acts []string
+				for _, ac := range vm.Actions {
+					if !ac.Disabled {
+						acts = append(acts, ac.ID)
+					}
+				}
+				if !strings.Contains(page.String(), want) || slices.Contains(acts, gui.ActEntfernen) || slices.Contains(acts, gui.ActNochmals) || !slices.Contains(acts, gui.ActWeiter) {
+					t.Errorf("%s %s: page 9 says %q and offers %v; want %q, and only to go on", key, a, page.String(), acts, want)
+				}
+			}
+		}
 	}
 }
 
@@ -575,6 +655,19 @@ func TestSupportRemove(t *testing.T) {
 	allowListed(t, want)
 	if u.st.Support.Step != "entfernt" || stagesOf(t, state)[string(gui.PageFernwartung)] != StageDone {
 		t.Errorf("removed: step %q, mark %q", u.st.Support.Step, stagesOf(t, state)[string(gui.PageFernwartung)])
+	}
+	if u.st.Support.AtBoot {
+		t.Error("removed whole: the page names a rest for the next start")
+	}
+	// A small rest goes at the next start of Windows, and the page is told.
+	m = &fakeElevated{answer: func(p elevate.Plan) (elevate.Result, error) {
+		res := resultOf(p)
+		res.Steps[0].Lines = []engine.Line{{V: 1, Step: support.RemoveStep, Kind: "note", ID: "x", TextKey: "engine.support_entfernen.3.beim_neustart"}}
+		return res, nil
+	}}
+	s, u, _ = supportStage(t, m)
+	if _, err := s.Act(ctx(t), gui.ActEntfernen, "", u); err != nil || u.st.Support.Step != "entfernt" || !u.st.Support.AtBoot {
+		t.Errorf("a rest at the next start: %v, step %q, at boot %v", err, u.st.Support.Step, u.st.Support.AtBoot)
 	}
 	m = &fakeElevated{answer: answerWith(elevate.ErrCancelled)}
 	s, u, _ = supportStage(t, m)

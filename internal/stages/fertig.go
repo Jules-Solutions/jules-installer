@@ -19,7 +19,6 @@ import (
 
 // Page 10's notes (drafts for his read at t52).
 const (
-	noteUndoFertig    = i18n.Key("rueckgaengig.fertig")       // every step reverted what it recorded
 	noteUndoTeilweise = i18n.Key("rueckgaengig.teilweise")    // a step failed; the others went on
 	noteUndoNichts    = i18n.Key("rueckgaengig.nichts")       // the -WhatIf pass found nothing recorded to revert
 	noteUndoListe     = i18n.Key("rueckgaengig.liste_fehler") // the -WhatIf pass failed: nothing was changed
@@ -74,7 +73,7 @@ func (f *FertigStage) Enter(_ context.Context, u PageUpdater) (string, error) {
 		return "", err
 	}
 	info := gui.FertigInfo{Folder: d.VaultDir(), Shortcut: d.setting("ShortcutName", ""), LogPath: f.LogPath,
-		KeyItem: keystore.ItemTitle, CanDelete: f.canDelete()}
+		KeyItem: keystore.ItemTitle, CanDelete: f.canDelete(), ProgramCopy: f.installed()}
 	u.Update(func(st *gui.State) {
 		st.Fertig = info
 		st.NoReport = f.Report == nil
@@ -83,14 +82,18 @@ func (f *FertigStage) Enter(_ context.Context, u PageUpdater) (string, error) {
 	return StageDone, nil
 }
 
+// installed: the elevated phase's copy of the program is in %ProgramFiles%\Jules Solutions.
+func (f *FertigStage) installed() bool {
+	if f.ProgramInstalled != nil {
+		return f.ProgramInstalled()
+	}
+	return programInstalled()
+}
+
 // canDelete: the installed copy is there, and the running program is the download in her Downloads folder.
 func (f *FertigStage) canDelete() bool {
-	installed := f.ProgramInstalled
-	if installed == nil {
-		installed = programInstalled
-	}
 	home := os.Getenv("USERPROFILE")
-	if f.Installer == "" || home == "" || !installed() {
+	if f.Installer == "" || home == "" || !f.installed() {
 		return false
 	}
 	return strings.EqualFold(filepath.Dir(f.Installer), filepath.Join(home, "Downloads"))
@@ -258,7 +261,7 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 	if err := f.Setup.Withdraw(); err != nil {
 		return err
 	}
-	u.Update(func(st *gui.State) { st.Undo, st.Notes[gui.PageFertig] = "fertig", gui.T(noteUndoFertig) })
+	u.Update(func(st *gui.State) { st.Undo = "fertig" }) // the page says it in place of «Alles ist eingerichtet»
 	return nil
 }
 

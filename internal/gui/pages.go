@@ -608,11 +608,17 @@ func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 		removable = false
 	case "entfernt":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "fernwartung.entfernt", nil))
+		if s.Support.AtBoot {
+			vm.Blocks = append(vm.Blocks, t.para(BlockText, "gate.fenster.entfernt_neustart", nil)) // as her Start-menu window says it
+		}
 		removable = false
 	case "eingerichtet":
 		vm.Blocks = append(vm.Blocks, t.note(ToneOK, "fernwartung.eingerichtet", nil))
 	case "fehlgeschlagen":
 		// The page's note says what happened (Notes).
+	case "abgelehnt":
+		// The page's note says what stands in the way (Notes); nothing was set up.
+		removable = false
 	case "falsches_netz":
 		vm.Blocks = append(vm.Blocks, t.note(ToneStop, "fernwartung.falsches_netz", nil))
 	case "teilen":
@@ -645,21 +651,47 @@ func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	}
 }
 
+// supportAbsent: this run left no support on her PC, though she chose it: this build cannot set it up, something on the
+// PC stood in the way, the administrator prompt was cancelled, or she removed it on page 9.
+func supportAbsent(s *State) bool {
+	switch s.Support.Step {
+	case "nicht_gebaut", "abgelehnt", "spaeter", "entfernt":
+		return true
+	}
+	return false
+}
+
+// waits: a part of the setup still waits for Jules or an administrator.
+func waits(s *State) bool {
+	return s.Programmes.Part == "ohne_admin" || s.Programmes.AdminCancelled || supportAbsent(s) && s.Support.Step != "entfernt"
+}
+
 func buildFertig(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fertig.titel")
-	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text", nil))
+	undoing := s.Undo != "" && s.Undo != "liste" // «Rückgängig machen» runs, or has run
+	switch {
+	case s.Undo == "fertig":
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.fertig", nil))
+	case undoing: // the rows say what is reverted, the page's note what was not
+	case waits(s):
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text_offen", nil))
+	default:
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text", nil))
+	}
 	if s.Fertig.Folder != "" {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.wo", map[string]string{"ordner": s.Fertig.Folder}))
 	}
-	if s.Fertig.Shortcut != "" {
+	if s.Fertig.Shortcut != "" && !undoing {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.starten", map[string]string{"verknuepfung": s.Fertig.Shortcut}))
 	}
-	if s.SupportChosen() {
+	if s.SupportChosen() && !supportAbsent(s) && !undoing { // the Start-menu entry the text names is there
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe", nil))
 	} else {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe_ohne_fernwartung", nil))
 	}
-	vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.rueckgaengig", nil))
+	if !undoing {
+		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.rueckgaengig", nil))
+	}
 	if s.Fertig.LogPath != "" {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "common.protokoll", map[string]string{"pfad": s.Fertig.LogPath}))
 	}
@@ -667,12 +699,16 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 	if s.Undo != "" && s.Undo != "liste" {
 		appendProgress(t, s, PageFertig, vm)
 	}
-	stays := t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem})
-	if s.Undo == "fertig" {
-		vm.Blocks = append(vm.Blocks, stays)
+	stays := []Block{t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem})}
+	if s.Fertig.ProgramCopy {
+		stays = append(stays, t.para(BlockText, "rueckgaengig.bleibt_programm", nil))
 	}
-	undo := Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: true, Disabled: s.Undo == "laeuft"}
-	vm.Actions = append(vm.Actions, undo)
+	if s.Undo == "fertig" {
+		vm.Blocks = append(vm.Blocks, stays...)
+	}
+	if s.Undo != "fertig" {
+		vm.Actions = append(vm.Actions, Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: true, Disabled: s.Undo == "laeuft"})
+	}
 	if !s.NoReport {
 		vm.Actions = append(vm.Actions, Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true})
 	}
@@ -683,7 +719,9 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 			t.action(ActLoeschenJa, "fertig.loeschen_ja", true))
 	} else {
 		// No installed copy yet: the download is what «Rückgängig machen» runs from later, so it stays.
-		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.installer_behalten", nil))
+		if s.Undo != "fertig" {
+			vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.installer_behalten", nil))
+		}
 		vm.Actions = append(vm.Actions, t.action(ActSchliessen, "common.schliessen", true))
 	}
 	if s.Undo == "liste" {
@@ -699,7 +737,7 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 		if s.UndoAdmin {
 			blocks = append(blocks, t.para(BlockText, "rueckgaengig.admin", nil))
 		}
-		blocks = append(blocks, stays)
+		blocks = append(blocks, stays...)
 		vm.Dialog = &Dialog{
 			Spans:  Rich(t.k("rueckgaengig.frage")),
 			Blocks: blocks,

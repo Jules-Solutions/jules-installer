@@ -90,7 +90,8 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 		installed = programInstalled
 	}
 	var mode string
-	u.Read(func(st *gui.State) { mode = st.Consent.Support })
+	var addr i18n.Address
+	u.Read(func(st *gui.State) { mode, addr = st.Consent.Support, st.Address })
 	// The support setup goes into 5c's run when she chose it and this build can set it up.
 	var sup *elevate.Entry
 	if supportChosen(mode) && p.Machine != nil {
@@ -98,7 +99,7 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 		if pc == nil {
 			pc = defaultPC(p.Log)
 		}
-		e, err := supportEntry(mode, pc(), p.SupportAvailable)
+		e, err := supportEntry(mode, pc(), addr, p.SupportAvailable)
 		if err != nil {
 			p.Log.printf("programme: support is not set up in this run: %v", err)
 			p.Outcome.setSupport(supportNotHere)
@@ -146,11 +147,7 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 	}
 	showResult(res, u.Line, p.Log)
 	if sup != nil {
-		if s, ok := stepResult(res, sup.Step); ok && entryDone(s) {
-			p.Outcome.setSupport(supportSetUp)
-		} else {
-			p.Outcome.setSupport(supportFailed) // page 9 says so; the programs of 5c are this page's
-		}
+		p.Outcome.setResult(res) // page 9 says what became of it; the programs of 5c are this page's
 	}
 	var sstep string
 	if sup != nil {

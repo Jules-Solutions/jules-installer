@@ -33,6 +33,8 @@ var ErrSupportBusy = errors.New("stages: the support removal runs already")
 //   - eingerichtet: the setup finished, the gate is closed, the Start-menu entry is there (done);
 //   - fehlgeschlagen: the setup did not finish; «Nochmals versuchen» runs it in a run of its own, «Fernwartung
 //     entfernen» removes what it set up (failed);
+//   - abgelehnt: something on this PC stands in the way (an SSH server of its own, the firewall off); the setup changed
+//     nothing, and the page says what it is and to call Jules (waiting: a later start tries again);
 //   - spaeter: the admin prompt was cancelled; nothing is set up (waiting: a later start asks again).
 //
 // Page 5's run hands its outcome over in Outcome. Without one (a resumed run, or «Nochmals versuchen» here), the page
@@ -61,7 +63,8 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 		delete(st.Notes, gui.PageFernwartung)
 	})
 	var mode string
-	u.Read(func(st *gui.State) { mode = st.Consent.Support })
+	var addr i18n.Address
+	u.Read(func(st *gui.State) { mode, addr = st.Consent.Support, st.Address })
 	step := func(v string) { u.Update(func(st *gui.State) { st.Support.Step = v }) }
 	if !supportChosen(mode) {
 		step("nicht_gewaehlt")
@@ -71,7 +74,7 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 	if pc == nil {
 		pc = defaultPC(s.Log)
 	}
-	entry, err := supportEntry(mode, "", s.Available)
+	entry, err := supportEntry(mode, "", addr, s.Available)
 	if err == nil && s.Machine == nil {
 		err = errors.New("this program has no elevated phase")
 	}
@@ -86,6 +89,8 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 		return StageDone, nil
 	case supportFailed:
 		return s.failed(u)
+	case supportRefused:
+		return s.refused(u, s.Outcome.reason())
 	case supportLater:
 		step(supportLater)
 		return StageWaiting, nil
@@ -107,11 +112,21 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 		return s.failed(u)
 	}
 	showResult(res, nil, s.Log)
-	if r, ok := stepResult(res, support.SetupStep); ok && entryDone(r) {
+	switch got, why := supportResult(res); got {
+	case supportSetUp:
 		step(supportSetUp)
 		return StageDone, nil
+	case supportRefused:
+		return s.refused(u, why)
 	}
 	return s.failed(u)
+}
+
+// refused is the page after a setup that found something in its way: why is the note. Nothing was changed, so there is
+// nothing to try again here and nothing to remove, and her run goes on.
+func (s *SupportStage) refused(u PageUpdater, why gui.Text) (string, error) {
+	u.Update(func(st *gui.State) { st.Support.Step, st.Notes[gui.PageFernwartung] = supportRefused, why })
+	return StageWaiting, nil
 }
 
 // failed is the page after a setup that did not finish: the note, and «Fernwartung entfernen» for what it set up.
@@ -159,11 +174,14 @@ func (s *SupportStage) Act(ctx context.Context, action, _ string, u PageUpdater)
 		u.Phase(gui.PhaseDone)
 		return true, nil
 	}
+	atBoot := false
 	if err == nil {
 		showResult(res, nil, s.Log)
-		if r, ok := stepResult(res, support.RemoveStep); !ok || !entryDone(r) {
+		r, ok := stepResult(res, support.RemoveStep)
+		if !ok || !entryDone(r) {
 			err = errors.New("the removal left parts")
 		}
+		atBoot = support.FinishesAtBoot(r)
 	}
 	if err != nil {
 		s.Log.printf("fernwartung: removal: %v", err)
@@ -180,7 +198,7 @@ func (s *SupportStage) Act(ctx context.Context, action, _ string, u PageUpdater)
 			s.Log.printf("fernwartung: the page's mark: %v", err)
 		}
 	}
-	u.Update(func(st *gui.State) { st.Support.Step = "entfernt" })
+	u.Update(func(st *gui.State) { st.Support.Step, st.Support.AtBoot = "entfernt", atBoot })
 	u.Phase(gui.PhaseDone)
 	return true, nil
 }

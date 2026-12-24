@@ -1229,6 +1229,11 @@ sie = "Fertig"
 du = "Alles ist eingerichtet."
 sie = "Alles ist eingerichtet."
 
+# In its place when a part waits for an administrator or for Jules.
+[fertig.text_offen]
+du = "Fast alles ist eingerichtet. Was noch fehlt, macht Jules mit dir zusammen: Ruf Jules an."
+sie = "Fast alles ist eingerichtet. Was noch fehlt, macht Jules mit Ihnen zusammen: Rufen Sie Jules an."
+
 [fertig.wo]
 du = "Dein Arbeitsbereich liegt in {ordner}."
 sie = "Ihr Arbeitsbereich liegt in {ordner}."
@@ -1275,6 +1280,11 @@ sie = "Das wird rückgängig gemacht. Ihr Arbeitsbereich, Ihr Repository auf Git
 [rueckgaengig.bleibt]
 du = "Das bleibt: der Eintrag «{eintrag}» in deinem 1Password und deine Anmeldung bei GitHub auf diesem Laptop. Soll der Schlüssel im Eintrag gesperrt werden, ruf Jules an."
 sie = "Das bleibt: der Eintrag «{eintrag}» in Ihrem 1Password und Ihre Anmeldung bei GitHub auf diesem Computer. Soll der Schlüssel im Eintrag gesperrt werden, rufen Sie Jules an."
+
+# Said after the one above when the administrator's part copied the program.
+[rueckgaengig.bleibt_programm]
+du = "Auch eine Kopie dieses Programms bleibt auf dem Laptop, im Ordner «Jules Solutions» unter «Programme»."
+sie = "Auch eine Kopie dieses Programms bleibt auf dem Computer, im Ordner «Jules Solutions» unter «Programme»."
 
 [rueckgaengig.fertig]
 du = "Alles, was dieses Programm eingerichtet hat, ist rückgängig gemacht. Dein Arbeitsbereich bleibt erhalten."

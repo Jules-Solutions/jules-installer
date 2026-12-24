@@ -17,6 +17,7 @@ import (
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 	"github.com/Jules-Solutions/jules-installer/internal/support"
 )
 
@@ -191,8 +192,9 @@ func machinePlan(rows []string, sup *elevate.Entry) (p elevate.Plan, rest []stri
 var errModeNotOffered = errors.New("stages: this build does not set up that support mode")
 
 // supportEntry is the support setup's plan entry for her choice on page 4, or why it cannot go in: this build
-// carries no support key (support.Available), or it does not offer the mode.
-func supportEntry(mode, pc string, available func() error) (*elevate.Entry, error) {
+// carries no support key (support.Available), or it does not offer the mode. addr is her form of address, for the
+// gate's window and helper.
+func supportEntry(mode, pc string, addr i18n.Address, available func() error) (*elevate.Entry, error) {
 	if available == nil {
 		available = support.Available
 	}
@@ -202,13 +204,18 @@ func supportEntry(mode, pc string, available func() error) (*elevate.Entry, erro
 	if !slices.Contains(support.Offered, gate.Mode(mode)) {
 		return nil, fmt.Errorf("%w: %q", errModeNotOffered, mode)
 	}
-	return &elevate.Entry{Step: support.SetupStep, Args: map[string]string{support.ArgMode: mode, support.ArgPC: pc}}, nil
+	args := map[string]string{support.ArgMode: mode, support.ArgPC: pc}
+	if addr != "" {
+		args[support.ArgAddress] = string(addr)
+	}
+	return &elevate.Entry{Step: support.SetupStep, Args: args}, nil
 }
 
 // What an elevated run did for page 9.
 const (
 	supportSetUp   = "eingerichtet"
 	supportFailed  = "fehlgeschlagen"
+	supportRefused = "abgelehnt"    // the setup found something on this PC that stands in its way, and changed nothing
 	supportLater   = "spaeter"      // the admin prompt was cancelled
 	supportNotHere = "nicht_gebaut" // this build cannot set it up
 )
@@ -219,6 +226,7 @@ const (
 type MachineOutcome struct {
 	mu      sync.Mutex
 	support string
+	why     gui.Text // for supportRefused: what stands in the way
 }
 
 func (o *MachineOutcome) setSupport(s string) {
@@ -228,6 +236,27 @@ func (o *MachineOutcome) setSupport(s string) {
 	o.mu.Lock()
 	o.support = s
 	o.mu.Unlock()
+}
+
+// setResult is setSupport from the elevated run's result.
+func (o *MachineOutcome) setResult(res elevate.Result) {
+	s, why := supportResult(res)
+	o.setSupport(s)
+	if o != nil {
+		o.mu.Lock()
+		o.why = why
+		o.mu.Unlock()
+	}
+}
+
+// reason is why the setup was refused, for supportRefused.
+func (o *MachineOutcome) reason() gui.Text {
+	if o == nil {
+		return gui.Text{}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.why
 }
 
 func (o *MachineOutcome) takeSupport() string {
@@ -249,6 +278,21 @@ func stepResult(res elevate.Result, step string) (elevate.StepResult, bool) {
 		}
 	}
 	return elevate.StepResult{}, false
+}
+
+// supportResult is what an elevated run did for the support setup: set up, refused, or not finished. A refusal
+// comes with its reason, a text of the catalog (support.Refused): what stands in the way on this PC.
+func supportResult(res elevate.Result) (string, gui.Text) {
+	s, ok := stepResult(res, support.SetupStep)
+	if ok && entryDone(s) {
+		return supportSetUp, gui.Text{}
+	}
+	for _, l := range s.Lines {
+		if l.Kind == gui.KindMiss && l.ID == support.RefusedRow {
+			return supportRefused, gui.Text{Key: i18n.Key(l.TextKey), Vars: l.Args}
+		}
+	}
+	return supportFailed, gui.Text{}
 }
 
 // entryDone: the entry ran and reported no failure.
