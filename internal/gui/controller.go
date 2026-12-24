@@ -125,12 +125,18 @@ func (c *Controller) changed() {
 	c.notify(vm)
 }
 
-// Start enters page 1, or goes on with her earlier run (Options.Resume). Without one it is page 1: a page after the
-// consent page is never entered before her consent is in the state (REQ-GI-003).
+// Start enters page 1, or goes on with her earlier run (Options.Resume). After an undo that has not finished it is page
+// 10, with or without Resume. Without an earlier run it is page 1: a page after the consent page is never entered before
+// her consent is in the state (REQ-GI-003).
 func (c *Controller) Start() {
 	c.mu.Lock()
-	if c.resume && c.st.Earlier != nil && indexOf(c.st.Earlier.Page) > consentIndex {
-		c.cur = indexOf(c.st.GoOn())
+	switch e := c.st.Earlier; {
+	case e != nil && e.Undo:
+		c.cur = c.st.goOn(PageFertig)
+	case c.resume && e.goesOn():
+		c.cur = c.st.goOn(e.Page)
+	case c.resume && e != nil && e.Last:
+		c.cur = c.st.goOn(PageFertig)
 	}
 	page := Pages[c.cur]
 	c.mu.Unlock()
@@ -154,11 +160,19 @@ func (c *Controller) Act(id, value string) error {
 		c.mu.Unlock()
 		return c.goTo(next)
 	case ActWeitermachen:
-		if page != PageWillkommen || c.st.Earlier == nil || indexOf(c.st.Earlier.Page) <= consentIndex {
+		if page != PageWillkommen || !c.st.Earlier.goesOn() {
 			c.mu.Unlock()
 			return ErrNotYet
 		}
-		next := indexOf(c.st.GoOn())
+		next := c.st.goOn(c.st.Earlier.Page)
+		c.mu.Unlock()
+		return c.goTo(next)
+	case ActLetzteSeite:
+		if page != PageWillkommen || c.st.Earlier == nil || !c.st.Earlier.Last {
+			c.mu.Unlock()
+			return ErrNotYet
+		}
+		next := c.st.goOn(PageFertig)
 		c.mu.Unlock()
 		return c.goTo(next)
 	case ActWeiter:

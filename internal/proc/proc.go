@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/Jules-Solutions/jules-installer/internal/runlog"
 )
 
 // WebView2Env are the variables that go-webview2 sets in the process as soon
@@ -62,7 +64,7 @@ func (Exec) Run(ctx context.Context, bin string, args []string, stdin []byte) ([
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return out.Bytes(), &ExitError{Program: filepath.Base(bin), Err: err, Stderr: tail(errb.String(), stderrKeep)}
+		return out.Bytes(), &ExitError{Program: filepath.Base(bin), Err: err, Stderr: tail(runlog.Mask(errb.String()), stderrKeep)}
 	}
 	return out.Bytes(), nil
 }
@@ -77,8 +79,8 @@ func Command(ctx context.Context, bin string, args ...string) *exec.Cmd {
 }
 
 // ExitError is a program that failed to start or exited non-zero. Stderr is
-// the tail of what it printed; the installer never puts a secret on a
-// program's arguments, so it holds none.
+// the tail of what it printed, masked before the cut: it goes to the log, and
+// half a secret has no shape left to mask it by.
 type ExitError struct {
 	Program string
 	Err     error

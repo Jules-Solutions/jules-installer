@@ -194,4 +194,40 @@ func TestEarlierRun(t *testing.T) {
 	if cfg = config(); cfg.State.Earlier != nil || cfg.State.Address != i18n.Sie {
 		t.Errorf("a consent for another version: earlier %+v", cfg.State.Earlier)
 	}
+	mark := func(f func(r *setupstate.Record)) *gui.Earlier {
+		t.Helper()
+		if _, err := setupstate.Update(filepath.Join(local, "JulesSolutions", "setup-state.json"), func(r *setupstate.Record) error { f(r); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return config().State.Earlier
+	}
+	// Page 10 was reached: every version of the program leads there, and only this one goes on with what is open.
+	reached := func(r *setupstate.Record) { r.Stages[string(gui.PageFertig)] = setupstate.StageDone }
+	if e = mark(reached); e == nil || !e.Last || e.Page != "" || e.Undo {
+		t.Errorf("finished under another version: %+v; want the last page alone", e)
+	}
+	record(d.Consent.Installer)
+	if e = mark(reached); e == nil || !e.Last || e.Page != gui.PageJulesLocal || e.Undo {
+		t.Errorf("finished under this version, page 6 open: %+v; want the last page and page 6", e)
+	}
+	// An undo that has not finished: that and nothing else, without a consent too.
+	for name, f := range map[string]func(r *setupstate.Record){
+		"with her consent": func(r *setupstate.Record) { r.Undo = setupstate.NewUndo(time.Now()) },
+		"without it":       func(r *setupstate.Record) { r.Undo, r.Consent = setupstate.NewUndo(time.Now()), nil },
+	} {
+		if e = mark(f); e == nil || !e.Undo || e.Last || e.Page != "" || e.Profile == nil {
+			t.Errorf("an undo that has not finished, %s: %+v", name, e)
+		}
+	}
+	mark(func(r *setupstate.Record) { r.Undo = nil })
+	// The program's own page 5a marks the sign-in: before her key is stored a start goes back to it.
+	record(d.Consent.Installer)
+	d.Key.Lost()
+	if e = config().State.Earlier; e == nil || e.Page != gui.PageAnmelden {
+		t.Errorf("her key is not stored: %+v; want the sign-in", e)
+	}
+	d.Key.Stored("op://v/i/f")
+	if e = config().State.Earlier; e == nil || e.Page != gui.PageJulesLocal {
+		t.Errorf("her key is stored: %+v; want page 6", e)
+	}
 }

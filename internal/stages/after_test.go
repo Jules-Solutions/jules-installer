@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -322,7 +323,7 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 		setup, state := newSetup(t, nil)
 		if _, err := setupstate.Update(state, func(r *setupstate.Record) error {
 			r.Consent = setupstate.NewConsent(time.Now(), "cafe01", setupstate.SupportOnRequest, true)
-			r.Stages[string(gui.PageEinverstanden)] = StageDone
+			r.Stages[string(gui.PageAnmelden)], r.Stages[string(gui.PageEinverstanden)] = StageDone, StageDone
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -351,8 +352,12 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 			go func() { done <- d.enterStage(c, page, st, newLineUpdater()) }()
 			if i == kill {
 				<-st.(*stubStage).entered
-				if got := stagesOf(t, state)[string(page)]; got != StagePartial {
-					t.Errorf("kill at %s: mark %q while its step runs, want partial", page, got)
+				want := StagePartial
+				if page == gui.PageFertig {
+					want = "" // it runs no step, and its mark says that it was reached
+				}
+				if got := stagesOf(t, state)[string(page)]; got != want {
+					t.Errorf("kill at %s: mark %q while it runs, want %q", page, got, want)
 				}
 				cancel() // the program is killed mid-step
 				if err := <-done; !errors.Is(err, context.Canceled) {
@@ -369,9 +374,13 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		at, err := ResumePage(rec, "", "cafe01")
-		if err != nil || at != order[kill] {
-			t.Errorf("killed at %s: resumes at %q (%v); stages %v", order[kill], at, err, rec.Stages)
+		want := Where{Page: order[kill]}
+		if order[kill] == gui.PageFertig {
+			want = Where{Page: gui.PageProgramme} // two parts wait, and page 10 was not reached
+		}
+		at, err := Resume(rec, "", "cafe01")
+		if err != nil || at != want {
+			t.Errorf("killed at %s: goes on with %+v (%v); stages %v", order[kill], at, err, rec.Stages)
 		}
 	}
 }
@@ -415,14 +424,15 @@ func (d *Driver) setStage(page gui.PageID, s *stubStage) {
 }
 
 // An earlier run goes on at the first page after her consent that is not finished, then at the first that waits for
-// another part; page 9 only when she chose support; nothing left: page 10. Without her consent there is nothing to go
-// on with, and with a consent for another program or other texts only page 10, which runs no step.
-func TestResumePage(t *testing.T) {
+// another part; page 9 only when she chose support; nothing left: page 10. On page 5 it goes on at the sign-in until her
+// key is in her 1Password. Page 10, once reached, is offered whatever waits and in every version of the program; for the
+// rest a consent for another program or other texts is none. An undo that has not finished comes before everything.
+func TestResume(t *testing.T) {
 	consent := func(support string) *setupstate.Consent {
 		return setupstate.NewConsent(time.Now(), "cafe01", support, true)
 	}
 	done := func(pages ...gui.PageID) map[string]string {
-		m := map[string]string{string(gui.PageEinverstanden): StageDone}
+		m := map[string]string{string(gui.PageAnmelden): StageDone, string(gui.PageEinverstanden): StageDone}
 		for _, p := range pages {
 			m[string(p)] = StageDone
 		}
@@ -432,45 +442,57 @@ func TestResumePage(t *testing.T) {
 		m[string(p)] = mark
 		return m
 	}
+	at := func(p gui.PageID) Where { return Where{Page: p} }
+	last := Where{Last: true}
 	for _, c := range []struct {
 		name string
 		rec  setupstate.Record
-		want gui.PageID
+		want Where
 	}{
-		{"nothing after consent", setupstate.Record{Consent: consent(setupstate.SupportOnRequest), Stages: done()}, gui.PageProgramme},
-		{"partial programme", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: map[string]string{"einverstanden": StageDone, "programme": StagePartial}}, gui.PageProgramme},
+		{"nothing after consent", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: with(done(), gui.PageAnmelden, StagePartial)}, at(gui.PageAnmelden)},
+		{"stopped on page 5 before her key was stored", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: with(with(done(), gui.PageAnmelden, StagePartial), gui.PageProgramme, StagePartial)}, at(gui.PageAnmelden)},
+		{"stopped on page 5 after it", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: with(done(), gui.PageProgramme, StagePartial)}, at(gui.PageProgramme)},
 		{"to claude", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil)}, gui.PageClaude},
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil)}, at(gui.PageClaude)},
 		{"support chosen", setupstate.Record{Consent: consent(setupstate.SupportStanding),
-			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, gui.PageFernwartung},
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, at(gui.PageFernwartung)},
 		{"no support", setupstate.Record{Consent: consent(setupstate.SupportNone),
-			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, gui.PageFertig},
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, last},
 		{"all done", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: done(AfterConsent...)}, gui.PageFertig},
+			Stages: done(AfterConsent...)}, last},
 		{"a waiting part does not hold up the rest", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(done(gui.PageJulesLocal), gui.PageProgramme, StageWaiting)}, gui.PageProfil},
-		{"killed on the last page, a part waits", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(with(done(AfterConsent...), gui.PageProgramme, StageWaiting), gui.PageFertig, StagePartial)}, gui.PageFertig},
+			Stages: with(done(gui.PageJulesLocal), gui.PageProgramme, StageWaiting)}, at(gui.PageProfil)},
 		{"finished, two parts wait", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(with(done(AfterConsent...), gui.PageProgramme, StageWaiting), gui.PageFernwartung, StageWaiting)}, gui.PageProgramme},
+			Stages: with(with(done(AfterConsent...), gui.PageProgramme, StageWaiting), gui.PageFernwartung, StageWaiting)}, Where{Page: gui.PageProgramme, Last: true}},
+		{"finished once, then stopped on page 7", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
+			Stages: with(done(AfterConsent...), gui.PageProfil, StagePartial)}, Where{Page: gui.PageProfil, Last: true}},
 	} {
 		c.rec.Installer = "1.0.0+a"
-		got, err := ResumePage(c.rec, "1.0.0+a", "cafe01")
+		got, err := Resume(c.rec, "1.0.0+a", "cafe01")
 		if err != nil || got != c.want {
-			t.Errorf("%s: %q, %v; want %s", c.name, got, err, c.want)
+			t.Errorf("%s: %+v, %v; want %+v", c.name, got, err, c.want)
 		}
 		for name, p := range map[string][2]string{"another version": {"1.1.0+b", "cafe01"}, "other texts": {"1.0.0+a", "beef02"}} {
-			got, err := ResumePage(c.rec, p[0], p[1])
-			if c.want == gui.PageFertig && (err != nil || got != gui.PageFertig) || c.want != gui.PageFertig && !errors.Is(err, ErrOtherConsent) {
-				t.Errorf("%s, %s: %q, %v; only page 10 needs no new consent", c.name, name, got, err)
+			got, err := Resume(c.rec, p[0], p[1])
+			if c.want.Last && (err != nil || got != last) || !c.want.Last && !errors.Is(err, ErrOtherConsent) {
+				t.Errorf("%s, %s: %+v, %v; only page 10 needs no new consent", c.name, name, got, err)
 			}
+			c.rec.Undo = setupstate.NewUndo(time.Now())
+			for _, v := range [][2]string{p, {"1.0.0+a", "cafe01"}} {
+				if got, err := Resume(c.rec, v[0], v[1]); err != nil || got != (Where{Undo: c.rec.Undo}) {
+					t.Errorf("%s, an undo that has not finished: %+v, %v; want only the undo", c.name, got, err)
+				}
+			}
+			c.rec.Undo = nil
 		}
 	}
-	if _, err := ResumePage(setupstate.Record{Stages: done(gui.PageProgramme)}, "", ""); !errors.Is(err, ErrNothingToResume) {
+	if _, err := Resume(setupstate.Record{Stages: done(gui.PageProgramme)}, "", ""); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("no consent: %v", err)
 	}
-	if _, err := ResumePage(setupstate.Record{Consent: consent(setupstate.SupportNone), Stages: map[string]string{}}, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
+	if _, err := Resume(setupstate.Record{Consent: consent(setupstate.SupportNone), Stages: map[string]string{}}, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("consent without page 4 marked done: %v", err)
 	}
 }
@@ -930,10 +952,10 @@ func TestUndoReverseOrder(t *testing.T) {
 	}
 	// Her consent went with it: nothing runs again before she has given a new one.
 	rec, err := setupstate.Read(state)
-	if err != nil || u.st.Undo != "fertig" || len(rec.Stages) != 0 || rec.Consent != nil {
+	if err != nil || u.st.Undo != "fertig" || len(rec.Stages) != 0 || rec.Consent != nil || rec.Undo != nil {
 		t.Errorf("after the revert: undo %q, stages %v, consent %+v, %v; want fertig and neither", u.st.Undo, rec.Stages, rec.Consent, err)
 	}
-	if _, err := ResumePage(rec, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
+	if _, err := Resume(rec, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("after the revert a start goes on: %v", err)
 	}
 	if err := setup.Mark(gui.PageEinverstanden, StageDone); err != nil {
@@ -965,6 +987,21 @@ func TestUndoReverseOrder(t *testing.T) {
 	}
 	if got := r4.modes(); !slices.Equal(got, wu) || u4.st.Undo != "teilweise" || u4.st.Notes[gui.PageFertig].Vars["schritte"] != "50" {
 		t.Errorf("a step did not start: ran %v, undo %q, note %+v", got, u4.st.Undo, u4.st.Notes[gui.PageFertig])
+	}
+	// The undo that did not finish is marked. The next one finds nothing left to revert: that finishes it.
+	if rec, err = setupstate.Read(state); err != nil || rec.Undo == nil || rec.Undo.Time().IsZero() {
+		t.Fatalf("after an undo with a failed step: %+v, %v; want its mark, with a time", rec.Undo, err)
+	}
+	f5 := &FertigStage{Steps: &fakeRunner{}, Setup: setup}
+	u5 := newLineUpdater()
+	if _, err := f5.Enter(ctx(t), u5); err != nil || u5.st.UndoSince == "" {
+		t.Fatalf("page 10 after it: %v, since %q; want when it began", err, u5.st.UndoSince)
+	}
+	if _, err := f5.Act(ctx(t), gui.ActRueckgaengig, "", u5); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err = setupstate.Read(state); err != nil || u5.st.Undo != "fertig" || u5.st.UndoSince != "" || rec.Undo != nil || rec.Consent != nil || len(rec.Stages) != 0 {
+		t.Errorf("nothing left of the undo: undo %q, record %+v, %v; want it finished", u5.st.Undo, rec, err)
 	}
 	// Nothing recorded: the list says so instead of an empty dialog.
 	f3 := &FertigStage{Steps: &fakeRunner{}, Setup: setup}
@@ -1208,5 +1245,267 @@ func TestOneTimeCode(t *testing.T) {
 	m := oneTimeCode.FindStringSubmatch("! First copy your one-time code: A1F4-3B3C")
 	if m == nil || m[1] != "A1F4-3B3C" {
 		t.Errorf("%v", m)
+	}
+}
+
+// ghHelperEnv makes this test binary act as the GitHub CLI (init below): it takes gh's own arguments, which go test's
+// flags would not.
+const ghHelperEnv = "JULES_STAGES_GH_HELPER"
+
+func init() {
+	if os.Getenv(ghHelperEnv) == "1" {
+		fmt.Fprintln(os.Stderr, "! First copy your one-time code: A1F4-3B3C")
+		fmt.Fprintln(os.Stderr, "failed to authenticate: the code has expired")
+		os.Exit(1)
+	}
+}
+
+// GitHub's one-time code goes to her page, and neither to the log nor into the error of a sign-in that failed, which
+// ends there too.
+func TestOneTimeCodeStaysOutOfTheLog(t *testing.T) {
+	// A copy under a name of its own on the PATH: were it "gh", a real one could answer.
+	dir := t.TempDir()
+	self, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gh-helper"+filepath.Ext(os.Args[0])), self, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(ghHelperEnv, "1")
+	var log, shown strings.Builder
+	g := &GH{Bin: "gh-helper", Open: func(string) error { return nil }, Log: func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }}
+	err = g.SignIn(ctx(t), func(code, url string) { shown.WriteString(code + " " + url) })
+	if shown.String() != "A1F4-3B3C "+GitHubDevice {
+		t.Errorf("her page shows %q", shown.String())
+	}
+	if err == nil || !strings.Contains(err.Error(), "the code has expired") || !strings.Contains(log.String(), "First copy your one-time code: ***") {
+		t.Errorf("the sign-in: %v; log %q", err, log.String())
+	}
+	if strings.Contains(fmt.Sprint(err)+log.String(), "A1F4") {
+		t.Errorf("the code is in the log: %q, %v", log.String(), err)
+	}
+}
+
+// The sign-in counts as finished only once her key is in her 1Password: a start before that goes back to it, one after
+// it does not, and a key that is gone again takes it back. A new consent comes with a new key.
+func TestSignInIsDoneWithHerKeyStored(t *testing.T) {
+	setup, state := newSetup(t, nil)
+	consent := &ConsentStage{State: setup.State, Catalog: "cafe01", Installer: "1.0.0+a"}
+	agree := func() {
+		t.Helper()
+		u := newLineUpdater()
+		u.st.Consent.Support = gui.SupportNone
+		if _, err := consent.Act(gui.ActEinverstanden, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goesOn := func(want gui.PageID, when string) {
+		t.Helper()
+		rec, err := setupstate.Read(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, err := Resume(rec, "1.0.0+a", "cafe01"); err != nil || w != (Where{Page: want}) {
+			t.Errorf("%s: goes on with %+v, %v; want %s", when, w, err, want)
+		}
+	}
+	agree()
+	goesOn(gui.PageAnmelden, "after her consent")
+	if err := setup.Mark(gui.PageProgramme, StagePartial); err != nil {
+		t.Fatal(err)
+	}
+	goesOn(gui.PageAnmelden, "page 5 before her key is stored")
+
+	stored := false
+	k := &KeyStage{Store: &keystore.Fake{}, Poll: time.Millisecond, Key: func() *secret.Secret { return nil },
+		Find: func(context.Context) (keystore.Ref, error) {
+			if stored {
+				return "op://v/i/f", nil
+			}
+			return "", nil
+		}, Stored: setup.KeyStored, Lost: setup.KeyLost}
+	stored = true
+	if err := k.Enter(ctx(t), newUpdater()); err != nil {
+		t.Fatal(err)
+	}
+	goesOn(gui.PageProgramme, "page 5 after her key is stored")
+	stored = false
+	if err := k.Enter(ctx(t), newUpdater()); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("her item is gone: %v", err)
+	}
+	goesOn(gui.PageAnmelden, "her item is gone")
+
+	setup.KeyStored("op://v/i/f")
+	agree()
+	goesOn(gui.PageAnmelden, "a new consent, whose key is not stored yet")
+}
+
+// undoRecord is a finished run's record with her consent, and the setup it belongs to.
+func undoRecord(t *testing.T) (*Setup, string, func() setupstate.Record) {
+	t.Helper()
+	setup, state := newSetup(t, afterBundle(t, afterProfile(false), nil))
+	if _, err := setupstate.Update(state, func(r *setupstate.Record) error {
+		r.Consent = setupstate.NewConsent(time.Now(), "cafe01", setupstate.SupportNone, true)
+		for _, p := range append([]gui.PageID{gui.PageAnmelden, gui.PageEinverstanden}, AfterConsent...) {
+			r.Stages[string(p)] = StageDone
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return setup, state, func() setupstate.Record {
+		t.Helper()
+		rec, err := setupstate.Read(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+}
+
+// Her own work in the workspace keeps it, and only it: step 30 says so with a code of its own, the other steps are
+// reverted, and the undo is finished. The same code from another step, and any other code of step 30, is a failure.
+func TestUndoKeepsHerWork(t *testing.T) {
+	kept := func(m string) *fakeRunner {
+		return &fakeRunner{exit: map[string]int{m + "uw": exitKept, m + "u": exitKept},
+			out: map[string][]string{"45uw": {js("45", "plan", "jules-local", "engine.45.installieren", nil)}}}
+	}
+	setup, _, record := undoRecord(t)
+	f, u := &FertigStage{Steps: kept("30"), Setup: setup}, newLineUpdater()
+	if _, err := f.Act(ctx(t), gui.ActRueckgaengig, "", u); err != nil || u.st.Undo != "liste" || !u.st.UndoKept || record().Consent == nil {
+		t.Fatalf("the list: %v, undo %q, kept %v; want the list, and that her workspace stays", err, u.st.Undo, u.st.UndoKept)
+	}
+	if _, err := f.Act(ctx(t), gui.ActRueckgaengigJa, "", u); err != nil || u.st.Undo != "fertig" || !u.st.UndoKept || u.st.UndoOpen {
+		t.Errorf("the revert: %v, undo %q, kept %v, open %v; want it finished without her workspace", err, u.st.Undo, u.st.UndoKept, u.st.UndoOpen)
+	}
+	if rec := record(); rec.Consent != nil || rec.Undo != nil {
+		t.Errorf("after it: consent %+v, undo %+v", rec.Consent, rec.Undo)
+	}
+	// Nothing but her workspace is left: that is finished too, and no failure.
+	setup, _, record = undoRecord(t)
+	only, u2 := &fakeRunner{exit: map[string]int{"30uw": exitKept}}, newLineUpdater()
+	if _, err := (&FertigStage{Steps: only, Setup: setup}).Act(ctx(t), gui.ActRueckgaengig, "", u2); err != nil || u2.st.Undo != "fertig" || !u2.st.UndoKept || record().Consent != nil {
+		t.Errorf("only her workspace is left: %v, undo %q, kept %v", err, u2.st.Undo, u2.st.UndoKept)
+	}
+	for name, r := range map[string]*fakeRunner{
+		"step 30 failed":                      {exit: map[string]int{"30uw": 1, "30u": 1}},
+		"another step with step 30's code":    kept("40"),
+		"step 30 did not start":               {fail: map[string]error{"30uw": errors.New("no such file"), "30u": errors.New("no such file")}},
+		"her workspace stays, step 40 failed": {exit: map[string]int{"30uw": exitKept, "30u": exitKept, "40uw": 1, "40u": 1}},
+	} {
+		setup, _, record := undoRecord(t)
+		f, u := &FertigStage{Steps: r, Setup: setup}, newLineUpdater()
+		if _, err := f.Act(ctx(t), gui.ActRueckgaengig, "", u); err != nil || u.st.Undo != "" || u.st.Notes[gui.PageFertig].Key != noteUndoListe || record().Undo != nil {
+			t.Errorf("%s, the list: %v, undo %q, note %+v", name, err, u.st.Undo, u.st.Notes[gui.PageFertig])
+		}
+		if _, err := f.Act(ctx(t), gui.ActRueckgaengigJa, "", u); err != nil || u.st.Undo != "teilweise" || !u.st.UndoOpen || record().Undo == nil || record().Consent == nil {
+			t.Errorf("%s, the revert: %v, undo %q; want it marked as not finished", name, err, u.st.Undo)
+		}
+	}
+}
+
+// marksRunner looks at the state record while a step runs.
+type marksRunner struct {
+	*fakeRunner
+	seen func(mode string)
+}
+
+func (r *marksRunner) RunStep(ctx context.Context, s Step, line func(string)) (int, string, error) {
+	r.seen(mode(s))
+	return r.fakeRunner.RunStep(ctx, s, line)
+}
+
+// An undo is marked before its first step, never by its list, and stays marked when it is cut off: the next start goes
+// to page 10 and offers to finish it, and to nothing that would install again. Without the mark no step runs.
+func TestUndoIsMarkedBeforeItsFirstStep(t *testing.T) {
+	setup, _, record := undoRecord(t)
+	c, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &marksRunner{fakeRunner: &fakeRunner{block: map[string]chan struct{}{"60u": make(chan struct{})},
+		out: map[string][]string{"45uw": {js("45", "plan", "jules-local", "engine.45.installieren", nil)}}}}
+	r.seen = func(m string) {
+		if marked := record().Undo != nil; marked != strings.HasSuffix(m, "u") {
+			t.Errorf("while step %s runs the undo is marked: %v", m, marked)
+		}
+		if m == "60u" {
+			cancel() // the program ends in the middle
+		}
+	}
+	f, u := &FertigStage{Steps: r, Setup: setup}, newLineUpdater()
+	if _, err := f.Act(c, gui.ActRueckgaengig, "", u); err != nil || u.st.Undo != "liste" {
+		t.Fatalf("the list: %v, undo %q", err, u.st.Undo)
+	}
+	if _, err := f.Act(c, gui.ActRueckgaengigJa, "", u); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cut off: %v", err)
+	}
+	rec := record()
+	for _, v := range [][2]string{{"", "cafe01"}, {"9.9.9+z", "beef02"}} {
+		if w, err := Resume(rec, v[0], v[1]); err != nil || w.Undo == nil || w.Page != "" || w.Last {
+			t.Errorf("the next start of %q: %+v, %v; want only the undo", v, w, err)
+		}
+	}
+	// That start: page 10 says since when, and the undo runs to its end.
+	r2, u2 := &fakeRunner{out: map[string][]string{"45uw": {js("45", "plan", "jules-local", "engine.45.installieren", nil)}}}, newLineUpdater()
+	f2 := &FertigStage{Steps: r2, Setup: setup}
+	if _, err := f2.Enter(ctx(t), u2); err != nil || !u2.st.UndoOpen || u2.st.UndoSince != formatDate(rec.Undo.Time()) {
+		t.Errorf("page 10: %v, open %v, since %q; want %s", err, u2.st.UndoOpen, u2.st.UndoSince, formatDate(rec.Undo.Time()))
+	}
+	for _, act := range []string{gui.ActRueckgaengig, gui.ActRueckgaengigJa} {
+		if _, err := f2.Act(ctx(t), act, "", u2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if u2.st.Undo != "fertig" || u2.st.UndoOpen || record().Undo != nil || record().Consent != nil {
+		t.Errorf("finished: undo %q, open %v, record %+v", u2.st.Undo, u2.st.UndoOpen, record())
+	}
+
+	// The record cannot be written: nothing is reverted.
+	setup, _, _ = undoRecord(t)
+	r3, u3 := &fakeRunner{}, newLineUpdater()
+	setup.State = func() (string, error) { return "", errors.New("no state folder") }
+	if _, err := (&FertigStage{Steps: r3, Setup: setup}).Act(ctx(t), gui.ActRueckgaengigJa, "", u3); err == nil || len(r3.modes()) > 0 {
+		t.Errorf("without the mark: %v, ran %v; want an error and no step", err, r3.modes())
+	}
+	if u3.st.Undo != "" || u3.st.Notes[gui.PageFertig].Key != noteUndoListe {
+		t.Errorf("without the mark: undo %q, note %+v", u3.st.Undo, u3.st.Notes[gui.PageFertig])
+	}
+}
+
+// Everything is reverted, and the record cannot be written at the end: the page says that the undo is not finished, and
+// her button works.
+func TestUndoWhoseEndIsNotRecorded(t *testing.T) {
+	setup, _, record := undoRecord(t)
+	path := setup.State
+	r := &marksRunner{fakeRunner: &fakeRunner{}, seen: func(m string) {
+		if m == "10u" { // the last step
+			setup.State = func() (string, error) { return "", errors.New("the disk is full") }
+		}
+	}}
+	u := newLineUpdater()
+	if _, err := (&FertigStage{Steps: r, Setup: setup}).Act(ctx(t), gui.ActRueckgaengigJa, "", u); err == nil || u.st.Undo != "" || !u.st.UndoOpen {
+		t.Errorf("%v, undo %q, open %v; want an error, and an undo to finish", err, u.st.Undo, u.st.UndoOpen)
+	}
+	setup.State = path
+	if rec := record(); rec.Undo == nil {
+		t.Error("the undo's mark is gone")
+	}
+}
+
+// The list is not there to confirm while it is being made.
+func TestUndoListWaitsForItsEnd(t *testing.T) {
+	setup, _, _ := undoRecord(t)
+	r := &marksRunner{fakeRunner: &fakeRunner{out: map[string][]string{"70uw": {js("70", "plan", "launcher", "engine.45.installieren", nil)}}}}
+	u := newLineUpdater()
+	r.seen = func(m string) {
+		var undo string
+		u.Read(func(st *gui.State) { undo = st.Undo })
+		if undo != "sucht" {
+			t.Errorf("while step %s is asked the page is at %q; want «sucht»", m, undo)
+		}
+	}
+	if _, err := (&FertigStage{Steps: r, Setup: setup}).Act(ctx(t), gui.ActRueckgaengig, "", u); err != nil || u.st.Undo != "liste" {
+		t.Errorf("the list: %v, undo %q", err, u.st.Undo)
 	}
 }

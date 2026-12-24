@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -31,36 +30,33 @@ const opBin = "op"
 // windowFlag asks for the window on any OS; on Windows it is the default (useWindow).
 var windowFlag = flag.Bool("window", false, "Open the guided installer's window (Windows build with -tags "+gui.WindowBuildTags+")")
 
+// executable is os.Executable; the tests replace it.
+var executable = os.Executable
+
 // windowMain opens the guided installer's window, blocks until it closes and
 // returns the exit code: the program's default on Windows (useWindow). Its log
 // goes to stderr and to %LOCALAPPDATA%\JulesSolutions\installer\log-<time>.txt.
 // Page 1 offers to go on with an earlier run of hers (earlierRun); resume goes
-// on at once. Without a window (noWindow) she gets one box in German and the
-// run ends.
+// on at once. Without a window, whatever the reason, she gets one box in German
+// and the run ends (noWindow): she double-clicked, and the log alone would tell
+// her nothing.
 func windowMain(stderr io.Writer, resume bool) int {
 	logw := openRunLog(stderr, time.Now())
 	defer logw.close()
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintf(logw, "window: %v\n", err)
-		return 1
+	var cfg gui.RunConfig
+	exe, err := executable()
+	if err == nil {
+		cfg, err = windowConfig(exe, logw)
 	}
-	cfg, err := windowConfig(exe, logw)
 	if err != nil {
-		fmt.Fprintf(logw, "window: %v\n", err)
-		return 1
+		cfg.Catalog, _ = i18n.Default()
+		return noWindow(cfg, err, logw)
 	}
 	cfg.Resume = resume
-	err = runGUI(cfg)
-	switch {
-	case err == nil:
-		return 0
-	case errors.Is(err, gui.ErrNoWindow):
+	if err = runGUI(cfg); err != nil {
 		return noWindow(cfg, err, logw)
-	default:
-		fmt.Fprintf(logw, "window: %v\n", err)
-		return 1
 	}
+	return 0
 }
 
 // herClipboard is her clipboard as page 2 uses it: read through the window,

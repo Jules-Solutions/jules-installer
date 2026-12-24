@@ -110,27 +110,43 @@ type State struct {
 	Fertig     FertigInfo
 	// MCPConnected: step 50 checked her key against JS-MCP (HTTP 200): Claude is connected to Jules Solutions.
 	MCPConnected bool
-	// Undo is «Rückgängig machen» on page 10: "" (not asked), "liste" (the list to confirm), "laeuft", "fertig",
-	// "teilweise" (a step failed).
+	// Undo is «Rückgängig machen» on page 10: "" (not asked), "sucht" (the list is being made), "liste" (the list to
+	// confirm), "laeuft", "fertig", "teilweise" (a step failed).
 	Undo string
 	// UndoAdmin: «Rückgängig machen» reverts a machine part too, with one admin prompt (the list says so).
 	UndoAdmin bool
+	// UndoOpen: an undo began and has not finished, in this run or in an earlier one, at UndoSince (empty: not known).
+	UndoOpen  bool
+	UndoSince string
+	// UndoKept: her workspace stays, because work of her own is in it.
+	UndoKept bool
 }
 
 // Earlier is an earlier run of hers, from the state record and her bundle on disk (contracts.md section 5).
 type Earlier struct {
-	Page    PageID // where it goes on: a page after the consent page; PageFertig when nothing is left to do
+	Page    PageID // where «Weitermachen» goes on: the sign-in, or a page after the consent page; empty: nowhere
+	Last    bool   // page 10 was reached: page 1 offers it directly
+	Undo    bool   // an undo has not finished: the start goes to page 10
 	Support string // her support choice, as her consent records it
 	Profile *profile.Profile
 }
 
-// GoOn takes the earlier run up: her profile and the consent it holds.
-func (s *State) GoOn() PageID {
+// goesOn: «Weitermachen» has a page to go on at.
+func (e *Earlier) goesOn() bool {
+	return e != nil && (e.Page == PageAnmelden || indexOf(e.Page) > consentIndex)
+}
+
+// goOn takes the earlier run up at page: her profile, and past the consent page the consent it holds. At the sign-in she
+// starts again with the pages that follow it, and page 4 asks her again.
+func (s *State) goOn(page PageID) int {
 	e := s.Earlier
 	s.Earlier = nil
 	s.ApplyProfile(e.Profile)
-	s.Consent.Given, s.Consent.Support = true, e.Support
-	return e.Page
+	i := indexOf(page)
+	if i > consentIndex {
+		s.Consent.Given, s.Consent.Support = true, e.Support
+	}
+	return i
 }
 
 // Consent is her answer on page 4.

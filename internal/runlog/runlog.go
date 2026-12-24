@@ -44,10 +44,65 @@ var secrets = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(x-api-key["']?\s*[:=]\s*["']?)[^\s"'$][^\s"']*`),                // an X-API-Key value ("${VAR}" stays)
 }
 
-// Mask returns line with every secret shape replaced by Masked. A line in UTF-16, as some Windows programs write, has a
+// Mask returns text with every secret shape replaced by Masked. A line in UTF-16, as some Windows programs write, has a
 // zero byte beside each letter, which would hide a secret's shape: they go first.
-func Mask(line string) string {
-	line = strings.ReplaceAll(line, "\x00", "")
+//
+// Windows PowerShell breaks its error texts at the console's width, in the middle of a long word too, and indents what
+// follows; and it shortens a value in the middle, so that its end stands there without the beginning that gives it a
+// shape. So a text of several lines is searched with its breaks taken out: a secret that runs over a break is masked
+// whole, and where one ends with its line the next word goes with it. A shortened value is masked as it is.
+func Mask(text string) string {
+	text = strings.ReplaceAll(text, "\x00", "")
+	breaks := lineBreak.FindAllStringIndex(text, -1)
+	if len(breaks) == 0 {
+		return maskLine(text)
+	}
+	text = shortened.ReplaceAllStringFunc(text, func(m string) string {
+		p := shortened.FindStringSubmatch(m)
+		if !strings.Contains(lineBreak.ReplaceAllString(p[2], ""), "...") {
+			return m
+		}
+		return p[1] + Masked + p[3]
+	})
+	// joined is text without its breaks; at[i] is where its byte i stands in text.
+	joined, at := make([]byte, 0, len(text)), make([]int, 0, len(text)+1)
+	from := 0
+	for _, b := range append(lineBreak.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
+		for i := from; i < b[0]; i++ {
+			joined, at = append(joined, text[i]), append(at, i)
+		}
+		from = b[1]
+	}
+	hidden := make([]bool, len(text))
+	for _, re := range secrets {
+		for _, m := range re.FindAllSubmatchIndex(joined, -1) {
+			for i := m[3]; i < m[1]; i++ { // from the end of the part that is kept
+				hidden[at[i]] = true
+			}
+			for i := at[m[3]]; i < at[m[1]-1]; i++ {
+				hidden[i] = true // a break inside it
+			}
+		}
+	}
+	var out strings.Builder
+	for i := 0; i < len(text); i++ {
+		if !hidden[i] {
+			out.WriteByte(text[i])
+		} else if i == 0 || !hidden[i-1] {
+			out.WriteString(Masked)
+		}
+	}
+	return out.String()
+}
+
+var (
+	// lineBreak is a break as PowerShell writes it: a blank before it, an indent after it.
+	lineBreak = regexp.MustCompile(` ?\r?\n *`)
+	// shortened is the value PowerShell names in an error's CategoryInfo line, "(C:\some\folder...its last letters:String)".
+	shortened = regexp.MustCompile(`(?s)(CategoryInfo\s*:\s*\w+:\s*\()(.*?)(:[\w.\[\]\s]*\)\s*\[)`)
+)
+
+func maskLine(line string) string {
 	for _, re := range secrets {
 		line = re.ReplaceAllString(line, "${1}"+Masked)
 	}

@@ -72,9 +72,13 @@ func (d *Driver) stage(page gui.PageID) Stage {
 
 // enterStage runs a stage after her consent between its two marks: partial before its first step, then the mark
 // the stage gives. A stage that fails keeps partial.
+//
+// Page 10 runs no step, and its mark says that it was reached once: it is never taken back to partial.
 func (d *Driver) enterStage(ctx context.Context, page gui.PageID, s Stage, u PageUpdater) error {
-	if err := d.Setup.Mark(page, StagePartial); err != nil {
-		return err
+	if page != gui.PageFertig {
+		if err := d.Setup.Mark(page, StagePartial); err != nil {
+			return err
+		}
 	}
 	mark, err := s.Enter(ctx, u)
 	if err != nil {

@@ -19,7 +19,8 @@ type KeyStage struct {
 	Poll   time.Duration          // 0: keystore.PollInterval (3 s)
 	Key    func() *secret.Secret  // lends the key (SignIn.Key)
 	Forget func()                 // wipes it once stored (SignIn.ForgetKey)
-	Stored func(ref keystore.Ref) // optional: where it went (Setup.SetKeyRef)
+	Stored func(ref keystore.Ref) // optional: where it went (Setup.KeyStored)
+	Lost   func()                 // optional: no key in memory, and none in her 1Password (Setup.KeyLost)
 	// Find, when set, finds her key's item that an earlier run stored: a resumed run has no key in memory, and 5a is
 	// done once it is there (keystore.OnePassword.Find). An empty Ref is no item.
 	Find func(ctx context.Context) (keystore.Ref, error)
@@ -77,8 +78,8 @@ func (k *KeyStage) Enter(ctx context.Context, u Updater) error {
 }
 
 // stored is 5a in a resumed run: no key in memory, so the item an earlier run stored must be there. Without one
-// (the earlier run ended before 5a stored her key), the page fails with ErrNoKey: her key comes only from page 2's
-// sign-in, so she starts the program again without --resume.
+// (she deleted it in the meantime), the page fails with ErrNoKey: her key comes only from page 2's sign-in. She starts
+// the program again, and because Lost took the sign-in's mark back, that start goes on there.
 func (k *KeyStage) stored(ctx context.Context, u Updater) error {
 	if k.Find == nil {
 		return ErrNoKey
@@ -89,6 +90,9 @@ func (k *KeyStage) stored(ctx context.Context, u Updater) error {
 		return err
 	}
 	if ref == "" {
+		if k.Lost != nil {
+			k.Lost()
+		}
 		u.Update(func(st *gui.State) { st.Notes[gui.PageProgramme] = gui.T(noteKeinSchluessel) })
 		return ErrNoKey
 	}

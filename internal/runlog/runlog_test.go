@@ -131,3 +131,45 @@ func TestDir(t *testing.T) {
 		t.Error("no LOCALAPPDATA: no error")
 	}
 }
+
+// Error texts as Windows PowerShell 5.1 printed them, with a made-up key: broken in the middle of the key at the
+// console's width, and shortened in the middle to its last letters. Nothing of the key's own letters stays, and what is
+// no secret stays readable, breaks included.
+func TestMaskOverLineBreaks(t *testing.T) {
+	const key = "dck_live_Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6hIj9kLm2nOp5qRs8t"
+	const thrown = "the call was refused with the key " + key + ", please try again \r\nlater\r\n" +
+		"    + CategoryInfo          : OperationStopped: (the call was re...try again later:String) [], RuntimeException\r\n" +
+		"    + FullyQualifiedErrorId : the call was refused with the key dck_live_Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6hIj9kL \r\n" +
+		"   m2nOp5qRs8t, please try again later\r\n \r\n"
+	const notFound = "Get-Item : Cannot find path 'C:\\no\\such\\folder\\" + key + "' \r\nbecause it does not exist.\r\n" +
+		"    + CategoryInfo          : ObjectNotFound: (C:\\no\\such\\fold...j9kLm2nOp5qRs8t:String) [Get-Item], ItemNotFoundExcep \r\n" +
+		"   tion\r\n    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand\r\n \r\n"
+	for _, c := range []struct{ in, want string }{
+		{thrown, "the call was refused with the key dck_***, please try again \r\nlater\r\n" +
+			"    + CategoryInfo          : OperationStopped: (***:String) [], RuntimeException\r\n" +
+			"    + FullyQualifiedErrorId : the call was refused with the key dck_***, please try again later\r\n \r\n"},
+		{notFound, "Get-Item : Cannot find path 'C:\\no\\such\\folder\\dck_***' \r\nbecause it does not exist.\r\n" +
+			"    + CategoryInfo          : ObjectNotFound: (***:String) [Get-Item], ItemNotFoundExcep \r\n" +
+			"   tion\r\n    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand\r\n \r\n"},
+		{"X-API-Key: \r\n   abcdef0123456789 \r\n   abcdef", "X-API-Key: \r\n   ***"},
+		{"nothing secret \r\n   op://abc/def/ghi\r\n    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException\r\n",
+			"nothing secret \r\n   op://abc/def/ghi\r\n    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException\r\n"},
+	} {
+		if got := Mask(c.in); got != c.want {
+			t.Errorf("Mask(%q)\n got %q\nwant %q", c.in, got, c.want)
+		}
+	}
+	// Wherever the break falls, before the key, in its prefix, in its middle or behind it.
+	for i := range len("the key " + key) {
+		text := "the key " + key + " is not accepted"
+		got := Mask(text[:i] + " \r\n   " + text[i:])
+		for j := len("dck_live_"); j+6 <= len(key); j++ {
+			if strings.Contains(strings.Join(strings.Fields(got), ""), key[j:j+6]) {
+				t.Fatalf("a break at %d leaves a part of the key: %q", i, got)
+			}
+		}
+		if !strings.Contains(strings.Join(strings.Fields(got), ""), "isnotaccepted") {
+			t.Errorf("a break at %d takes the rest of the text: %q", i, got)
+		}
+	}
+}

@@ -71,6 +71,7 @@ const (
 	ActZurueck          = "zurueck"
 	ActLos              = "los"
 	ActWeitermachen     = "weitermachen" // page 1: go on with her earlier run
+	ActLetzteSeite      = "letzte_seite" // page 1: straight to page 10, which an earlier run reached
 	ActEinverstanden    = "einverstanden"
 	ActAbbrechen        = "abbrechen"
 	ActWahl             = "wahl"     // value: the support mode
@@ -212,14 +213,21 @@ func hasPrimary(as []Action) bool {
 func buildWillkommen(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("willkommen.titel")
 	if s.Earlier != nil {
-		text, label := i18n.Key("willkommen.unfertig"), i18n.Key("willkommen.weitermachen")
-		if s.Earlier.Page == PageFertig {
-			text, label = "willkommen.eingerichtet", "willkommen.letzte_seite"
+		anew := t.action(ActLos, "willkommen.neu_beginnen", false)
+		on := t.action(ActWeitermachen, "willkommen.weitermachen", !s.Earlier.Last)
+		last := t.action(ActLetzteSeite, "willkommen.letzte_seite", true)
+		text := i18n.Key("willkommen.unfertig")
+		switch goesOn := s.Earlier.goesOn(); {
+		case s.Earlier.Last && goesOn:
+			text, vm.Actions = "willkommen.eingerichtet_offen", append(vm.Actions, anew, on, last)
+		case s.Earlier.Last:
+			text, vm.Actions = "willkommen.eingerichtet", append(vm.Actions, anew, last)
+		case s.Earlier.Page == PageAnmelden: // to begin anew would be the same
+			text, vm.Actions = "willkommen.unfertig_anmelden", append(vm.Actions, on)
+		default:
+			vm.Actions = append(vm.Actions, anew, on)
 		}
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, text, nil))
-		vm.Actions = append(vm.Actions,
-			t.action(ActLos, "willkommen.neu_beginnen", false),
-			t.action(ActWeitermachen, label, true))
 		return
 	}
 	if s.Name != "" {
@@ -568,7 +576,7 @@ func buildProfil(t *tr, s *State, vm *ViewModel) {
 
 func buildClaude(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("claude.titel")
-	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "claude.anmelden", nil), t.picture("claude-login"))
+	vm.Blocks = append(vm.Blocks, t.para(BlockLead, "claude.anmelden", nil), t.para(BlockText, "claude.1password", nil), t.picture("claude-login"))
 	if len(s.Servers) > 0 {
 		var rows []Row
 		for _, sv := range s.Servers {
@@ -577,6 +585,8 @@ func buildClaude(t *tr, s *State, vm *ViewModel) {
 				rows = append(rows, Row{Label: sv.Name, Value: Rich(t.k("claude.pruefung")), Tone: ToneRun})
 			case sv.Connected:
 				rows = append(rows, Row{Label: t.s("claude.verbunden", map[string]string{"server": sv.Name}), Tone: ToneOK})
+			case s.Phases[PageClaude] != PhaseFailed: // the program goes on looking: no reason to call Jules yet
+				rows = append(rows, Row{Label: t.s("claude.noch_nicht", map[string]string{"server": sv.Name}), Tone: ToneRun})
 			default:
 				rows = append(rows, Row{Label: t.s("claude.nicht_verbunden", map[string]string{"server": sv.Name}), Tone: ToneFail})
 			}
@@ -668,51 +678,70 @@ func waits(s *State) bool {
 
 func buildFertig(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fertig.titel")
-	undoing := s.Undo != "" && s.Undo != "liste" // «Rückgängig machen» runs, or has run
+	// undone: «Rückgängig machen» runs or has run, now or in an earlier run that did not finish. What the setup left is
+	// then no longer what the page may promise.
+	undone := s.Undo == "laeuft" || s.Undo == "fertig" || s.Undo == "teilweise" || s.UndoOpen
 	switch {
 	case s.Undo == "fertig":
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.fertig", nil))
-	case undoing: // the rows say what is reverted, the page's note what was not
+	case s.Undo == "laeuft" || s.Undo == "teilweise": // the rows say what is reverted, the page's note what was not
+	case undone && s.UndoSince == "":
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.offen_ohne_zeit", nil))
+	case undone:
+		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "rueckgaengig.offen", map[string]string{"zeit": s.UndoSince}))
 	case waits(s):
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text_offen", nil))
 	default:
 		vm.Blocks = append(vm.Blocks, t.para(BlockLead, "fertig.text", nil))
 	}
-	if s.Fertig.Folder != "" {
+	if s.Fertig.Folder != "" && !undone { // an undo may have moved it aside; one that stays is named below
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.wo", map[string]string{"ordner": s.Fertig.Folder}))
 	}
-	if s.Fertig.Shortcut != "" && !undoing {
+	if s.Fertig.Shortcut != "" && !undone {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.starten", map[string]string{"verknuepfung": s.Fertig.Shortcut}))
 	}
-	if s.SupportChosen() && !supportAbsent(s) && !undoing { // the Start-menu entry the text names is there
+	if s.SupportChosen() && !supportAbsent(s) && !undone { // the Start-menu entry the text names is there
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe", nil))
 	} else {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.hilfe_ohne_fernwartung", nil))
 	}
-	if !undoing {
+	if !undone {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.rueckgaengig", nil))
 	}
 	if s.Fertig.LogPath != "" {
 		vm.Blocks = append(vm.Blocks, t.para(BlockText, "common.protokoll", map[string]string{"pfad": s.Fertig.LogPath}))
 	}
 	// «Rückgängig machen»: the rows of its -Uninstall pass, while it runs and after.
-	if s.Undo != "" && s.Undo != "liste" {
+	switch s.Undo {
+	case "sucht":
+		vm.Blocks = append(vm.Blocks, t.note(ToneRun, "rueckgaengig.sucht", nil))
+	case "laeuft", "fertig", "teilweise":
 		appendProgress(t, s, PageFertig, vm)
 	}
-	stays := []Block{t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem})}
+	var stays []Block
+	if s.UndoKept {
+		stays = append(stays, t.para(BlockText, "rueckgaengig.arbeit_bleibt", map[string]string{"ordner": s.Fertig.Folder}))
+	}
+	if s.Undo == "teilweise" {
+		vm.Blocks = append(vm.Blocks, stays...)
+	}
+	stays = append(stays, t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem}))
 	if s.Fertig.ProgramCopy {
 		stays = append(stays, t.para(BlockText, "rueckgaengig.bleibt_programm", nil))
 	}
 	if s.Undo == "fertig" {
 		vm.Blocks = append(vm.Blocks, stays...)
 	}
+	// To finish an undo that did not is what she came back for: its button is the page's first.
+	finish := s.UndoOpen && (s.Undo == "" || s.Undo == "sucht")
 	if s.Undo != "fertig" {
-		vm.Actions = append(vm.Actions, Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: true, Disabled: s.Undo == "laeuft"})
+		vm.Actions = append(vm.Actions, Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: !finish, Primary: finish,
+			Disabled: s.Undo == "laeuft" || s.Undo == "sucht"})
 	}
 	if !s.NoReport {
 		vm.Actions = append(vm.Actions, Action{ID: ActBericht, Label: t.k("common.bericht_senden"), Quiet: true})
 	}
-	if s.Fertig.CanDelete {
+	if s.Fertig.CanDelete && (!undone || s.Undo == "fertig") {
 		vm.Blocks = append(vm.Blocks, t.group("fertig.loeschen_frage"))
 		vm.Actions = append(vm.Actions,
 			t.action(ActLoeschenNein, "fertig.loeschen_nein", false),
@@ -722,7 +751,7 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 		if s.Undo != "fertig" {
 			vm.Blocks = append(vm.Blocks, t.para(BlockText, "fertig.installer_behalten", nil))
 		}
-		vm.Actions = append(vm.Actions, t.action(ActSchliessen, "common.schliessen", true))
+		vm.Actions = append(vm.Actions, t.action(ActSchliessen, "common.schliessen", !finish))
 	}
 	if s.Undo == "liste" {
 		var rows []Row

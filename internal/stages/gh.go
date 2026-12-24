@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/proc"
+	"github.com/Jules-Solutions/jules-installer/internal/runlog"
 )
 
 // GitHubDevice is GitHub's page for the one-time code of the browser sign-in.
@@ -88,8 +89,10 @@ func (g *GH) SignIn(ctx context.Context, show func(code, url string)) error {
 	sc := bufio.NewScanner(out)
 	for sc.Scan() {
 		line := sc.Text()
-		g.Log.printf("gh: %s", line)
-		tail = append(tail, line)
+		// The code goes to the page; the log, and the error that ends there too, never hold it.
+		logged := oneTimeCode.ReplaceAllString(line, "one-time code: "+runlog.Masked)
+		g.Log.printf("gh: %s", logged)
+		tail = append(tail, logged)
 		if len(tail) > 5 {
 			tail = tail[1:]
 		}

@@ -156,6 +156,7 @@ type Model struct {
 	// Auth sub-state.
 	authState      authState
 	authErrMsg     string
+	authLater      bool // the account is not approved yet: the screen offers to try again later
 	authTry        int // counts the sign-ins started: only the last one's error is shown
 	deviceCode     string
 	deviceVerifyURI string
@@ -1041,6 +1042,7 @@ func (m Model) handleAuthError(msg authDoneMsg) (tea.Model, tea.Cmd) {
 	}
 	if screen[m.authState] == msg.method && msg.try == m.authTry {
 		m.authErrMsg = msg.err.Error()
+		m.authLater = errors.Is(msg.err, auth.ErrNotApproved)
 		if m.textInput != nil {
 			m.textInput.SetValue("") // he cannot correct what he cannot see
 		}

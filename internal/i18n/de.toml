@@ -303,6 +303,11 @@ sie = "Beginnen"
 du = "Die Einrichtung ist noch nicht fertig. Klick auf «Weitermachen», dann geht es dort weiter, wo sie aufgehört hat."
 sie = "Die Einrichtung ist noch nicht fertig. Klicken Sie auf «Weitermachen», dann geht es dort weiter, wo sie aufgehört hat."
 
+# An earlier run that stopped before her key was in her 1Password.
+[willkommen.unfertig_anmelden]
+du = "Die Einrichtung ist noch nicht fertig. Klick auf «Weitermachen»: Zuerst meldest du dich nochmals an."
+sie = "Die Einrichtung ist noch nicht fertig. Klicken Sie auf «Weitermachen»: Zuerst melden Sie sich nochmals an."
+
 [willkommen.weitermachen]
 du = "Weitermachen"
 sie = "Weitermachen"
@@ -310,6 +315,11 @@ sie = "Weitermachen"
 [willkommen.eingerichtet]
 du = "Dein Laptop ist schon eingerichtet. Auf der letzten Seite kannst du alles rückgängig machen."
 sie = "Ihr Computer ist schon eingerichtet. Auf der letzten Seite können Sie alles rückgängig machen."
+
+# The same, and a part still waits for an administrator or for a later version.
+[willkommen.eingerichtet_offen]
+du = "Dein Laptop ist eingerichtet, bis auf einen Teil, der noch wartet. Mit «Weitermachen» versucht das Programm es nochmals. Auf der letzten Seite kannst du alles rückgängig machen."
+sie = "Ihr Computer ist eingerichtet, bis auf einen Teil, der noch wartet. Mit «Weitermachen» versucht das Programm es nochmals. Auf der letzten Seite können Sie alles rückgängig machen."
 
 [willkommen.letzte_seite]
 du = "Zur letzten Seite"
@@ -1074,6 +1084,10 @@ sie = "Claude"
 du = "Claude fragt jetzt nach deiner Anmeldung. Melde dich mit deinem Claude-Konto an und bestätige «Diesem Ordner vertrauen»."
 sie = "Claude fragt jetzt nach Ihrer Anmeldung. Melden Sie sich mit Ihrem Claude-Konto an und bestätigen Sie «Diesem Ordner vertrauen»."
 
+[claude.1password]
+du = "Dabei fragt 1Password, ob Claude deinen Schlüssel für Jules Solutions verwenden darf. Bestätige es, auch wenn es zweimal fragt."
+sie = "Dabei fragt 1Password, ob Claude Ihren Schlüssel für Jules Solutions verwenden darf. Bestätigen Sie es, auch wenn es zweimal fragt."
+
 [claude.pruefung]
 du = "Die Verbindungen werden geprüft."
 sie = "Die Verbindungen werden geprüft."
@@ -1081,6 +1095,10 @@ sie = "Die Verbindungen werden geprüft."
 [claude.verbunden]
 du = "{server}: verbunden"
 sie = "{server}: verbunden"
+
+[claude.noch_nicht]
+du = "{server}: noch nicht verbunden, das Programm prüft weiter."
+sie = "{server}: noch nicht verbunden, das Programm prüft weiter."
 
 [claude.nicht_verbunden]
 du = "{server}: nicht verbunden. Ruf Jules an."
@@ -1276,6 +1294,35 @@ sie = "Behalten Sie das Programm in «Downloads»: Mit ihm machen Sie die Einric
 [rueckgaengig.frage]
 du = "Das wird rückgängig gemacht. Dein Arbeitsbereich, dein Repository auf GitHub und deine eigenen Dateien bleiben."
 sie = "Das wird rückgängig gemacht. Ihr Arbeitsbereich, Ihr Repository auf GitHub und Ihre eigenen Dateien bleiben."
+
+# While the list is being made; then the dialog opens.
+[rueckgaengig.sucht]
+du = "Das Programm stellt zusammen, was es rückgängig machen würde. Geändert wird noch nichts."
+sie = "Das Programm stellt zusammen, was es rückgängig machen würde. Geändert wird noch nichts."
+
+# A start after an undo that was cut off, or in which a step failed.
+[rueckgaengig.offen]
+du = "Das Rückgängigmachen vom {zeit} ist noch nicht fertig. Klick auf «Rückgängig machen», dann geht es weiter. Geht es wieder nicht, ruf Jules an."
+sie = "Das Rückgängigmachen vom {zeit} ist noch nicht fertig. Klicken Sie auf «Rückgängig machen», dann geht es weiter. Geht es wieder nicht, rufen Sie Jules an."
+
+# The same, when the record does not say when it began.
+[rueckgaengig.offen_ohne_zeit]
+du = "Das Rückgängigmachen ist noch nicht fertig. Klick auf «Rückgängig machen», dann geht es weiter. Geht es wieder nicht, ruf Jules an."
+sie = "Das Rückgängigmachen ist noch nicht fertig. Klicken Sie auf «Rückgängig machen», dann geht es weiter. Geht es wieder nicht, rufen Sie Jules an."
+
+# Her workspace that this program made, once work of her own is in it.
+[rueckgaengig.arbeit_bleibt]
+du = "Dein Arbeitsbereich in {ordner} bleibt, wo er ist, weil Arbeit von dir darin steckt."
+sie = "Ihr Arbeitsbereich in {ordner} bleibt, wo er ist, weil Arbeit von Ihnen darin steckt."
+
+# Step 30's line for the same (jules-setup), in the list and while the undo runs.
+[programme.arbeitsraum.name]
+du = "Dein Arbeitsbereich"
+sie = "Ihr Arbeitsbereich"
+
+[engine.30.arbeit_bleibt]
+du = "bleibt, mit deiner Arbeit ({commits} gesicherte Stände, {dateien} geänderte Dateien)"
+sie = "bleibt, mit Ihrer Arbeit ({commits} gesicherte Stände, {dateien} geänderte Dateien)"
 
 [rueckgaengig.bleibt]
 du = "Das bleibt: der Eintrag «{eintrag}» in deinem 1Password und deine Anmeldung bei GitHub auf diesem Laptop. Soll der Schlüssel im Eintrag gesperrt werden, ruf Jules an."

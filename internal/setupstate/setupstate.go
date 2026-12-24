@@ -2,7 +2,8 @@
 // %LOCALAPPDATA%\JulesSolutions\setup-state.json, one file with two writers.
 //
 // The engine keeps its per-step record there (lib/Common.ps1: Get-SetupState, Save-SetupState). The program adds
-// three keys, installer, consent and stages, and keeps every other property as it found it, in its order. The write
+// three keys, installer, consent and stages, and a fourth, undo, while an undo is not finished. It keeps every other
+// property as it found it, in its order. The write
 // is atomic: a temp file in the same folder, then a rename. A torn write would make the engine start fresh, and so
 // lose its record and her consent. Timestamps are RFC 3339 strings, and no secret is ever stored here (REQ-GI-006).
 //
@@ -44,7 +45,10 @@ const (
 	keyInstaller = "installer"
 	keyConsent   = "consent"
 	keyStages    = "stages"
+	keyUndo      = "undo"
 )
+
+var programKeys = []string{keyInstaller, keyConsent, keyStages, keyUndo}
 
 // Support modes her consent can record (the consent page's three choices).
 const (
@@ -77,6 +81,28 @@ func NewConsent(t time.Time, catalog, support string, leavesPCShown bool) *Conse
 // re-format the string (contracts section 5).
 func (c *Consent) Time() (time.Time, error) { return time.Parse(time.RFC3339Nano, c.At) }
 
+// Undo is an undo that began and has not finished: written before its first step, and taken away only by the one that
+// finishes. A start that finds it goes to page 10 and offers to finish it.
+type Undo struct {
+	Started string `json:"started"` // RFC 3339
+}
+
+// NewUndo is an undo that begins at t, in UTC and RFC 3339.
+func NewUndo(t time.Time) *Undo { return &Undo{Started: t.UTC().Format(time.RFC3339)} }
+
+// Time is when it began; the zero time when the record does not say it in a form that reads.
+func (u *Undo) Time() time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, u.Started)
+	return t
+}
+
+// undoOf reads the undo key. Whatever stands there, an undo was begun: a value of another shape is one without a time.
+func undoOf(raw json.RawMessage) *Undo {
+	var u Undo
+	_ = json.Unmarshal(raw, &u)
+	return &u
+}
+
 func (c *Consent) check() error {
 	if _, err := c.Time(); err != nil {
 		return fmt.Errorf("setupstate: consent time %q is not RFC 3339", c.At)
@@ -92,12 +118,13 @@ func (c *Consent) check() error {
 	return nil
 }
 
-// Record is the program's three keys. Installer and Stages left empty, and Consent left nil, are not written; one
+// Record is the program's keys. Installer and Stages left empty, and Consent and Undo left nil, are not written; one
 // Update had read and f emptied is taken out of the file.
 type Record struct {
 	Installer string
 	Consent   *Consent
 	Stages    map[string]string
+	Undo      *Undo
 }
 
 // Result says what Update did beside the write.
@@ -146,6 +173,8 @@ func Update(path string, f func(r *Record) error) (Result, error) {
 			if r.Stages == nil {
 				r.Stages = map[string]string{}
 			}
+		case keyUndo:
+			r.Undo = undoOf(m.raw)
 		}
 	}
 	before := r.snapshot()
@@ -153,7 +182,7 @@ func Update(path string, f func(r *Record) error) (Result, error) {
 		return res, err
 	}
 	after := r.snapshot()
-	for _, k := range []string{keyInstaller, keyConsent, keyStages} {
+	for _, k := range programKeys {
 		v, ok := after[k]
 		if _, was := before[k]; !ok && was {
 			members = remove(members, k)
@@ -206,6 +235,8 @@ func Read(path string) (Record, error) {
 			if json.Unmarshal(m.raw, &st) == nil && st != nil {
 				r.Stages = st
 			}
+		case keyUndo:
+			r.Undo = undoOf(m.raw)
 		}
 	}
 	return r, nil
@@ -222,6 +253,9 @@ func (r *Record) snapshot() map[string]json.RawMessage {
 	}
 	if len(r.Stages) > 0 {
 		s[keyStages], _ = json.Marshal(r.Stages) // map keys sorted: stable
+	}
+	if r.Undo != nil {
+		s[keyUndo], _ = json.Marshal(r.Undo)
 	}
 	return s
 }

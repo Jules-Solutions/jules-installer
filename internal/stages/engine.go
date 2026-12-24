@@ -138,7 +138,7 @@ func execStep(ctx context.Context, exe string, args, env []string, line func(str
 	scanErr := sc.Err()
 	_, _ = io.Copy(io.Discard, out) // a line over maxLine stops the scanner: drain, so the step never blocks on a full pipe
 	err = cmd.Wait()
-	stderr := runlog.Mask(strings.TrimSpace(errb.String())) // before the cut: half a key has no shape to mask
+	stderr := runlog.Mask(strings.TrimSpace(errb.String())) // whole, and before the cut: half a key has no shape to mask
 	if len(stderr) > stderrKeep {
 		stderr = "..." + stderr[len(stderr)-stderrKeep:]
 	}
