@@ -1,0 +1,59 @@
+name: try real, the folder taken as it is
+
+# The support gate's setup and removal, for real, on a machine that GitHub throws away afterwards: where Windows brings
+# no OpenSSH server (2022), and where it does (2025), once never used and once with her own settings. The unit tests use
+# a fake PC, and a fake answers what its author believes. internal/support/realmachine holds the program and the script.
+
+on:
+  push:
+    branches: [try/admin-folders]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: support-red-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-and-removal:
+    name: Setup and removal (${{ matrix.os }}, OpenSSH ${{ matrix.openssh }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, openssh: own }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - shell: bash
+        run: |
+          sed -i 's/if err := r.m.PrepareTaskFolder(ProfileTaskFolder); err != nil {/if err := error(nil); err != nil {/' internal/support/remove.go
+          git diff --stat
+
+      - name: Build with a support key made for this run
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = New-Item -ItemType Directory -Force "$HOME\.ssh"
+          $key = Join-Path $dir 'support-ci'
+          ssh-keygen -q -t ed25519 -N '' -C ci -f $key
+          $blob = (Get-Content "$key.pub" -Raw).Split(' ')[1]
+          go build -tags realmachine -ldflags "-X github.com/Jules-Solutions/jules-installer/internal/support.PublicKeyED25519=$blob" -o "$env:RUNNER_TEMP\realmachine.exe" ./internal/support/realmachine
+
+      - name: Setup and removal
+        shell: pwsh
+        run: |
+          & ./internal/support/realmachine/run.ps1 -Exe "$env:RUNNER_TEMP\realmachine.exe" -Key "$HOME\.ssh\support-ci" -OpenSSH ${{ matrix.openssh }}
+          exit $LASTEXITCODE
