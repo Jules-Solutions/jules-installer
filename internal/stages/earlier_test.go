@@ -233,10 +233,15 @@ func TestStagesWaitForARunAtWork(t *testing.T) {
 	var saw []string // what happened while the run was at work
 	run := func() bool { return busy.Load() }
 	release := func(u *lineUpdater, page gui.PageID) (stop func()) {
-		done := make(chan struct{})
+		over, done := make(chan struct{}), make(chan struct{})
 		go func() {
 			defer close(done)
 			for {
+				select {
+				case <-over: // the stage ended without saying that it waits
+					return
+				default:
+				}
 				var note gui.Text
 				u.Read(func(st *gui.State) { note = st.Notes[page] })
 				if note.Key == noteAdminWorking {
@@ -246,7 +251,7 @@ func TestStagesWaitForARunAtWork(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		}()
-		return func() { <-done }
+		return func() { close(over); <-done }
 	}
 	look := func() (bool, error) {
 		if busy.Load() {

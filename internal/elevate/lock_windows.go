@@ -118,11 +118,6 @@ func workingAt(dir string) bool {
 		return true // another administrator's process does not answer her; its id and its name are the run's
 	}
 	defer windows.CloseHandle(h)
-	const stillActive = 259
-	var code uint32
-	if err := windows.GetExitCodeProcess(h, &code); err != nil || code != stillActive {
-		return false
-	}
 	started, err := startOf(h)
 	return err == nil && started.Equal(noted)
 }
@@ -135,7 +130,8 @@ func startOf(process windows.Handle) (time.Time, error) {
 	return time.Unix(0, created.Nanoseconds()).UTC(), nil
 }
 
-// programOf is the file name of the running process pid; Windows tells it to everybody.
+// programOf is the file name of the running process pid; Windows tells it to everybody. One that has ended is not among
+// them, even while somebody holds a handle on it.
 func programOf(pid uint32) (string, bool) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
