@@ -9,11 +9,11 @@ on:
 permissions: {}
 
 jobs:
-  # The tagged commit passes CI, as every pull request does, and the
-  # integration tests, before anything is published. Both workflows are called
-  # as they stand in that commit, so what gates a release cannot fall behind
-  # what gates a pull request. support-machine.yml is not among them: it runs
-  # for the pull requests that touch the support setup, and by hand.
+  # The tagged commit passes CI, as every pull request does, the integration
+  # tests, and the support setup and its removal on real machines (up to 90
+  # minutes), before anything is published. The workflows are called as they
+  # stand in that commit, so what gates a release cannot fall behind what gates
+  # a pull request.
   #
   # A job GitHub had no machine for counts as not passed: "Re-run failed jobs"
   # runs it again, and the release after it.
@@ -29,8 +29,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/integration.yml
 
+  support:
+    name: Support setup
+    permissions:
+      contents: read
+    uses: ./.github/workflows/support-machine.yml
+
   release:
-    needs: [ci, integration]
+    needs: [ci, integration, support]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

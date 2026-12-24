@@ -1,0 +1,25 @@
+﻿2026-12-21T11:31:40.5503358Z Current runner version: '2.338.2'
+2026-12-21T11:31:43.2852801Z go: downloading github.com/mattn/go-isatty v0.0.22
+2026-12-21T11:31:43.3358249Z go: downloading github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e
+2026-12-21T11:31:59.1287141Z --- FAIL: TestIntegration_Tier2_Headless (0.45s)
+2026-12-21T11:31:59.1287972Z     integration_test.go:155: installer exited with error (may be expected): exit status 1
+2026-12-21T11:31:59.1289271Z         stderr: headless install failed: no valid API key — headless mode requires one in ~/.config/jules/config.toml, JULES_API_KEY env, or via caller opts
+2026-12-21T11:31:59.1290602Z     integration_test.go:160: expected /tmp/TestIntegration_Tier2_Headless2187416099/002/.claude/.mcp.json to exist after --yes Tier 2 run: open /tmp/TestIntegration_Tier2_Headless2187416099/002/.claude/.mcp.json: no such file or directory
+2026-12-21T11:31:59.1292047Z         stderr: headless install failed: no valid API key — headless mode requires one in ~/.config/jules/config.toml, JULES_API_KEY env, or via caller opts
+2026-12-21T11:31:59.1292615Z --- FAIL: TestIntegration_Tier2ToTier1_Upgrade (0.36s)
+2026-12-21T11:31:59.1293121Z     integration_test.go:195: installer exited with error (may be expected): exit status 1
+2026-12-21T11:31:59.1294078Z         stderr: headless install failed: no valid API key — headless mode requires one in ~/.config/jules/config.toml, JULES_API_KEY env, or via caller opts
+2026-12-21T11:31:59.1294745Z     integration_test.go:215: upgrade should flip tier to 'tier1', got "tier2"
+2026-12-21T11:31:59.1295190Z     integration_test.go:218: upgrade should populate vault_path
+2026-12-21T11:31:59.1295738Z     integration_test.go:224: upgrade should write .mcp.json: stat .mcp.json: no such file or directory
+2026-12-21T11:31:59.1296660Z     integration_test.go:227: config.local.mcp_path = "", want ".mcp.json"
+2026-12-21T11:31:59.1297243Z     integration_test.go:237: scaffold should create CLAUDE.md: stat CLAUDE.md: no such file or directory
+2026-12-21T11:31:59.1297679Z --- FAIL: TestIntegration_Tier1_WithLocalTools (0.36s)
+2026-12-21T11:31:59.1298168Z     integration_test.go:268: installer exited with error (may be expected): exit status 1
+2026-12-21T11:31:59.1299503Z         stderr: headless install failed: no valid API key — headless mode requires one in ~/.config/jules/config.toml, JULES_API_KEY env, or via caller opts
+2026-12-21T11:31:59.1300278Z     integration_test.go:285: config.local.local_tools_mcp should be true after --local-tools-mcp=true
+2026-12-21T11:31:59.1300812Z     integration_test.go:289: config missing mcp_path after Tier 1 install
+2026-12-21T11:31:59.1301195Z FAIL
+2026-12-21T11:31:59.1301609Z FAIL	github.com/Jules-Solutions/jules-installer/cmd/jules-setup	1.575s
+2026-12-21T11:31:59.1301913Z FAIL
+2026-12-21T11:31:59.1915220Z ##[error]Process completed with exit code 1.

@@ -1,0 +1,44 @@
+name: Nightly
+
+# The integration tests, every night, on every system the release is built for. A red night is told: tools/nightly keeps
+# one issue of this repository and names the test that failed, or the machine that GitHub never gave.
+
+on:
+  schedule:
+    # Nightly at 04:00 UTC (low-traffic window for GitHub Actions).
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  integration:
+    name: Integration Tests
+    permissions:
+      contents: read
+    uses: ./.github/workflows/integration.yml
+
+  tell:
+    name: A red night is told
+    needs: integration
+    # Whatever became of the tests. Only main's nights: another branch started by hand is looked at by whoever started it.
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # how the jobs ended, and their logs
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Bring the issue up to date
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go run ./tools/nightly -self "A red night is told" -assign Jul352mf

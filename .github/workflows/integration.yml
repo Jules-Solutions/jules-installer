@@ -1,7 +1,7 @@
 name: Integration Tests
 
-# Runs on a nightly schedule + manual trigger, and for a tag before it is
-# published (release.yml calls it).
+# Runs every night (nightly.yml calls it, and tells about a red one), for a tag
+# before it is published (release.yml calls it), and by hand.
 # Integration tests build the installer binary and invoke it as a
 # subprocess — slower than unit tests (~20s per platform), but catch
 # regressions in the end-to-end flow that unit tests miss.
@@ -10,9 +10,6 @@ name: Integration Tests
 # are NOT run on every PR (too slow to gate merges on).
 
 on:
-  schedule:
-    # Nightly at 04:00 UTC (low-traffic window for GitHub Actions).
-    - cron: "0 4 * * *"
   workflow_dispatch:
   workflow_call:
 
