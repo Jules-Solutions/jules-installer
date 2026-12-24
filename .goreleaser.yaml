@@ -4,7 +4,10 @@ project_name: jules-setup
 
 before:
   hooks:
-    - go mod tidy
+    # Builds use go.mod and go.sum exactly as committed: verify the module
+    # downloads against go.sum, and -mod=readonly (both builds) refuses any
+    # change.
+    - go mod verify
 
 builds:
   - id: jules-setup
@@ -12,10 +15,11 @@ builds:
     binary: jules-setup
     env:
       - CGO_ENABLED=0
+    flags:
+      - -mod=readonly
     goos:
       - linux
       - darwin
-      - windows
     goarch:
       - amd64
       - arm64
@@ -25,6 +29,39 @@ builds:
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.Commit={{.Commit}}
       - -X github.com/Jules-Solutions/jules-installer/pkg/version.BuildDate={{.Date}}
 
+  # Windows: the guided installer's window (the tags are gui.WindowBuildTags:
+  # desktop,production for Wails, wv2runtime.error so a missing WebView2 is
+  # an error box and never a download before her consent), in a
+  # console-subsystem program, so PowerShell, cmd and an SSH session wait for
+  # it and get its exit code (no -H windowsgui: a GUI-subsystem program is not
+  # waited for). A console Windows opens for it alone (a double-click, the
+  # Start-menu entry) is freed before the window opens (internal/console).
+  - id: jules-setup-windows
+    main: ./cmd/jules-setup
+    binary: jules-setup
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -mod=readonly
+    goos:
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    tags:
+      - desktop
+      - production
+      - wv2runtime.error
+    ldflags:
+      - -s -w
+      - -X github.com/Jules-Solutions/jules-installer/pkg/version.Version={{.Version}}
+      - -X github.com/Jules-Solutions/jules-installer/pkg/version.Commit={{.Commit}}
+      - -X github.com/Jules-Solutions/jules-installer/pkg/version.BuildDate={{.Date}}
+      # The public half of Jules's support key (t33): the one key that can sign in as jules-support. The private half
+      # stays in his 1Password. Windows alone sets up support, so only this build carries it.
+      # TestReleaseCarriesTheSupportKey pins its fingerprint and that this flag reaches the code.
+      - -X github.com/Jules-Solutions/jules-installer/internal/support.PublicKeyED25519=AAAAC3NzaC1lZDI1NTE5AAAAIAN1jC5AQ7DE9WuL8CNzYUIsgFrggm2qO/wBmJHpYX7u
+
 archives:
   - id: default
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
@@ -32,8 +69,9 @@ archives:
       - goos: windows
         formats:
           - zip
-    builds:
+    ids:
       - jules-setup
+      - jules-setup-windows
 
 checksum:
   name_template: "checksums.txt"

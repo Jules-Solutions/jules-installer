@@ -1,6 +1,7 @@
 name: Integration Tests
 
-# Runs on a nightly schedule + manual trigger + pre-release tag push.
+# Runs on a nightly schedule + manual trigger, and for a tag before it is
+# published (release.yml calls it).
 # Integration tests build the installer binary and invoke it as a
 # subprocess — slower than unit tests (~20s per platform), but catch
 # regressions in the end-to-end flow that unit tests miss.
@@ -13,10 +14,7 @@ on:
     # Nightly at 04:00 UTC (low-traffic window for GitHub Actions).
     - cron: "0 4 * * *"
   workflow_dispatch:
-  push:
-    # Also run before any release tag is pushed — an extra safety net.
-    tags:
-      - "v*"
+  workflow_call:
 
 permissions:
   contents: read
@@ -25,17 +23,18 @@ jobs:
   integration:
     name: Integration (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
         with:
-          go-version: "1.26"
+          go-version: "1.26.12"
           cache: true
 
       - name: Run integration tests
@@ -43,3 +42,13 @@ jobs:
         # cmd/jules-setup/integration_test.go. Timeout generous because
         # each test shells out to `go build`.
         run: go test -tags integration -timeout 600s ./cmd/jules-setup/
+
+      - name: go vet + test (unit) on an arm64 Mac
+        # CI's Mac leg runs on Intel (ci.yml), and the release is built for both. It runs after failed integration tests
+        # too: they are another question.
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        run: |
+          set -euo pipefail
+          test "$(go env GOARCH)" = arm64
+          go vet ./...
+          go test -short ./...

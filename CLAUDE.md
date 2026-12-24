@@ -2,7 +2,7 @@
 
 > Cross-platform installer binary for Jules.Solutions
 > Stack: Go 1.26+, Bubbletea, Lipgloss, Bubbles
-> Output: ~10MB static binary per platform (Windows .exe, macOS universal, Linux)
+> Output: one static binary per platform and architecture: about 10 MB for macOS and Linux, about 16 MB for Windows, which carries the window
 
 ## Build
 
@@ -12,6 +12,10 @@ make build                                       # with version info
 make run                                         # build + run
 goreleaser build --snapshot --clean              # cross-compile all platforms
 ```
+
+## Release
+
+A `v*` tag starts `release.yml`: it calls `ci.yml` and `integration.yml` on the tagged commit, then GoReleaser publishes. When GitHub has no arm64 Mac, it drops that job after 15 minutes and the release waits: "Re-run failed jobs" on the run continues it. `internal/workflowpins` holds that gate, and the pins: actions stand at a commit, Go and GoReleaser at one exact version in every workflow. A newer one comes by pull request, and whoever changes a pin compares the commit with the tag on GitHub, because the test sees only its form.
 
 ## Architecture
 
@@ -41,6 +45,11 @@ internal/setup/          →  interactive questions, vault download, tier-aware 
 internal/config/         →  config types (incl. Tier, MCPPath, LocalToolsMCP), the platform's addresses
                             (MCPURL, APIURL, AuthURL); MCPURL is written nowhere else in the Go code,
                             file I/O (~/.config/jules/config.toml)
+internal/console/        →  Windows: the console a verb needs. The release is a console program, so a shell waits for it;
+                            a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets what)
+internal/winclip/        →  Windows: empties the clipboard after she pasted her key
+tools/keyscan/           →  looks for the platform key on a PC after an install: files, names, alternate data streams.
+                            Not part of the installer; its exit codes are in main.go
 internal/update/         →  self-update checker (GitHub releases, notify-only)
 pkg/version/             →  build-time version injection via ldflags
 ```

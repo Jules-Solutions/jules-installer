@@ -38,9 +38,7 @@ try {
     $asset = $release.assets | Where-Object { $_.name -like $assetPattern } | Select-Object -First 1
 
     if (-not $asset) {
-        Write-Host "Error: No binary found for windows/$arch in latest release." -ForegroundColor Red
-        Write-Host "Expected asset matching: $assetPattern" -ForegroundColor DarkGray
-        exit 1
+        throw "No binary found for windows/$arch in the latest release (expected $assetPattern)."
     }
 
     Write-Host "Version: $($release.tag_name)" -ForegroundColor DarkGray
@@ -66,19 +64,36 @@ try {
     # Locate the extracted exe.
     $exe = Get-ChildItem -Path $tempDir -Filter "jules-setup.exe" -Recurse | Select-Object -First 1
     if (-not $exe) {
-        Write-Host "Error: jules-setup.exe not found in archive after extraction." -ForegroundColor Red
-        exit 1
+        throw "jules-setup.exe not found in the archive after extraction."
     }
 
     Write-Host "Downloaded to: $($exe.FullName)" -ForegroundColor DarkGray
-
-    # Run the installer.
-    Write-Host ""
-    & $exe.FullName
 }
 catch {
     Write-Host "Error: $_" -ForegroundColor Red
     Write-Host ""
     Write-Host "If the repo is private, make sure you're logged in with: gh auth login" -ForegroundColor Yellow
-    exit 1
+    # `irm ... | iex` runs these lines in the user's own PowerShell. `exit` there closes the window, and the error with
+    # it; `throw` leaves it open, and `powershell -Command "irm ... | iex"` still ends with 1.
+    if ($PSCommandPath) { exit 1 }
+    throw "jules-setup was not started."
 }
+
+# Run the installer and wait for it alone, then check its exit code.
+# Start-Process -Wait would also wait for anything it leaves running (a
+# server it starts); `&` does not wait for a GUI-subsystem program.
+# Reading Handle first keeps ExitCode in Windows PowerShell 5.1.
+# (scripts/install_test.go runs the lines between the run markers.)
+# >>> run
+Write-Host ""
+$proc = Start-Process -FilePath $exe.FullName -NoNewWindow -PassThru
+$null = $proc.Handle
+$proc.WaitForExit()
+$code = $proc.ExitCode
+if ($code -ne 0) {
+    Write-Host ""
+    Write-Host "jules-setup ended with exit code $code." -ForegroundColor Red
+    if ($PSCommandPath) { exit $code } # exit and throw: as above
+    throw "The installation did not finish."
+}
+# <<< run

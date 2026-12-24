@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -42,11 +44,30 @@ func Client(base *http.Client, timeout time.Duration) *http.Client {
 // refuse is the CheckRedirect of every client Client builds. req is the
 // request the redirect asks for, which is never sent. The error names the
 // redirect's status and its target's host only: a Location's path and query
-// may carry anything.
+// may carry anything. net/http puts the whole Location beside it again; every
+// caller takes that off with WithoutURL.
 func refuse(req *http.Request, _ []*http.Request) error {
 	status := 0
 	if req.Response != nil {
 		status = req.Response.StatusCode
 	}
 	return fmt.Errorf("%w (HTTP %d to %s)", ErrRedirect, status, req.URL.Host)
+}
+
+// WithoutURL returns the error of a call with one of these clients without the
+// URL that net/http wraps around it. That URL is the request's own, or for a
+// refused redirect the raw Location, path and query included: in the device
+// flow both carry the live code, and an error's text reaches the screen and
+// the log. The cause stays, for errors.Is and for the reader.
+func WithoutURL(err error) error {
+	var ue *url.Error
+	for errors.As(err, &ue) {
+		err = ue.Err
+	}
+	// A Location that is no URL never gets as far as refuse, and net/http
+	// quotes it in the cause itself.
+	if ue != nil && err != nil && strings.Contains(err.Error(), "Location header") {
+		return fmt.Errorf("%w (its target is not a URL)", ErrRedirect)
+	}
+	return err
 }

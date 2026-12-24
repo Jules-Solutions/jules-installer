@@ -89,6 +89,12 @@ type SignIn struct {
 	Clipboard Clipboard              // optional: cleared after a paste
 	Poll      time.Duration          // 0: ProfilePoll
 	Log       Logf
+	// RevokeBackoff is the wait before each retry of a revoke that failed for
+	// a reason that can pass (no network, jules-auth busy or down); nil:
+	// DefaultRevokeBackoff. Its length is the number of retries.
+	RevokeBackoff []time.Duration
+
+	revoking inflight // the revokes still running, in the background
 
 	mu     sync.Mutex
 	key    *secret.Secret
@@ -460,15 +466,25 @@ func (s *SignIn) drop(key *secret.Secret, pasted bool, why string) {
 	}
 	if pasted {
 		s.Log.printf("signin: the pasted key is not revoked (the exchange did not mint it); wiped")
-	} else {
-		s.revoke(key, why)
+		key.Wipe()
+		return
 	}
-	key.Wipe()
+	s.revoke(key, why)
 }
 
-// revokeTimeout bounds each revoke, so a drop never holds the page or the
-// program's end for long.
+// revokeTimeout bounds each attempt of a revoke.
 const revokeTimeout = 10 * time.Second
+
+// DefaultRevokeBackoff is the wait before each retry of a failed revoke: five
+// attempts over about a minute, while the program runs.
+var DefaultRevokeBackoff = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
+
+// maxRetryAfter caps a Retry-After that jules-auth sends with a 429.
+const maxRetryAfter = 30 * time.Second
+
+// RevokeSettle bounds how long the program's end waits for revokes that are
+// still retrying (Driver.Close).
+const RevokeSettle = 30 * time.Second
 
 // Close ends page 2's part of the run: it ends the current run, so nothing
 // of it changes anything after, and takes the key out of memory in the same
@@ -491,15 +507,120 @@ func (s *SignIn) Close(consented bool) {
 	s.drop(key, pasted, why)
 }
 
-// revoke disables a key the exchange minted (200 and 401 both mean gone).
+// revoke disables a key the exchange minted (200 and 401 both mean gone),
+// in the background, so neither her page nor the program waits on jules-auth.
+// A failure that can pass is retried after each wait of RevokeBackoff; a
+// refusal (the route does not know the key) is not. The key is wiped after
+// the last attempt. The log names the reason and the error, never the key.
 func (s *SignIn) revoke(key *secret.Secret, why string) {
-	ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
-	defer cancel()
-	if err := s.Auth.Revoke(ctx, key); err != nil {
-		s.Log.printf("signin: revoke failed (%s): %v", why, err)
-		return
+	s.revoking.begin()
+	go func() {
+		defer s.revoking.end()
+		defer key.Wipe()
+		s.revokeRetrying(key, why)
+	}()
+}
+
+func (s *SignIn) revokeRetrying(key *secret.Secret, why string) {
+	backoff := s.RevokeBackoff
+	if backoff == nil {
+		backoff = DefaultRevokeBackoff
 	}
-	s.Log.printf("signin: key revoked (%s)", why)
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
+		err := s.Auth.Revoke(ctx, key)
+		cancel()
+		if err == nil {
+			s.Log.printf("signin: key revoked (%s), attempt %d", why, attempt)
+			return
+		}
+		if !revokeRetryable(err) {
+			s.Log.printf("signin: revoke refused (%s), not retried: %v", why, err)
+			return
+		}
+		if attempt > len(backoff) {
+			s.Log.printf("signin: revoke failed %d times (%s), given up; the key stays valid until it is deleted in her account: %v", attempt, why, err)
+			return
+		}
+		wait := backoff[attempt-1]
+		if ra := signin.RetryAfter(err); ra > wait {
+			wait = min(ra, maxRetryAfter)
+		}
+		s.Log.printf("signin: revoke failed (%s), attempt %d, again in %s: %v", why, attempt, wait, err)
+		time.Sleep(wait)
+	}
+}
+
+// revokeRetryable: no answer (the network, a timeout) and jules-auth busy or
+// down (429, 5xx) can pass; any other answer is a refusal that a retry would
+// only repeat.
+func revokeRetryable(err error) bool {
+	var e *signin.Error
+	if errors.As(err, &e) {
+		return e.Status == 429 || e.Status >= 500
+	}
+	return true
+}
+
+// WaitRevokes waits up to d for the revokes still running, one that starts
+// while it waits included, and reports whether all of them ended. The
+// program's end calls it (Driver.Close).
+func (s *SignIn) WaitRevokes(d time.Duration) bool {
+	if s.revoking.wait(d) {
+		return true
+	}
+	s.Log.printf("signin: revokes still retrying after %s as the program ends", d)
+	return false
+}
+
+// inflight counts work that runs on in the background. It is not a
+// sync.WaitGroup, because work may begin while another goroutine waits: an
+// ended sign-in run drops a key it minted late while the program's end waits
+// for the revokes. A WaitGroup forbids that and ends the process with
+// "WaitGroup is reused before previous Wait has returned". The zero value is
+// ready to use.
+type inflight struct {
+	mu   sync.Mutex
+	n    int
+	idle chan struct{} // closed when n is back at 0; made when it leaves 0
+}
+
+func (f *inflight) begin() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.n == 0 {
+		f.idle = make(chan struct{})
+	}
+	f.n++
+}
+
+func (f *inflight) end() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n--
+	if f.n == 0 {
+		close(f.idle)
+	}
+}
+
+// wait waits up to d until nothing runs, and reports whether it got there.
+// After every wake it looks again: new work may have begun meanwhile.
+func (f *inflight) wait(d time.Duration) bool {
+	timeout := time.NewTimer(d)
+	defer timeout.Stop()
+	for {
+		f.mu.Lock()
+		n, idle := f.n, f.idle
+		f.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		select {
+		case <-idle:
+		case <-timeout.C:
+			return false
+		}
+	}
 }
 
 // AuthClient adapts *signin.Client to Auth.

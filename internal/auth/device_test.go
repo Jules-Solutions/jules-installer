@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Jules-Solutions/jules-installer/internal/nofollow"
@@ -70,17 +71,44 @@ func TestDeviceRoutesRefuseRedirects(t *testing.T) {
 			})
 			srv := httptest.NewServer(nofollowtest.Redirect(status, el.URL))
 			t.Cleanup(srv.Close)
-			if dc, err := requestDeviceCode(srv.URL); !errors.Is(err, nofollow.ErrRedirect) || dc != nil {
+			dc, err := requestDeviceCode(srv.URL)
+			if !errors.Is(err, nofollow.ErrRedirect) || dc != nil {
 				t.Errorf("device code: %+v, err %v; want ErrRedirect", dc, err)
 			}
-			if tr, err := pollDeviceToken(srv.URL, testDeviceCode); !errors.Is(err, nofollow.ErrRedirect) || tr != nil {
+			namesNoCode(t, err)
+			tr, err := pollDeviceToken(srv.URL, testDeviceCode)
+			if !errors.Is(err, nofollow.ErrRedirect) || tr != nil {
 				t.Errorf("token: %+v, err %v; want ErrRedirect and no key", tr, err)
 			}
+			namesNoCode(t, err)
 			if n := len(el.Requests()); n != 0 || el.Carried(testDeviceCode) {
 				t.Errorf("%d requests reached Elsewhere, device code carried %v", n, el.Carried(testDeviceCode))
 			}
 		})
 	}
+}
+
+// namesNoCode: the error reaches the screen, so it holds neither the live
+// device code nor anything of a redirect's target but its host.
+func namesNoCode(t *testing.T, err error) {
+	t.Helper()
+	for _, no := range []string{testDeviceCode, nofollowtest.Marker, "device_code="} {
+		if err != nil && strings.Contains(err.Error(), no) {
+			t.Errorf("the error names %s: %v", no, err)
+		}
+	}
+}
+
+// The token poll carries the device code in its URL. When the service cannot
+// be reached, the error does not show it.
+func TestDeviceCodeStaysOutOfNetworkErrors(t *testing.T) {
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	_, err := pollDeviceToken(srv.URL, testDeviceCode)
+	if err == nil {
+		t.Fatal("a closed server answered")
+	}
+	namesNoCode(t, err)
 }
 
 // The whole flow: jules-auth hands out the device code, then its token route

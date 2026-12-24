@@ -99,6 +99,13 @@ type Preparer interface {
 	Prepare(ctx context.Context, args map[string]string, c Context) error
 }
 
+// Explained is an error of Prepare that she can be told about: the line goes into the step's result, so her window
+// shows its text from the catalog.
+type Explained interface {
+	error
+	Line() engine.Line
+}
+
 // Run runs every entry of a plan Validate accepted, in its order, and returns what each did. An entry that fails
 // does not stop the next one: each is a separate change with its own undo.
 func (r Runner) Run(ctx context.Context, p Plan, c Context) []StepResult {
@@ -139,6 +146,10 @@ func (r Runner) Run(ctx context.Context, p Plan, c Context) []StepResult {
 		} else if t, ok := byStep[e.Step]; ok {
 			if perr, failed := r.NotPrepared[e.Step]; failed {
 				res.Exit, res.Error = -1, "not prepared; nothing ran: "+perr.Error()
+				var x Explained
+				if errors.As(perr, &x) {
+					res.Lines = append(res.Lines, x.Line())
+				}
 				out = append(out, res)
 				continue
 			}

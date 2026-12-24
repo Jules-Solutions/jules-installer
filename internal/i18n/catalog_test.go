@@ -52,6 +52,9 @@ func TestFlowKeysPresent(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Key{
+		"download.begruessung", "download.begruessung_ohne_name", "download.einleitung", "download.sac_titel",
+		"download.browser_titel", "download.smartscreen_titel", "download.smartscreen_unsigniert", "download.uac_titel",
+		"download.nicht_verfuegbar",
 		"download.smartscreen", "download.browser_warnung", "download.uac_gelb", "download.sac_pruefen",
 		"willkommen.text", "willkommen.text_ohne_name", "willkommen.los", "willkommen.was_wird_installiert",
 		"pruefen.alles_bereit", "pruefen.admin_nein", "pruefen.sac_auswertung", "pruefen.stopp_richtlinie",

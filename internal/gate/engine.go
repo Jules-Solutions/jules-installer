@@ -393,6 +393,7 @@ func (e *Engine) response(errKey string) Response {
 		Offered:      append([]Mode(nil), e.cfg.Offered...),
 		Address:      string(e.cfg.Address),
 		Granted:      e.core.Open(),
+		Healthy:      e.watch.Healthy(),
 		Banner:       e.banner(),
 		NoticesTotal: len(pending),
 		Drift:        append(append([]Drift(nil), e.core.Rec.Findings...), e.core.Rec.Drift...),
