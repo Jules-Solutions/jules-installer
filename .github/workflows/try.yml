@@ -1,0 +1,108 @@
+name: try
+
+on:
+  push:
+    branches: [try/rel-0.4.2]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26-intel, windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: go vet ./...
+      - run: go test -short ./...
+      - run: go test -tags integration -timeout 600s ./cmd/jules-setup/
+      - name: what the program loads and starts
+        if: runner.os == 'Windows'
+        run: go test -count=1 -v ./internal/dllpath/
+
+  controls:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - shell: bash
+        run: bash tools/try/controls.sh
+
+  build:
+    name: the files as the release makes them
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: false
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a  # v6.4.0
+        with:
+          distribution: goreleaser
+          version: "v2.20.6"
+          args: release --clean --skip=publish,validate --release-notes .github/release-notes.md
+        env:
+          GORELEASER_CURRENT_TAG: v0.4.2
+          GORELEASER_PREVIOUS_TAG: v0.4.1
+      - name: names, sums and contents against v0.4.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/Jules-Solutions/jules-installer/releases/tags/v0.4.1 > real.json
+          gh release download v0.4.1 --repo Jules-Solutions/jules-installer --pattern 'jules-setup_*' -D old
+          mkdir out
+          cp dist/*.zip dist/*.tar.gz dist/checksums.txt real.json out/
+          cp -r old out/old
+          python3 tools/try/names.py dist old real.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: built
+          path: out
+
+  windows:
+    name: the install line and the notice, Windows
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: built
+          path: out
+      - shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/try/proof.ps1
+          exit $LASTEXITCODE
+
+  linux:
+    name: the install line and the notice, Linux
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: built
+          path: out
+      - run: bash tools/try/proof.sh
