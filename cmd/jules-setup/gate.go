@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
 	"github.com/Jules-Solutions/jules-installer/internal/gate/helper"
 	"github.com/Jules-Solutions/jules-installer/internal/gate/window"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
 	"github.com/Jules-Solutions/jules-installer/internal/support"
 )
 
@@ -21,9 +23,21 @@ var (
 )
 
 // removeSupport is «Fernwartung entfernen» in her window: the removal of
-// internal/support, in the window's terms.
-func removeSupport() (atBoot bool, err error) {
+// internal/support, in the window's terms. That she does not want support
+// access any more is noted before the removal starts, so the installer does
+// not set it up again, whichever page it is on. When nothing ran, her choice
+// is as it was.
+func removeSupport(stderr io.Writer) (atBoot bool, err error) {
+	takeBack, err := noteRemoval()
+	if err != nil { // the removal is what she asked for, and goes on
+		fmt.Fprintf(stderr, "gate window: her choice: %v\n", err)
+	}
 	res, err := removeElevated(context.Background())
+	if errors.Is(err, elevate.ErrCancelled) || errors.Is(err, elevate.ErrRunning) {
+		if terr := takeBack(); terr != nil {
+			fmt.Fprintf(stderr, "gate window: her choice: %v\n", terr)
+		}
+	}
 	switch {
 	case errors.Is(err, elevate.ErrCancelled):
 		return false, fmt.Errorf("%w (%v)", window.ErrRemovalDeclined, err)
@@ -31,6 +45,15 @@ func removeSupport() (atBoot bool, err error) {
 		return false, fmt.Errorf("%w (%v)", window.ErrRemovalBusy, err)
 	}
 	return support.FinishesAtBoot(res), err
+}
+
+// noteRemoval notes her removal beside the state record of her account.
+func noteRemoval() (takeBack func() error, err error) {
+	path, err := setupstate.Path()
+	if err != nil {
+		return func() error { return nil }, err
+	}
+	return setupstate.NoteRemoval(path, time.Now())
 }
 
 // dispatchSubcommand runs the installed program's subcommands, which take
@@ -48,7 +71,7 @@ func dispatchSubcommand(args []string, stdout, stderr io.Writer) (code int, hand
 			case "helper":
 				return helper.Main(stderr), true
 			case "window":
-				return gateWindowMain(stderr, removeSupport), true
+				return gateWindowMain(stderr, func() (bool, error) { return removeSupport(stderr) }), true
 			}
 		}
 		return gate.Main(args[1:], stdout, stderr), true

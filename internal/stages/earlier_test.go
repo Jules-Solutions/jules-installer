@@ -2,11 +2,14 @@ package stages
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -378,15 +381,140 @@ func TestRelaunchSaysAnotherRunIsAtWork(t *testing.T) {
 	}
 }
 
-// She removed support access with its window from the Start menu, which writes nothing into the record, while the program
-// was open or before an earlier removal had ended. Page 5 finds that out before it plans, and so does the driver before
-// it marks page 9; the choice is written down, and no plan holds the setup. A yes that page 9 has not finished stays.
-func TestRemovalFromTheStartMenuStays(t *testing.T) {
-	setsUp := func(m *fakeElevated) bool {
-		return slices.ContainsFunc(m.runs(), func(p elevate.Plan) bool {
-			return slices.ContainsFunc(p, func(e elevate.Entry) bool { return e.Step == support.SetupStep })
-		})
+// setsUp: one of m's runs held the support setup.
+func setsUp(m *fakeElevated) bool {
+	return slices.ContainsFunc(m.runs(), func(p elevate.Plan) bool {
+		return slices.ContainsFunc(p, func(e elevate.Entry) bool { return e.Step == support.SetupStep })
+	})
+}
+
+// Her window in the Start menu notes a removal before it starts. Pages 5 and 9 heed that however far page 9 had come,
+// whether the removal has ended or is still at work, and also while her programs install. A removal that was taken back
+// changes nothing, and a consent after it counts. The note does not stay: once nothing is there any more the record says
+// it itself.
+func TestRemovalNotedByTheStartMenu(t *testing.T) {
+	note := func(s *Setup) func() error {
+		t.Helper()
+		path, err := s.statePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		takeBack, err := setupstate.NoteRemoval(path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return takeBack
 	}
+	// settled: the note is gone and the record says the same by itself, unless something of it is still on her PC.
+	settled := func(page, name string, s *Setup, there, setUp bool) {
+		t.Helper()
+		path, err := s.statePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file struct{ Consent struct{ Support string } }
+		if b, err := os.ReadFile(path); err != nil || json.Unmarshal(b, &file) != nil {
+			t.Fatalf("the record: %v", err)
+		}
+		_, nerr := os.Stat(strings.TrimSuffix(path, ".json") + ".support-removed.json")
+		want, noted := gui.SupportOnRequest, false
+		switch {
+		case !setUp && there:
+			noted = true // the note says it alone
+		case !setUp:
+			want = gui.SupportNone
+		}
+		if file.Consent.Support != want || (nerr == nil) != noted {
+			t.Errorf("%s, there %v, after page %s: the record itself says %q, a note is there %v; want %q, %v", name, there, page, file.Consent.Support, nerr == nil, want, noted)
+		}
+	}
+	nothing := func(*Setup) {}
+	for _, c := range []struct {
+		name          string
+		before, amid  func(s *Setup) // before the page, and while her programs install
+		setUp, onPage bool           // the setup is in a plan; the case is for page 5 alone
+	}{
+		{"before the page", func(s *Setup) { note(s) }, nothing, false, false},
+		{"while her programs install", nothing, func(s *Setup) { note(s) }, false, true},
+		{"taken back", func(s *Setup) {
+			if err := note(s)(); err != nil {
+				t.Fatal(err)
+			}
+		}, nothing, true, false},
+		{"a consent after it", func(s *Setup) {
+			note(s)
+			if err := s.update(func(r *setupstate.Record) {
+				r.Consent = setupstate.NewConsent(time.Now().Add(time.Minute), "cafe01", gui.SupportOnRequest, true)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, nothing, true, false},
+	} {
+		for _, there := range []bool{false, true} {
+			for _, mark := range []string{"", StagePartial, StageWaiting} {
+				look := func() (bool, error) { return there, nil }
+				record := func(s *Setup) {
+					consented(t, s, gui.SupportOnRequest)
+					if err := s.setSupport(gui.SupportOnRequest, mark); err != nil {
+						t.Fatal(err)
+					}
+					c.before(s)
+				}
+				m := &fakeElevated{}
+				p, u, _ := programmeWithMachine(t, m, her5b)
+				p.Setup.SupportThere = look
+				record(p.Setup)
+				p.Steps = runnerFunc{p.Steps.(*fakeRunner), func(s Step) {
+					if s.ID == "20" && !slices.Contains(s.Args, "-Only") {
+						c.amid(p.Setup)
+					}
+				}}
+				if _, err := p.Enter(ctx(t), u); err != nil {
+					t.Fatal(err)
+				}
+				settled("5", c.name, p.Setup, there, c.setUp)
+				if len(m.runs()) != 1 || setsUp(m) != c.setUp {
+					t.Errorf("%s, there %v, page 9 %q: page 5 ran %+v; want one run, with the setup %v", c.name, there, mark, m.runs(), c.setUp)
+				}
+				if c.onPage {
+					continue
+				}
+				m = &fakeElevated{}
+				s, u, _ := supportStage(t, m)
+				s.Setup.SupportThere = look
+				record(s.Setup)
+				if err := (&Driver{Support: s, Setup: s.Setup}).enterStage(ctx(t), gui.PageFernwartung, s, u); err != nil {
+					t.Fatal(err)
+				}
+				settled("9", c.name, s.Setup, there, c.setUp)
+				if !c.setUp && there { // the page offers to remove what is left, and then the record says it itself
+					s.Setup.SupportThere = func() (bool, error) { return false, nil }
+					was := u.st.Support.Step
+					if _, err := s.Act(ctx(t), gui.ActEntfernen, "", u); err != nil {
+						t.Fatal(err)
+					}
+					settled("9, removed there", c.name, s.Setup, false, false)
+					u.st.Support.Step = was
+				}
+				step := supportSetUp
+				switch {
+				case !c.setUp && there:
+					step = supportUnwanted
+				case !c.setUp:
+					step = "nicht_gewaehlt"
+				}
+				if setsUp(m) != c.setUp || u.st.Support.Step != step {
+					t.Errorf("%s, there %v, page 9 %q: page 9 ran %+v and says %q; want the setup %v and %q", c.name, there, mark, m.runs(), u.st.Support.Step, c.setUp, step)
+				}
+			}
+		}
+	}
+}
+
+// She removed support access with something that left no note, while the program was open or before an earlier removal had
+// ended. Page 5 finds that out before it plans, and so does the driver before
+// it marks page 9; the choice is written down, and no plan holds the setup. A yes that page 9 has not finished stays.
+func TestRemovalWithoutANoteStays(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		there bool

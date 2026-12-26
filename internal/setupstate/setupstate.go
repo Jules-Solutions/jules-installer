@@ -8,7 +8,8 @@
 // lose its record and her consent. Timestamps are RFC 3339 strings, and no secret is ever stored here (REQ-GI-006).
 //
 // The program writes only at page 4 (her consent) and between stages, never while a step runs: that is the caller's
-// rule, and Update does not lock the file against the engine.
+// rule, and Update does not lock the file against the engine. Her Start-menu window, a program of its own, cannot know
+// that, so what it has to say lies in a file beside the record (removal.go).
 package setupstate
 
 import (
@@ -125,6 +126,9 @@ type Record struct {
 	Consent   *Consent
 	Stages    map[string]string
 	Undo      *Undo
+	// Removed: Consent.Support says «nicht einrichten» because of the note of her Start-menu window, and the file still
+	// says otherwise. Read sets it; it is not written.
+	Removed bool
 }
 
 // Result says what Update did beside the write.
@@ -202,12 +206,20 @@ func Update(path string, f func(r *Record) error) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	return res, writeAtomic(path, out)
+	if err := writeAtomic(path, out); err != nil {
+		return res, err
+	}
+	if r.Consent == nil || r.Consent.Support == SupportNone || !removedSince(path, r.Consent) {
+		_ = os.Remove(removalPath(path)) // the record says so itself, or the note is about a consent that is gone or older
+	}
+	return res, nil
 }
 
 // Read returns the program's keys of the record at path without writing anything. A missing or empty file is an
 // empty record; a file that is not a JSON object is an error (Update moves such a file aside, Read leaves it). A key
 // whose value does not have the program's shape reads as absent, as Update reads it.
+//
+// Support access that she removed after her consent reads as not chosen, whatever the file says (NoteRemoval).
 func Read(path string) (Record, error) {
 	r := Record{Stages: map[string]string{}}
 	data, err := os.ReadFile(path)
@@ -238,6 +250,9 @@ func Read(path string) (Record, error) {
 		case keyUndo:
 			r.Undo = undoOf(m.raw)
 		}
+	}
+	if r.Consent != nil && r.Consent.Support != SupportNone && removedSince(path, r.Consent) {
+		r.Consent.Support, r.Removed = SupportNone, true
 	}
 	return r, nil
 }

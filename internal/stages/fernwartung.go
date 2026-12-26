@@ -94,14 +94,15 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 		st.Support = gui.SupportStage{Step: supportWaits}
 		delete(st.Notes, gui.PageFernwartung)
 	})
-	var mode string
-	var addr i18n.Address
-	u.Read(func(st *gui.State) { mode, addr = st.Consent.Support, st.Address })
 	step := func(v string) { u.Update(func(st *gui.State) { st.Support.Step = v }) }
 	if err := awaitAdmin(ctx, s.Machine, gui.PageFernwartung, u, s.Log); err != nil {
 		return "", err
 	}
-	there := s.Setup.lookForSupport(u)
+	s.Setup.heedRemoval(u) // also of the run it waited for: her window in the Start menu
+	var mode string
+	var addr i18n.Address
+	var there bool
+	u.Read(func(st *gui.State) { mode, addr, there = st.Consent.Support, st.Address, st.SupportThere })
 	if !supportChosen(mode) {
 		if there {
 			step(supportUnwanted)
