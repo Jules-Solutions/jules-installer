@@ -18,6 +18,8 @@ curl -fsSL https://auth.jules.solutions/install | sh
 irm https://auth.jules.solutions/install | iex
 ```
 
+Both download the latest release, check it against the release's `checksums.txt`, run it once in the terminal and remove it. To keep a copy, take the file from the [latest release](https://github.com/Jules-Solutions/jules-installer/releases/latest).
+
 ## Two Install Tiers
 
 The installer asks you to pick one right after launch:
@@ -35,7 +37,7 @@ Both tiers write the same MCP entry: `https://mcp.jules.solutions/mcp/` over HTT
 jules-setup --tier 1
 ```
 
-Re-run the installer with the flag; it reuses the API key already stored in `~/.config/jules/config.toml` and adds the vault and `jules-local` install.
+Re-run the installer with the flag (macOS and Linux: `curl -fsSL https://auth.jules.solutions/install | sh -s -- --tier 1`); it reuses the API key already stored in `~/.config/jules/config.toml` and adds the vault and `jules-local` install.
 
 ## What Happens When You Run It
 
@@ -56,6 +58,7 @@ jules-setup [flags]
   -yes                      Non-interactive mode. Requires --tier and a pre-existing
                             API key in ~/.config/jules/config.toml or JULES_API_KEY env.
   -resume                   Skip steps already completed (v0.2.0+ compat)
+  -headless                 (Windows) The installer in the terminal instead of the window
   -version, -v              Print version and exit
 ```
 
