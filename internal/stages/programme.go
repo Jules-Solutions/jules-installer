@@ -103,6 +103,9 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 	if installed == nil {
 		installed = programInstalled
 	}
+	if p.Machine != nil {
+		p.Setup.heedRemoval(u) // her programs took their time, and she may have removed support access meanwhile
+	}
 	var mode string
 	var addr i18n.Address
 	u.Read(func(st *gui.State) { mode, addr = st.Consent.Support, st.Address })

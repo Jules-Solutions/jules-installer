@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -262,8 +263,45 @@ func TestEarlierRun(t *testing.T) {
 			t.Errorf("there %v, %v, she chose %s: %+v; want there %v, page %q", c.there, c.err, c.choice, e, c.want, c.page)
 		}
 	}
-	// Node.js still waits for an administrator, and since page 9 set support access up she has removed it with its window
-	// from the Start menu. The start writes that down before «Weitermachen» plans anything. Whatever else the record and the
+	// Her window in the Start menu noted a removal, however far page 9 had come. The start goes by it; once nothing is there
+	// any more it writes the same into the record, and the note goes. While something is there, or the PC does not answer,
+	// the note says it alone.
+	state := filepath.Join(local, "JulesSolutions", "setup-state.json")
+	note := filepath.Join(local, "JulesSolutions", "setup-state.support-removed.json")
+	for _, m := range []string{"", setupstate.StagePartial, setupstate.StageWaiting, setupstate.StageDone} {
+		for _, pc := range []struct {
+			there bool
+			err   error
+		}{{true, nil}, {false, nil}, {false, errors.New("access denied")}} {
+			there, lookErr = pc.there, pc.err
+			still := pc.there || pc.err != nil
+			record(d.Consent.Installer)
+			if _, err := setupstate.Update(state, func(r *setupstate.Record) error { r.Stages[string(gui.PageFernwartung)] = m; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := setupstate.NoteRemoval(state, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			e = config().State.Earlier
+			var file struct {
+				Consent struct{ Support string }
+				Stages  map[string]string
+			}
+			if b, err := os.ReadFile(state); err != nil || json.Unmarshal(b, &file) != nil {
+				t.Fatalf("the record: %v", err)
+			}
+			_, nerr := os.Stat(note)
+			want := setupstate.SupportNone
+			if still {
+				want = setupstate.SupportStanding
+			}
+			if e == nil || e.Support != setupstate.SupportNone || file.Consent.Support != want || (nerr == nil) != still || file.Stages[string(gui.PageFernwartung)] != m {
+				t.Errorf("a noted removal, there %+v, page 9 %q: the start goes on with %+v, the record itself says %+v, a note is there %v", pc, m, e, file, nerr == nil)
+			}
+		}
+	}
+	// Node.js still waits for an administrator, and since page 9 set support access up she has removed it with something
+	// that left no note. The start writes that down before «Weitermachen» plans anything. Whatever else the record and the
 	// PC say, her yes stays.
 	for _, c := range []struct {
 		there      bool

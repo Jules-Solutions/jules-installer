@@ -128,12 +128,12 @@ func readEarlier(installer, catalog string, logf stages.Logf) (*gui.Earlier, str
 	if err != nil {
 		return nil, "", err
 	}
-	there, err := supportInstalled()
-	if err != nil { // her choice stands in, as on the pages
+	there, lookErr := supportInstalled()
+	if lookErr != nil { // her choice stands in, as on the pages
 		there = rec.Consent != nil && rec.Consent.Support != setupstate.SupportNone
 	}
 	// Here the record and the PC are read together, before anything is planned.
-	(&stages.Setup{Log: logf}).RememberRemoval(&rec, there)
+	(&stages.Setup{Log: logf}).RememberRemoval(&rec, there || lookErr != nil)
 	w, err := stages.Resume(rec, installer, catalog, there)
 	if err != nil {
 		return nil, "", err

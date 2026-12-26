@@ -5,14 +5,18 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/engine"
 	"github.com/Jules-Solutions/jules-installer/internal/gate"
 	"github.com/Jules-Solutions/jules-installer/internal/gate/window"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
 )
 
 func TestDispatchSubcommandGate(t *testing.T) {
@@ -43,6 +47,21 @@ func TestDispatchSubcommandLeavesFlags(t *testing.T) {
 func TestDispatchSubcommandWindow(t *testing.T) {
 	oldMain, oldRemove := gateWindowMain, removeElevated
 	t.Cleanup(func() { gateWindowMain, removeElevated = oldMain, oldRemove })
+	state := filepath.Join(t.TempDir(), "setup-state.json") // never the record of whoever runs this
+	t.Setenv(setupstate.EnvOverride, state)
+	if _, err := setupstate.Update(state, func(r *setupstate.Record) error {
+		r.Consent = setupstate.NewConsent(time.Now(), "cafe01", setupstate.SupportOnRequest, true)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	choice := func() string {
+		r, err := setupstate.Read(state)
+		if err != nil || r.Consent == nil {
+			t.Fatalf("the record: %+v, %v", r, err)
+		}
+		return r.Consent.Support
+	}
 	var remove window.RemoveFunc
 	gateWindowMain = func(_ io.Writer, r window.RemoveFunc) int { remove = r; return 42 }
 	var out, errb bytes.Buffer
@@ -68,15 +87,46 @@ func TestDispatchSubcommandWindow(t *testing.T) {
 		{"another run is at work", failed, elevate.ErrRunning, false, false, true, false},
 		{"failed", failed, broken, false, false, false, false},
 	} {
-		calls := 0
-		removeElevated = func(context.Context) (elevate.StepResult, error) { calls++; return c.res, c.err }
+		if err := os.RemoveAll(strings.TrimSuffix(state, ".json") + ".support-removed.json"); err != nil {
+			t.Fatal(err)
+		}
+		// That she does not want it any more is noted before the removal starts, and stays unless nothing ran.
+		calls, during := 0, ""
+		removeElevated = func(context.Context) (elevate.StepResult, error) {
+			calls, during = calls+1, choice()
+			return c.res, c.err
+		}
+		was := choice()
 		atBoot, err := remove()
+		after := setupstate.SupportNone
+		if c.declined || c.busy {
+			after = setupstate.SupportOnRequest
+		}
+		if was != setupstate.SupportOnRequest || during != setupstate.SupportNone || choice() != after {
+			t.Errorf("%s: her choice was %q, %q while it ran, %q after it; want %q at the end", c.name, was, during, choice(), after)
+		}
 		if calls != 1 || atBoot != c.atBoot || (err == nil) != c.ok || errors.Is(err, window.ErrRemovalDeclined) != c.declined || errors.Is(err, window.ErrRemovalBusy) != c.busy {
 			t.Errorf("%s: calls %d at boot %t err %v", c.name, calls, atBoot, err)
 		}
 		if c.err != nil && !c.declined && !c.busy && !errors.Is(err, c.err) {
 			t.Errorf("%s: the cause is lost: %v", c.name, err)
 		}
+	}
+}
+
+// A record that cannot be read does not keep her from removing support access.
+func TestRemovalWithoutARecord(t *testing.T) {
+	old := removeElevated
+	t.Cleanup(func() { removeElevated = old })
+	removeElevated = func(context.Context) (elevate.StepResult, error) { return elevate.StepResult{}, elevate.ErrCancelled }
+	state := filepath.Join(t.TempDir(), "setup-state.json")
+	t.Setenv(setupstate.EnvOverride, state)
+	if err := os.WriteFile(state, []byte("[1,2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	if _, err := removeSupport(&errb); !errors.Is(err, window.ErrRemovalDeclined) || !strings.Contains(errb.String(), "her choice") {
+		t.Errorf("%v, and it said %q; want the removal's own answer, and a line on the record", err, errb.String())
 	}
 }
 

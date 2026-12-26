@@ -8,7 +8,8 @@
 // lose its record and her consent. Timestamps are RFC 3339 strings, and no secret is ever stored here (REQ-GI-006).
 //
 // The program writes only at page 4 (her consent) and between stages, never while a step runs: that is the caller's
-// rule, and Update does not lock the file against the engine.
+// rule, and Update does not lock the file against the engine. Her Start-menu window, a program of its own, cannot know
+// that, so what it has to say lies in a file beside the record (removal.go).
 package setupstate
 
 import (
@@ -125,6 +126,9 @@ type Record struct {
 	Consent   *Consent
 	Stages    map[string]string
 	Undo      *Undo
+	// Removed: Consent.Support says «nicht einrichten» because of the note of her Start-menu window, and the file still
+	// says otherwise. Read sets it; it is not written.
+	Removed bool
 }
 
 // Result says what Update did beside the write.
@@ -202,12 +206,27 @@ func Update(path string, f func(r *Record) error) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	return res, writeAtomic(path, out)
+	if err := writeAtomic(path, out); err != nil {
+		return res, err
+	}
+	// The note goes once the record says so itself, or when it is about a consent that is gone or older. Where there was
+	// none, nothing goes: her window may write one right now.
+	old := r.Consent == nil || r.Consent.Support == SupportNone
+	if !old {
+		noted, since := removedSince(path, r.Consent)
+		old = noted && !since
+	}
+	if old {
+		_ = removeFile(removalPath(path))
+	}
+	return res, nil
 }
 
 // Read returns the program's keys of the record at path without writing anything. A missing or empty file is an
 // empty record; a file that is not a JSON object is an error (Update moves such a file aside, Read leaves it). A key
 // whose value does not have the program's shape reads as absent, as Update reads it.
+//
+// Support access that she removed after her consent reads as not chosen, whatever the file says (NoteRemoval).
 func Read(path string) (Record, error) {
 	r := Record{Stages: map[string]string{}}
 	data, err := os.ReadFile(path)
@@ -237,6 +256,11 @@ func Read(path string) (Record, error) {
 			}
 		case keyUndo:
 			r.Undo = undoOf(m.raw)
+		}
+	}
+	if r.Consent != nil && r.Consent.Support != SupportNone {
+		if _, since := removedSince(path, r.Consent); since {
+			r.Consent.Support, r.Removed = SupportNone, true
 		}
 	}
 	return r, nil
@@ -359,10 +383,11 @@ func asideName(path string, now time.Time) string {
 	return base + ".unreadable-" + now.UTC().Format("20060102T150405Z") + ext
 }
 
-// Hooks for the tests: the rename, and the write of the bytes into the temp file.
+// Hooks for the tests: the rename, the write of the bytes into the temp file, and the removal of her window's note.
 var (
-	rename    = os.Rename
-	writeData = func(w io.Writer, b []byte) error { _, err := w.Write(b); return err }
+	rename     = os.Rename
+	writeData  = func(w io.Writer, b []byte) error { _, err := w.Write(b); return err }
+	removeFile = os.Remove
 )
 
 // writeAtomic writes data to a temp file in path's folder, then renames it over path. Until the rename the old file

@@ -67,8 +67,8 @@ type Setup struct {
 
 // lookForSupport asks her PC whether support access is there, whole or in part, and tells the pages. Her choice in this
 // run does not say it: an earlier run may have set it up, and one without an administrator never did. Only where the PC
-// does not answer does her choice stand in.
-func (s *Setup) lookForSupport(u PageUpdater) bool {
+// does not answer (answered) does her choice stand in.
+func (s *Setup) lookForSupport(u PageUpdater) (there, answered bool) {
 	look := s.SupportThere
 	if look == nil {
 		look = support.Installed
@@ -83,7 +83,7 @@ func (s *Setup) lookForSupport(u PageUpdater) bool {
 		}
 		st.SupportThere = there
 	})
-	return there
+	return there, err == nil
 }
 
 // helpEntry reports whether the Start-menu entry that page 10 names is there. A PC that does not answer has none to name.
@@ -100,12 +100,32 @@ func (s *Setup) helpEntry() bool {
 }
 
 // RememberRemoval looks for a support access that she chose, that page 9 finished, and of which nothing is on her PC any
-// more: she removed it, with her window in the Start menu, which knows nothing of this record. «nicht einrichten» then
+// more: she removed it, and what did it left no note (her window in the Start menu does). «nicht einrichten» then
 // goes into rec and into the record on disk, before anything is planned, so that going on with another step never brings
 // it back (contracts.md section 5). A new consent takes page 9's mark away, so a new yes counts. there is what the PC
 // says; where it does not answer, her choice stands in, and nothing changes.
+//
+// Where her window left a note, whatever page 9's mark, the record takes it over here, and the note goes. While something
+// is still there the removal may be at work, or may be declined, so the note stays and says it alone. A caller whose PC
+// does not answer says there, so the note stays then too.
 func (s *Setup) RememberRemoval(rec *setupstate.Record, there bool) bool {
-	if there || rec.Consent == nil || !supportChosen(rec.Consent.Support) || rec.Stages[string(gui.PageFernwartung)] != StageDone {
+	if there || rec.Consent == nil {
+		return false
+	}
+	if rec.Removed {
+		s.Log.printf("fernwartung: she removed it in the Start menu; «nicht einrichten» goes into the record")
+		if err := s.update(func(r *setupstate.Record) {
+			if r.Consent != nil {
+				r.Consent.Support = setupstate.SupportNone
+			}
+		}); err != nil {
+			s.Log.printf("fernwartung: her choice: %v", err)
+			return true // the note still says it
+		}
+		rec.Removed = false
+		return true
+	}
+	if !supportChosen(rec.Consent.Support) || rec.Stages[string(gui.PageFernwartung)] != StageDone {
 		return false
 	}
 	s.Log.printf("fernwartung: it was set up, and nothing of it is on this PC any more: she removed it, and it stays removed")
@@ -117,11 +137,16 @@ func (s *Setup) RememberRemoval(rec *setupstate.Record, there bool) bool {
 }
 
 // heedRemoval is RememberRemoval while the program is open, for a page that is about to plan; it asks the PC as
-// lookForSupport does.
+// lookForSupport does. The record counts over what this run knows: since page 4 wrote it, only a removal has changed it,
+// and her window in the Start menu notes one before it starts.
 func (s *Setup) heedRemoval(u PageUpdater) {
-	there := s.lookForSupport(u)
+	there, answered := s.lookForSupport(u)
 	rec, err := s.record()
-	if err == nil && s.RememberRemoval(&rec, there) {
+	if err != nil {
+		s.Log.printf("fernwartung: the state record: %v; going by her choice in this run", err)
+		return
+	}
+	if s.RememberRemoval(&rec, there || !answered) || rec.Consent != nil && rec.Consent.Support == setupstate.SupportNone {
 		u.Update(func(st *gui.State) { st.Consent.Support = gui.SupportNone })
 	}
 }
