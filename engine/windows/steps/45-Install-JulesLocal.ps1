@@ -26,7 +26,7 @@
 # -Uninstall takes out everything of jules-local and nothing else: first its parts in the vault, the "jules-local"
 # entry in .mcp.json and the entries step 50 merged into .claude\settings.json (the file comes back as it was when it
 # is unchanged since; JS-MCP and every other entry stay); the configuration file only when this step wrote it and it
-# is unchanged since; the copy of the old cache file only while it is still that copy and the old one is there; uv tool
+# is unchanged since; the copy of the old cache file after jules-local, and only while it is still that copy and the old one is there; uv tool
 # uninstall jules-local, only when this step installed it, then its bin folder when empty;
 # glow only when this step installed it; every folder -Channel unpacked a download into (named in the state).
 # -VendorDir, -BinDir, -ToolDir, -VaultParent and -ConfigPath point the step at test folders (UV_TOOL_DIR for -ToolDir).
@@ -82,19 +82,6 @@ if ($Uninstall) {
         }
         else { Add-Report 'PLAN' "$($cfgRec.path) entfernen" -Id 'jules-local-konfiguration' }
     }
-    $cacheRec = Get-StateValue $state 'julesLocalCache'
-    if ($cacheRec) {
-        $wal = Get-Item -LiteralPath "$($cacheRec.path)-wal" -Force -ErrorAction SilentlyContinue
-        $done = $true
-        if (-not (Test-Path -LiteralPath $cacheRec.path)) { Add-Report 'OK' "die Kopie des alten Speichers ist schon weg ($($cacheRec.path))" -Id 'jules-local-speicher' }
-        elseif (($wal -and $wal.Length) -or -not (Test-Path -LiteralPath $cacheRec.old) -or (Get-FileSha $cacheRec.path) -ne $cacheRec.sha) { Add-Report 'NOTE' "jules-local hat seinen Speicher seither benutzt, er bleibt: $($cacheRec.path)" -Id 'jules-local-speicher' }
-        elseif ($PSCmdlet.ShouldProcess($cacheRec.path, 'remove the copy step 45 made')) {
-            Remove-Item -LiteralPath $cacheRec.path -Force
-            Add-Report 'OK' "die Kopie des alten Speichers entfernt ($($cacheRec.path)); der alte ist da ($($cacheRec.old))" -Kind 'change' -Id 'jules-local-speicher'
-        }
-        else { Add-Report 'PLAN' "die Kopie des alten Speichers entfernen ($($cacheRec.path))" -Id 'jules-local-speicher'; $done = $false }
-        if ($done -and -not $WhatIfPreference) { Set-StateValue $state 'julesLocalCache' $null; Save-SetupState $state }
-    }
     $rec = Get-StateValue $state 'julesLocal'
     if (-not $rec) { Add-Report 'OK' 'jules-local wurde nicht von jules-setup installiert' -Id 'jules-local' }
     else {
@@ -112,6 +99,21 @@ if ($Uninstall) {
                 Set-StateValue $state 'julesLocal' $null; Save-SetupState $state
             }
         }
+    }
+    # after jules-local, which works with this copy as long as it is there
+    $cacheRec = Get-StateValue $state 'julesLocalCache'
+    if ($cacheRec -and -not $WhatIfPreference -and (Get-StateValue $state 'julesLocal')) { Add-Report 'NOTE' "die Kopie des alten Speichers bleibt, solange jules-local da ist ($($cacheRec.path))" -Id 'jules-local-speicher' }
+    elseif ($cacheRec) {
+        $wal = Get-Item -LiteralPath "$($cacheRec.path)-wal" -Force -ErrorAction SilentlyContinue
+        $done = $true
+        if (-not (Test-Path -LiteralPath $cacheRec.path)) { Add-Report 'OK' "die Kopie des alten Speichers ist schon weg ($($cacheRec.path))" -Id 'jules-local-speicher' }
+        elseif (($wal -and $wal.Length) -or -not (Test-Path -LiteralPath $cacheRec.old) -or (Get-FileSha $cacheRec.path) -ne $cacheRec.sha) { Add-Report 'NOTE' "jules-local hat seinen Speicher seither benutzt, er bleibt: $($cacheRec.path)" -Id 'jules-local-speicher' }
+        elseif ($PSCmdlet.ShouldProcess($cacheRec.path, 'remove the copy step 45 made')) {
+            Remove-Item -LiteralPath $cacheRec.path -Force
+            Add-Report 'OK' "die Kopie des alten Speichers entfernt ($($cacheRec.path)); der alte ist da ($($cacheRec.old))" -Kind 'change' -Id 'jules-local-speicher'
+        }
+        else { Add-Report 'PLAN' "die Kopie des alten Speichers entfernen ($($cacheRec.path))" -Id 'jules-local-speicher'; $done = $false }
+        if ($done -and -not $WhatIfPreference) { Set-StateValue $state 'julesLocalCache' $null; Save-SetupState $state }
     }
     $glowRec = Get-StateValue $state 'julesLocalGlow'
     if (-not $glowRec) { if (Test-Command 'glow') { Add-Report 'OK' 'glow bleibt (nicht von Schritt 45 installiert)' -Id 'glow' } }
@@ -155,7 +157,7 @@ Write-Step 'jules-local (lokale Laufzeit, MCP-Server)'
 $cfgFiles = $ConfigPath; if (-not $PSBoundParameters.ContainsKey('ConfigPath')) { $cfgFiles = Get-JulesLocalConfigFiles }
 $oldCache = Find-JulesLocalOldCache @($p.VaultPath, (Get-JulesLocalConfigVault $cfgFiles))
 $planOldCache = {
-    if ($oldCache -and -not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'jules\cache\jules-local.sqlite'))) { Add-Report 'PLAN' "alten Speicher von jules-local kopieren, der alte bleibt, wie er ist ($oldCache)" -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_kopieren' }
+    if ($oldCache -and -not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'jules\cache\jules-local.sqlite'))) { Add-Report 'PLAN' "alten Speicher von jules-local kopieren, der alte bleibt, wie er ist ($oldCache)" -Id 'jules-local-speicher' }
 }
 if ($Channel) {
     # the logged-in download: fetched, its sha256 checked, unpacked; the files are then checked as a bundle's are
@@ -239,7 +241,8 @@ if ($oldCache -and (Get-StepExitCode $start) -eq 0) {
         if ($c.State -eq 'copied') {
             Set-StateValue $state 'julesLocalCache' ([pscustomobject]@{ path = $c.New; sha = (Get-FileSha $c.New); old = $oldCache }); Save-SetupState $state
             Add-Report 'OK' "alter Speicher von jules-local kopiert: $($c.New). Der alte bleibt, wie er ist ($oldCache)" -Kind 'change' -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_kopiert' -Undo '45-Install-JulesLocal.ps1 -Uninstall'
-            if ($c.Waiting) { Add-Report 'NOTE' "noch nicht gesendet, aus der Zeit vor der Kopie: $($c.Waiting). Davon geht nichts von selbst hinaus: «jules cache queue dead» zeigt es, «jules cache queue revive <Nummer>» gibt einen Eintrag frei" -Id 'jules-local-speicher-wartend' -TextKey 'engine.45.speicher_wartend' -Values @{ anzahl = "$($c.Waiting)" } }
+            $jl = Join-Path $layout.BinDir 'jules.exe'   # it is not in the PATH
+            if ($c.Waiting) { Add-Report 'NOTE' "noch nicht gesendet, aus der Zeit vor der Kopie: $($c.Waiting). Davon geht nichts von selbst hinaus. In PowerShell zeigt es «& `"$jl`" cache queue dead», und «& `"$jl`" cache queue revive <Nummer>» gibt einen Eintrag frei" -Id 'jules-local-speicher-wartend' -TextKey 'engine.45.speicher_wartend' -Values @{ anzahl = "$($c.Waiting)" } }
         }
         elseif ($c.State -eq 'damaged') { Add-Report 'NOTE' "der alte Speicher von jules-local ist beschädigt: er bleibt, wie er ist, und jules-local fängt leer an ($($oldCache): $($c.Error))" -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_beschaedigt' }
         elseif ($c.State -ne 'there') { Add-Report 'MISS' "der alte Speicher von jules-local liess sich nicht kopieren, er ist unverändert: $oldCache ($($c.Error)). Das neue jules-local ist installiert und noch nie gestartet. Claude Code bis dahin geschlossen lassen und «jules» nicht starten; Jules fragen, dann die Einrichtung nochmals starten" -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_nicht_kopiert' }

@@ -5,8 +5,8 @@
 # -JulesLocalVendor the real one, which this public repository cannot carry. The platform is a stub on 127.0.0.1 that
 # writes down every request, and the key is made up.
 #   1. -WhatIf, also of a download, plans the copy and makes none. Step 45: the old file is byte for byte where it was, the new place holds the same entries and tables, the platform got
-#      no request, nothing is left in the temp folder. Again: nothing changes. -Uninstall: the untouched copy goes, the old
-#      file stays. No request either with a key in any place where one can lie: her configuration has it in the runs above;
+#      no request, nothing is left in the temp folder. Again: nothing changes. -Uninstall: the untouched copy goes after
+#      jules-local, and stays when that cannot go; the old file stays. No request either with a key in any place where one can lie: her configuration has it in the runs above;
 #      then the environment under both names, the Windows Credential Manager, the credential cache of jules-local. In these
 #      three runs the address that the check names is the stub's, so a request it made would be counted. The Credential
 #      Manager is a stand-in inside the installed tool: a real entry there would be the one of whoever runs this.
@@ -171,6 +171,9 @@ $r = Invoke-Step45; $new1 = Get-Sha $new
 Assert ($r.Code -eq 0 -and $r.Out -match 'OK\s+MCP-Server antwortet' -and (Get-Sha $old) -eq $sha -and (Get-Beside $old) -eq 'jules-local.sqlite') "1. step 45: the server answers, and the old file is byte for byte where it was, nothing beside it (exit $($r.Code), $(Get-Beside $old))"
 Assert ((Py show $new) -eq 'ok 53 500' -and (Get-Beside $new) -eq 'jules-local.sqlite' -and $r.Out -match 'OK\s+alter Speicher von jules-local kopiert: ') "1. the new place holds the same: $(Py show $new) ($(Get-Beside $new))"
 Assert ((Py held $new) -eq '53 53.0' -and $r.Out -match 'HINWEIS\s+noch nicht gesendet, aus der Zeit vor der Kopie: 53\. .*revive') "1. what waits is held in the copy, and the step says how many and how to release one ($(Py held $new))"
+$hint = [regex]::Match($r.Out, '& "([^"]+)" cache queue revive <Nummer>').Groups[1].Value
+Assert ($hint -and (Test-Path -LiteralPath $hint)) "1. the program it names is there, by its whole path: $hint"
+if (-not $hint) { $hint = Join-Path $ours 'jules.exe' }   # red above; what follows runs on
 Assert (-not @(Get-Calls).Count) "1. the platform got no call, although her configuration has a key ($(@(Get-Calls).Count): $((@(Get-Calls) | Select-Object -First 4) -join ', '))"
 Assert (-not @(Get-ChildItem -LiteralPath $temp -Force -Filter 'jules-setup*').Count) "1. nothing of the check is left in the temp folder ($(@(Get-ChildItem -LiteralPath $temp -Force -Filter 'jules-setup*' | ForEach-Object { $_.Name }) -join ', '))"
 $r = Invoke-Step45
@@ -199,8 +202,11 @@ foreach ($place in 'the environment, under both names', 'the Credential Manager'
 Set-Config $vault
 $r = Invoke-Step45 @('-Uninstall', '-WhatIf')
 Assert ($r.Code -eq 0 -and $r.Out -match 'PLAN\s+die Kopie des alten Speichers entfernen' -and (Get-Sha $new) -eq $new1) "1. -Uninstall -WhatIf: the copy is planned to go, and is there (exit $($r.Code))"
+[IO.File]::WriteAllText((Join-Path $stand 'uv.cmd'), "@if `"%1 %2`"==`"tool uninstall`" (echo error: the folder is in use& exit /b 2)`r`n@`"$uv`" %*`r`n", (New-Object Text.ASCIIEncoding))
+$r = Invoke-Step45 @('-Uninstall'); Remove-Item -LiteralPath (Join-Path $stand 'uv.cmd')
+Assert ($r.Code -eq 1 -and $r.Out -match 'FEHLT\s+uv tool uninstall' -and (Test-Path -LiteralPath $hint) -and (Get-Sha $new) -eq $new1 -and $r.Out -match 'HINWEIS\s+die Kopie des alten Speichers bleibt') "1. -Uninstall while Windows still holds jules-local: that stays, and its copy with it (exit $($r.Code))"
 $r = Invoke-Step45 @('-Uninstall')
-Assert ($r.Code -eq 0 -and (Get-Sha $old) -eq $sha -and -not (Test-Path -LiteralPath $new) -and $r.Out -match 'die Kopie des alten Speichers entfernt') "1. -Uninstall: the untouched copy is gone, the old file is there (exit $($r.Code))"
+Assert ($r.Code -eq 0 -and (Get-Sha $old) -eq $sha -and -not (Test-Path -LiteralPath $hint) -and -not (Test-Path -LiteralPath $new) -and $r.Out -match 'die Kopie des alten Speichers entfernt') "1. -Uninstall: the untouched copy is gone, the old file is there (exit $($r.Code))"
 
 # ---------------------------------------------------------------- 2. somebody has the old file open
 $ready = Join-Path $Root 'ready'; $stop = Join-Path $Root 'stop'; $holdOut = Join-Path $Root 'hold.txt'
@@ -232,7 +238,7 @@ function Start-Real([string]$Until) {
     $srv.StandardInput.Close(); if (-not $srv.WaitForExit(20000)) { $srv.Kill(); $srv.WaitForExit() }
     return @(Get-Calls | Select-Object -Skip $was)
 }
-$free = & (Join-Path $ours 'jules.exe') cache queue revive 1 2>&1 | Out-String
+$free = & $hint cache queue revive 1 2>&1 | Out-String
 $got = @(Start-Real '*/api/waiting/*'); $sent = @($got | Where-Object { $_ -like '*/api/waiting/*' })
 Assert (($sent -join ' ') -eq 'POST /api/waiting/0') "3. the first real start sends the one entry released with jules cache queue revive 1, and no other ($($sent -join ', '); $("$free".Trim()))"
 Assert ($got.Count -gt 1 -and (Get-Sha $old) -eq $sha -and (Get-Beside $old) -eq 'jules-local.sqlite') "3. it leaves the old file where it is (control: $($got.Count) calls with her key)"
@@ -272,7 +278,8 @@ finally {
     if (-not $stub.WaitForExit(5000)) { Stop-Process -Id $stub.Id -Force -ErrorAction SilentlyContinue }
 }
 Write-Host ''
-$want = 27   # with a new check this number changes: a check that broke off does not count as held
-if ($script:passes + $script:fails -ne $want) { $script:fails++; Write-Host "FAIL  this file has $want checks, and $($script:passes + $script:fails) of them ran" -ForegroundColor Red }
+$want = 29   # with a new check this number changes: a check that broke off does not count as held
+$ran = $script:passes + $script:fails
+if ($ran -ne $want) { $script:fails++; Write-Host "FAIL  this file has $want checks, and $ran of them ran" -ForegroundColor Red }
 Write-Host ("{0} passed, {1} failed; {2}, PowerShell {3}, {4} s" -f $script:passes, $script:fails, $which, $PSVersionTable.PSVersion, [math]::Round(((Get-Date) - $t0).TotalSeconds, 1))
 if ($script:fails) { exit 1 } else { exit 0 }

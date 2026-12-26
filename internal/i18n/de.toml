@@ -1019,6 +1019,10 @@ sie = "Obsidian"
 du = "Lokale Werkzeuge von Jules Solutions"
 sie = "Lokale Werkzeuge von Jules Solutions"
 
+[programme.jules-local-speicher.name]
+du = "Kopie des alten Speichers der lokalen Werkzeuge"
+sie = "Kopie des alten Speichers der lokalen Werkzeuge"
+
 # ---------------------------------------------------------------------------
 # 6. jules-local
 
@@ -1680,10 +1684,6 @@ sie = "Claude Code ist noch offen. Schliessen Sie es und versuchen Sie es nochma
 [engine.45.installiert]
 du = "fertig, Version {version}"
 sie = "fertig, Version {version}"
-
-[engine.45.speicher_kopieren]
-du = "Der Speicher einer früheren Version wird kopiert. Der alte bleibt, wie er ist."
-sie = "Der Speicher einer früheren Version wird kopiert. Der alte bleibt, wie er ist."
 
 [engine.45.speicher_kopiert]
 du = "Der Speicher der früheren Version ist kopiert. Der alte bleibt, wie er ist."
