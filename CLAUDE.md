@@ -15,7 +15,13 @@ goreleaser build --snapshot --clean              # cross-compile all platforms
 
 ## Release
 
-A `v*` tag starts `release.yml`: it calls `ci.yml` and `integration.yml` on the tagged commit, then GoReleaser publishes. When GitHub has no arm64 Mac, it drops that job after 15 minutes and the release waits: "Re-run failed jobs" on the run continues it. `internal/workflowpins` holds that gate, and the pins: actions stand at a commit, Go and GoReleaser at one exact version in every workflow. A newer one comes by pull request, and whoever changes a pin compares the commit with the tag on GitHub, because the test sees only its form.
+1. Before the tag, on that very commit: start `integration.yml` by hand (Actions, "Run workflow") and see the arm64 Mac, "Integration (macos-latest)", green. CI's Mac is an Intel one, and in a night GitHub may have had no arm64 machine. Start `support-machine.yml` the same way and see all three Windows machines green. A tag can neither be moved nor deleted, so a fault that shows only after it costs the version's number.
+2. A `v*` tag starts `release.yml`: it calls `ci.yml`, `integration.yml` and `support-machine.yml` (up to 90 minutes) on the tagged commit, then GoReleaser publishes. When GitHub has no arm64 Mac, it drops that job after 15 minutes and the release waits: "Re-run failed jobs" on the run continues it. For a test that failed, read the reason first: green at the second try lets the release through, and nobody is told.
+3. Read the release page and start the public install line once.
+
+`nightly.yml` runs the integration tests every night. A red night is in the one issue «The nightly tests are red», which `tools/nightly` keeps: it tells a failed test from a machine GitHub never gave, and a missing machine is told in the third night in a row. A green night writes nothing. GitHub switches scheduled runs off after 60 days without activity in the repository, and that is told by nobody.
+
+`internal/workflowpins` holds the gate of step 2, and the pins: actions stand at a commit, Go and GoReleaser at one exact version in every workflow. A newer one comes by pull request, and whoever changes a pin compares the commit with the tag on GitHub, because the test sees only its form.
 
 ## Architecture
 
@@ -68,6 +74,7 @@ internal/console/        →  Windows: the console a verb needs. The release is 
                             a console Windows opened for it alone is freed (cmd/jules-setup/console.go: which verb gets
                             what; useWindow in after.go answers there too whether a start opens the window)
 internal/winclip/        →  Windows: empties the clipboard after she pasted her key
+tools/nightly/           →  tells about a red night of the integration tests in one issue (nightly.yml)
 tools/keyscan/           →  looks for the platform key on a PC after an install: files, names, alternate data streams.
                             Not part of the installer; its exit codes are in main.go
 internal/update/         →  self-update checker (GitHub releases, notify-only)

@@ -14,6 +14,7 @@ on:
       - "internal/winenv/**"
       - ".github/workflows/support-machine.yml"
   workflow_dispatch:
+  workflow_call: # release.yml: a tag waits for this too
 
 permissions:
   contents: read

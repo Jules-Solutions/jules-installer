@@ -7,8 +7,11 @@
 #      the dependencies come from PyPI pinned to the versions of that commit's uv.lock; uv fetches the Python it
 #      needs. The programs go into the profile's JulesLocalBinDir, which stays off the PATH (the package also
 #      installs a `js` program, and `js` is his launcher).
-#   3. Checks: `jules --version` names the manifest's version; the MCP server answers initialize and tools/list over
-#      stdio (no key, no platform call, no vault).
+#   3. Before anything starts the new version: a cache file that an earlier jules-local left in her vault is copied to the
+#      place where jules-local keeps it today, and stays where it is (lib\JulesLocal.ps1, Copy-JulesLocalOldCache). A damaged
+#      one is named and left alone. When a good one does not let itself be copied the step ends there and starts nothing.
+#      Then the checks: `jules --version` names the manifest's version; the MCP server answers initialize and tools/list
+#      over stdio, with a vault, a configuration and a cache of its own, without a key and without a platform.
 #   4. The manifest goes beside the programs (jules-local.build.json): js status reads the version's origin from it and
 #      marks a branch build (a commit not on jules-local's master yet).
 #   5. jules-local's configuration (~/.config/devcli/config.toml): on a machine without one, the step writes his vault as
@@ -23,7 +26,8 @@
 # -Uninstall takes out everything of jules-local and nothing else: first its parts in the vault, the "jules-local"
 # entry in .mcp.json and the entries step 50 merged into .claude\settings.json (the file comes back as it was when it
 # is unchanged since; JS-MCP and every other entry stay); the configuration file only when this step wrote it and it
-# is unchanged since; uv tool uninstall jules-local, only when this step installed it, then its bin folder when empty;
+# is unchanged since; the copy of the old cache file only while it is still that copy and the old one is there; uv tool
+# uninstall jules-local, only when this step installed it, then its bin folder when empty;
 # glow only when this step installed it; every folder -Channel unpacked a download into (named in the state).
 # -VendorDir, -BinDir, -ToolDir, -VaultParent and -ConfigPath point the step at test folders (UV_TOOL_DIR for -ToolDir).
 #
@@ -77,6 +81,19 @@ if ($Uninstall) {
             Set-StateValue $state 'julesLocalConfig' $null; Save-SetupState $state
         }
         else { Add-Report 'PLAN' "$($cfgRec.path) entfernen" -Id 'jules-local-konfiguration' }
+    }
+    $cacheRec = Get-StateValue $state 'julesLocalCache'
+    if ($cacheRec) {
+        $wal = Get-Item -LiteralPath "$($cacheRec.path)-wal" -Force -ErrorAction SilentlyContinue
+        $done = $true
+        if (-not (Test-Path -LiteralPath $cacheRec.path)) { Add-Report 'OK' "die Kopie des alten Speichers ist schon weg ($($cacheRec.path))" -Id 'jules-local-speicher' }
+        elseif (($wal -and $wal.Length) -or -not (Test-Path -LiteralPath $cacheRec.old) -or (Get-FileSha $cacheRec.path) -ne $cacheRec.sha) { Add-Report 'NOTE' "jules-local hat seinen Speicher seither benutzt, er bleibt: $($cacheRec.path)" -Id 'jules-local-speicher' }
+        elseif ($PSCmdlet.ShouldProcess($cacheRec.path, 'remove the copy step 45 made')) {
+            Remove-Item -LiteralPath $cacheRec.path -Force
+            Add-Report 'OK' "die Kopie des alten Speichers entfernt ($($cacheRec.path)); der alte ist da ($($cacheRec.old))" -Kind 'change' -Id 'jules-local-speicher'
+        }
+        else { Add-Report 'PLAN' "die Kopie des alten Speichers entfernen ($($cacheRec.path))" -Id 'jules-local-speicher'; $done = $false }
+        if ($done -and -not $WhatIfPreference) { Set-StateValue $state 'julesLocalCache' $null; Save-SetupState $state }
     }
     $rec = Get-StateValue $state 'julesLocal'
     if (-not $rec) { Add-Report 'OK' 'jules-local wurde nicht von jules-setup installiert' -Id 'jules-local' }
@@ -134,6 +151,12 @@ if ($Uninstall) {
 }
 
 Write-Step 'jules-local (lokale Laufzeit, MCP-Server)'
+# a cache file an earlier jules-local left in her vault, also in the one her configuration names
+$cfgFiles = $ConfigPath; if (-not $PSBoundParameters.ContainsKey('ConfigPath')) { $cfgFiles = Get-JulesLocalConfigFiles }
+$oldCache = Find-JulesLocalOldCache @($p.VaultPath, (Get-JulesLocalConfigVault $cfgFiles))
+$planOldCache = {
+    if ($oldCache -and -not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'jules\cache\jules-local.sqlite'))) { Add-Report 'PLAN' "alten Speicher von jules-local kopieren, der alte bleibt, wie er ist ($oldCache)" -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_kopieren' }
+}
 if ($Channel) {
     # the logged-in download: fetched, its sha256 checked, unpacked; the files are then checked as a bundle's are
     if (-not $KeyEnv) { $KeyEnv = "$($p.PlatformKeyEnv)"; if (-not $KeyEnv) { $KeyEnv = 'JULES_API_KEY' } }
@@ -141,6 +164,7 @@ if ($Channel) {
     if ($WhatIfPreference) {
         Add-Report 'PLAN' "jules-local laden ($Channel, sha256 geprüft) und mit uv tool install pro Benutzer installieren: die Programme nach $($layout.BinDir) (nicht im PATH)" -Id 'jules-local' -TextKey 'engine.45.laden_und_installieren' -Values @{ channel = $Channel; bin = $layout.BinDir }
         Add-Report 'PLAN' "den Download in einen eigenen Ordner unter $DownloadDir entpacken (-Uninstall entfernt ihn)" -Id 'jules-local-download'
+        . $planOldCache
         if (-not (Test-Path -LiteralPath $ConfigPath)) { Add-Report 'PLAN' "jules-local-Konfiguration schreiben: $ConfigPath ([local] vault_path = $($p.VaultPath))" -Id 'jules-local-konfiguration' }
         $gpw = Get-ToolchainPackage 'glow'
         if (-not (Test-ToolchainPackage $gpw)) { Add-Report 'PLAN' "glow installieren ($($gpw.Id), für jules view)" -Id 'glow' }
@@ -202,6 +226,23 @@ else {
     else {
         $rec = Get-StateValue $state 'julesLocal'; $rec.installed = $script:Today; Save-SetupState $state
         Add-Report 'OK' "jules-local $got installiert ($($layout.BinDir), nicht im PATH: sein Programm 'js' würde den Launcher verdecken)" -Kind 'change' -Id 'jules-local' -TextKey 'engine.45.installiert' -Values @{ version = "$got"; bin = $layout.BinDir } -Undo 'uv tool uninstall jules-local'
+    }
+}
+
+if ($oldCache -and (Get-StepExitCode $start) -eq 0) {
+    if ($WhatIfPreference) { . $planOldCache }
+    else {
+        # before the first start of the new version
+        $envDir = ''; if ($uv) { $envDir = Get-JulesLocalEnvDir $uv $layout }
+        if (-not $envDir) { $envDir = Join-Path $(if ($layout.ToolDir) { $layout.ToolDir } else { Join-Path $env:APPDATA 'uv\tools' }) 'jules-local' }
+        $c = Copy-JulesLocalOldCache -Python (Join-Path $envDir 'Scripts\python.exe') -Old $oldCache -ConfigDir $(if ($PSBoundParameters.ContainsKey('ConfigPath')) { Split-Path $ConfigPath })
+        if ($c.State -eq 'copied') {
+            Set-StateValue $state 'julesLocalCache' ([pscustomobject]@{ path = $c.New; sha = (Get-FileSha $c.New); old = $oldCache }); Save-SetupState $state
+            Add-Report 'OK' "alter Speicher von jules-local kopiert: $($c.New). Der alte bleibt, wie er ist ($oldCache)" -Kind 'change' -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_kopiert' -Undo '45-Install-JulesLocal.ps1 -Uninstall'
+            if ($c.Waiting) { Add-Report 'NOTE' "noch nicht gesendet, aus der Zeit vor der Kopie: $($c.Waiting). Davon geht nichts von selbst hinaus: «jules cache queue dead» zeigt es, «jules cache queue revive <Nummer>» gibt einen Eintrag frei" -Id 'jules-local-speicher-wartend' -TextKey 'engine.45.speicher_wartend' -Values @{ anzahl = "$($c.Waiting)" } }
+        }
+        elseif ($c.State -eq 'damaged') { Add-Report 'NOTE' "der alte Speicher von jules-local ist beschädigt: er bleibt, wie er ist, und jules-local fängt leer an ($($oldCache): $($c.Error))" -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_beschaedigt' }
+        elseif ($c.State -ne 'there') { Add-Report 'MISS' "der alte Speicher von jules-local liess sich nicht kopieren, er ist unverändert: $oldCache ($($c.Error)). Das neue jules-local ist installiert und noch nie gestartet. Claude Code bis dahin geschlossen lassen und «jules» nicht starten; Jules fragen, dann die Einrichtung nochmals starten" -Id 'jules-local-speicher' -TextKey 'engine.45.speicher_nicht_kopiert' }
     }
 }
 
