@@ -300,7 +300,8 @@ function Test-JulesLocalMcp {
     # Starts the installed MCP server over stdio, as Claude Code does, and asks initialize and tools/list. The check keeps to
     # itself: the server gets an empty vault, an empty configuration folder and a cache file of its own. A key that no request
     # can carry counts as an answer, so jules-local asks no other place for hers; the address is one where nothing listens, and
-    # sending is off. It reads and writes nothing of hers and reaches nothing outside this PC.
+    # sending is off. It reads and writes nothing of hers and reaches nothing outside this PC. This holds from jules-local
+    # 0.3.0 on.
     # Returns @{ Ok; Server; Version; Tools; Error }.
     param([string]$McpExe, [int]$TimeoutSec = 60)
     $res = @{ Ok = $false; Server = ''; Version = ''; Tools = @(); Error = '' }

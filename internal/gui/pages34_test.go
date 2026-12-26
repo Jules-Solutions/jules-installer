@@ -94,6 +94,24 @@ func TestEinverstandenNamesPlanAndRemote(t *testing.T) {
 	}
 }
 
+// Every row the engine can plan under one program's id is one line of its own on page 4: the copy of the old cache
+// file is not a second «Lokale Werkzeuge von Jules Solutions».
+func TestEinverstandenNamesTheCopyOfTheOldCache(t *testing.T) {
+	s := richState(t, i18n.Sie)
+	s.Phases[PageEinverstanden] = PhaseDone
+	s.PlanIDs = []string{"jules-local", "jules-local-speicher"}
+	vm, err := SceneView(catalog(t), s, PageEinverstanden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := flatten(vm)
+	for _, name := range []string{"Lokale Werkzeuge von Jules Solutions", "Kopie des alten Speichers der lokalen Werkzeuge"} {
+		if strings.Count(text, name) != 1 {
+			t.Errorf("page 4 has %q %d times, want once: %s", name, strings.Count(text, name), text)
+		}
+	}
+}
+
 // Page 4's list of what leaves this computer names the report only while «Bericht an Jules senden» is offered
 // (#18 review, finding 6).
 func TestEinverstandenNamesTheReportOnlyWithItsButton(t *testing.T) {
