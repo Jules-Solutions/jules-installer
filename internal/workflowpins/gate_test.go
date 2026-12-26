@@ -157,15 +157,21 @@ func gateFiles(t *testing.T) map[string]string {
 	return files
 }
 
-// systems are the machines each called workflow has to ask for: a release is
-// built for all of them, and one taken out of the list is missed by nobody.
+// systems are the machines each called workflow has to ask for, and the line
+// that asks for them: a release is built for all of them, and one left out is
+// missed by nobody.
 var systems = map[string][]string{
-	"ci.yml":              {"os: [ubuntu-latest, macos-latest, windows-latest]"},
-	"integration.yml":     {"os: [ubuntu-latest, macos-latest, windows-latest]"},
-	"support-machine.yml": {"- { os: windows-2022, openssh: none }", "- { os: windows-2025, openssh: unused }", "- { os: windows-2025, openssh: own }"},
+	"ci.yml":              {"os: [ubuntu-latest, macos-latest, windows-latest]", "runs-on: ${{ matrix.image || matrix.os }}"},
+	"integration.yml":     {"os: [ubuntu-latest, macos-latest, windows-latest]", "runs-on: ${{ matrix.os }}"},
+	"support-machine.yml": {"runs-on: ${{ matrix.os }}", "- { os: windows-2022, openssh: none }", "- { os: windows-2025, openssh: unused }", "- { os: windows-2025, openssh: own }"},
 }
 
-// systemFaults names every line of systems that a workflow does not have.
+// leftOut takes machines out of a list again, in whatever form: none of these
+// files needs it.
+var leftOut = regexp.MustCompile(`\bexclude\b`)
+
+// systemFaults names every line of systems that a workflow does not have, and
+// every machine it takes out again.
 func systemFaults(files map[string]string) (faults []string) {
 	for _, f := range called {
 		if len(systems[f]) == 0 {
@@ -174,6 +180,11 @@ func systemFaults(files map[string]string) (faults []string) {
 		for _, want := range systems[f] {
 			if !slices.ContainsFunc(split(files[f]), func(l string) bool { return strings.TrimSpace(l) == want }) {
 				faults = append(faults, fmt.Sprintf("%s has no line %q", f, want))
+			}
+		}
+		for i, l := range split(files[f]) {
+			if !comment(l) && leftOut.MatchString(l) {
+				faults = append(faults, fmt.Sprintf("%s:%d: exclude leaves machines out", f, i+1))
 			}
 		}
 	}
@@ -214,6 +225,9 @@ func TestGateFaultsAreFound(t *testing.T) {
 		{"no Mac in the integration tests", "integration.yml", "ubuntu-latest, macos-latest,", "ubuntu-latest,", "integration.yml has no line"},
 		{"one real machine left out", "support-machine.yml", "          - { os: windows-2025, openssh: own }\n", "", "support-machine.yml has no line"},
 		{"one real machine in a comment", "support-machine.yml", "          - { os: windows-2022,", "          # - { os: windows-2022,", "support-machine.yml has no line"},
+		{"a machine taken out again", "integration.yml", "windows-latest]\n", "windows-latest]\n        exclude:\n          - os: macos-latest\n", "exclude leaves machines out"},
+		{"one machine for the whole list", "integration.yml", "runs-on: ${{ matrix.os }}", "runs-on: ubuntu-latest", "integration.yml has no line"},
+		{"the same in CI", "ci.yml", "runs-on: ${{ matrix.image || matrix.os }}", "runs-on: ubuntu-latest", "ci.yml has no line"},
 		{"a job in another form", "release.yml", "\n  release:\n", "\n  extra: {runs-on: ubuntu-latest}\n\n  release:\n", "not a job"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

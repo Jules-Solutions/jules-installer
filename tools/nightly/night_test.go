@@ -393,6 +393,22 @@ func TestClosedByAPerson(t *testing.T) {
 	has(t, "the comment", f.said[0], "- ubuntu-latest: TestA\n")
 	want(t, "the issue", f.issues[0].State, "open")
 	has(t, "the text", f.issues[0].Body, "Red nights in a row: 1, since 23 December 2026.")
+
+	// Closed after a missing machine was told: three more nights without it open the issue again, not the next one.
+	f = newFake(t)
+	for i := range 6 {
+		if err := f.night(first+int64(i), ended(23, "macos-latest", "no machine")); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			f.issues[0].State = "closed"
+		}
+		if i >= 2 {
+			want(t, fmt.Sprintf("a missing machine, night %d", i+1), f.issues[0].State, map[bool]string{true: "open", false: "closed"}[i == 5])
+		}
+	}
+	want(t, "issues", len(f.issues), 1)
+	has(t, "the text", f.issues[0].Body, "Red nights in a row: 3, since 24 December 2026.")
 }
 
 // A text whose memory is gone says everything as new, and goes on from there.
