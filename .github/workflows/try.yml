@@ -1,0 +1,86 @@
+name: try
+on:
+  push:
+    branches: [try/gp29-43-r3]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: go vet ./...
+      - run: go test -short ./...
+  controls:
+    name: controls ${{ matrix.part }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: each guard taken out once
+        shell: bash
+        env: { CGO_ENABLED: "0", PYTHONUTF8: "1" }
+        run: python tools/try/controls.py ${{ matrix.part }} 10
+  machine:
+    name: Setup and removal (${{ matrix.os }}, OpenSSH ${{ matrix.openssh }}, ${{ matrix.lock }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, openssh: none, lock: as it is }
+          - { os: windows-2025, openssh: unused, lock: as it is }
+          - { os: windows-2025, openssh: own, lock: as it is }
+          - { os: windows-2025, openssh: unused, lock: open to her }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: The lock's rights opened to her, a control
+        if: matrix.lock == 'open to her'
+        shell: bash
+        run: |
+          python - <<'EOF'
+          p = "internal/elevate/lock_windows.go"; t = open(p, encoding="utf-8", newline="").read()
+          a = "return lockAt(dataDir, admins, "; assert t.count(a) == 1
+          open(p, "w", encoding="utf-8", newline="").write(t.replace(a, 'return lockAt(dataDir, fmt.Sprintf("%s(A;;%s;;;%s)", admins, readExecute, userSID), '))
+          EOF
+      - name: Build with a support key made for this run
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = New-Item -ItemType Directory -Force "$HOME\.ssh"
+          $key = Join-Path $dir 'support-ci'
+          ssh-keygen -q -t ed25519 -N '' -C ci -f $key
+          $blob = (Get-Content "$key.pub" -Raw).Split(' ')[1]
+          go build -tags realmachine -ldflags "-X github.com/Jules-Solutions/jules-installer/internal/support.PublicKeyED25519=$blob" -o "$env:RUNNER_TEMP\realmachine.exe" ./internal/support/realmachine
+
+      - name: Setup and removal
+        shell: pwsh
+        run: |
+          & ./internal/support/realmachine/run.ps1 -Exe "$env:RUNNER_TEMP\realmachine.exe" -Key "$HOME\.ssh\support-ci" -OpenSSH ${{ matrix.openssh }}
+          exit $LASTEXITCODE
