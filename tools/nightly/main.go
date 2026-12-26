@@ -50,11 +50,14 @@ func tell(g github, run int64, self, assign string, out io.Writer) error {
 		return err
 	}
 	open := is != nil && is.State == "open"
-	var fresh state // what is known of the nights before when no issue is open
+	var before, fresh state // what the issue remembers, and what is known of the nights before when none is open
+	if is != nil {
+		before = recall(is.Body)
+	}
 	// A green night, or no more than a missing machine. GitHub gives no arm64 Mac in many a night: told every time, nobody
 	// would read the one that counts.
 	if !open && len(n.failures()) == 0 {
-		since, err := g.goneSince(n, self)
+		since, err := g.goneSince(n, self, before.Run)
 		if err != nil {
 			return err
 		}
@@ -69,7 +72,6 @@ func tell(g github, run int64, self, assign string, out io.Writer) error {
 		fmt.Fprintln(out, "a new issue")
 		return g.send(http.MethodPost, "/issues", map[string]any{"title": title, "body": text(n, after), "assignees": names(assign)}, nil)
 	}
-	before := recall(is.Body)
 	if !open { // closed after green nights, or by a person: what was red before is over
 		fresh.Run = before.Run
 		before = fresh
@@ -147,8 +149,9 @@ func (g github) send(method, path string, in, out any) error {
 }
 
 // goneSince is the first of noneToOpen nights in a row in which one and the same system had no machine, or no time when
-// there are not that many. n is the last of them.
-func (g github) goneSince(n night, self string) (time.Time, error) {
+// there are not that many. n is the last of them, and nights up to the run told do not count: an issue has told them, and
+// somebody closed it since.
+func (g github) goneSince(n night, self string, told int64) (time.Time, error) {
 	gone, nights := n.without(), 1
 	if len(gone) == 0 {
 		return time.Time{}, nil
@@ -164,6 +167,9 @@ func (g github) goneSince(n night, self string) (time.Time, error) {
 	for _, r := range rs.Runs { // the newest first
 		if r.ID >= n.run {
 			continue // this night's own run, or a later one when somebody ran an old one again
+		}
+		if r.ID <= told {
+			break
 		}
 		b, err := g.night(r.ID, self)
 		if err != nil {
