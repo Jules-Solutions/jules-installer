@@ -1,0 +1,68 @@
+name: try
+on:
+  push:
+    branches: [try/safer-update]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        with:
+          version: "0.11.24"
+      - run: uv python install 3.12
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Windows PowerShell 5.1
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalOldCache.ps1
+          exit $LASTEXITCODE
+      - name: PowerShell 7
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalOldCache.ps1
+          exit $LASTEXITCODE
+      - name: the engine's other tests
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($e in 'powershell', 'pwsh') { foreach ($t in 'Test-Parse', 'Test-JulesLocalHolders') { & $e -NoProfile -ExecutionPolicy Bypass -File "engine/windows/tools/$t.ps1" | Select-Object -Last 4; if ($LASTEXITCODE) { $bad = 1; "BAD $e $t" } } }
+          exit $bad
+      - name: go test
+        if: ${{ !cancelled() }}
+        run: go test -short ./internal/i18n/... ./internal/engine/... ./internal/workflowpins/... ./internal/stages/...
+  parts:
+    name: parts ${{ matrix.part }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        with:
+          version: "0.11.24"
+      - run: uv python install 3.12
+      - shell: bash
+        env: { PYTHONUTF8: "1" }
+        run: python tools/try/controls.py ${{ (matrix.part == 0 || matrix.part > 4) && 'powershell' || 'pwsh' }} ${{ matrix.part }} 7
