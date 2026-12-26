@@ -338,19 +338,21 @@ func find(as []Action, id string) *Action {
 	return nil
 }
 
-// Page 9 belongs to her run only if she chose support.
+// Page 9 belongs to her run if she chose support, or if it is there from an earlier run.
 func TestSupportPageOnlyWhenChosen(t *testing.T) {
 	cat := catalog(t)
 	for _, tc := range []struct {
 		choice string
+		there  bool
 		steps  int
 		next   PageID
 	}{
-		{SupportOnRequest, 10, PageFernwartung},
-		{SupportNone, 9, PageFertig},
+		{SupportOnRequest, false, 10, PageFernwartung},
+		{SupportNone, false, 9, PageFertig},
+		{SupportNone, true, 10, PageFernwartung},
 	} {
 		s := richState(t, i18n.Du)
-		s.Consent.Support = tc.choice
+		s.Consent.Support, s.SupportThere, s.Support = tc.choice, tc.there, SupportStage{}
 		s.Consent.Given = true
 		c := NewController(cat, s, nil, Options{})
 		c.cur = indexOf(PageClaude)
@@ -368,6 +370,29 @@ func TestSupportPageOnlyWhenChosen(t *testing.T) {
 		if c.Current() != tc.next {
 			t.Errorf("%s: after Claude at %s, want %s", tc.choice, c.Current(), tc.next)
 		}
+		if !tc.there {
+			continue
+		}
+		// She removes it there: the page stays in her run, and the count of the steps holds, here and on page 10.
+		s.Support.Step, s.SupportThere, s.Phases[PageFernwartung] = "entfernt", false, PhaseDone
+		if vm, err = c.View(); err != nil || vm.Step != 9 || vm.Steps != 10 {
+			t.Errorf("removed: step %d of %d, %v", vm.Step, vm.Steps, err)
+		}
+		if err := c.Act(ActWeiter, ""); err != nil {
+			t.Fatal(err)
+		}
+		if vm, err = c.View(); err != nil || c.Current() != PageFertig || vm.Step != 10 || vm.Steps != 10 {
+			t.Errorf("after it: %s, step %d of %d, %v", c.Current(), vm.Step, vm.Steps, err)
+		}
+	}
+	// An earlier run that is taken up brings with it what is on her PC.
+	s := richState(t, i18n.Du)
+	s.Consent = Consent{Support: SupportOnRequest, Optional: map[string]bool{}}
+	s.Earlier = &Earlier{Page: PageClaude, Support: SupportNone, SupportThere: true, Profile: s.Profile}
+	c := NewController(cat, s, nil, Options{Resume: true})
+	c.Start()
+	if vm, err := c.View(); err != nil || c.Current() != PageClaude || vm.Steps != 10 {
+		t.Errorf("an earlier run with support on her PC: %s of %d steps, %v", c.Current(), vm.Steps, err)
 	}
 }
 

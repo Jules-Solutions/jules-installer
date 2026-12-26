@@ -70,11 +70,13 @@ func NewController(cat *i18n.Catalog, st *State, drv Driver, o Options) *Control
 		notify: o.Notify, quit: o.Quit, logw: o.Log, resume: o.Resume}
 }
 
-// visible lists the pages of her run: page 9 only if she chose support.
+// visible lists the pages of her run: page 9 only if she chose support, or if it is there from an earlier run. Once she
+// has seen the page it stays, also when she removed support there.
 func (c *Controller) visible() []PageID {
 	out := make([]PageID, 0, len(Pages))
 	for _, p := range Pages {
-		if p == PageFernwartung && c.st.Consent.Given && !c.st.SupportChosen() {
+		if p == PageFernwartung && c.st.Consent.Given && !c.st.SupportChosen() && !c.st.SupportThere &&
+			c.st.Support.Step == "" && Pages[c.cur] != PageFernwartung {
 			continue
 		}
 		out = append(out, p)

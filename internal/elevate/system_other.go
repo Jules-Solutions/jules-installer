@@ -5,6 +5,7 @@ package elevate
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 )
 
@@ -19,6 +20,7 @@ func (otherEnv) CheckElevated() error                     { return errNotWindows
 func (otherEnv) Console() (Context, error)                { return Context{}, errNotWindows }
 func (otherEnv) InstallDir() (string, error)              { return "", errNotWindows }
 func (otherEnv) DataDir(string) (string, error)           { return "", errNotWindows }
+func (otherEnv) Lock(string, string) (io.Closer, error)   { return nil, errNotWindows }
 func (otherEnv) HoldSelf() (Self, error)                  { return nil, errNotWindows }
 func (otherEnv) PowerShell() (string, error)              { return "", errNotWindows }
 func (otherEnv) StepEnv(string, string) ([]string, error) { return nil, errNotWindows }
@@ -28,6 +30,9 @@ func (otherEnv) Exec(context.Context, string, []string, []string) ([]byte, int, 
 
 // Relaunch starts this program elevated with --elevated <plan> and waits for it (Windows only).
 func Relaunch(context.Context, string) (int, error) { return -1, errNotWindows }
+
+// Working reports whether an elevated run is at work (Windows only).
+func Working() bool { return false }
 
 // DefaultDataDir is %ProgramData%\Jules Solutions (Windows only).
 func DefaultDataDir() (string, error) { return "", errNotWindows }

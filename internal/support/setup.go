@@ -156,6 +156,9 @@ type Refused struct {
 	Why  string // for the result file and Jules
 }
 
+// RefusedRow is the row id of a refusal's line in the step's result (Refused.Line).
+const RefusedRow = "support-abgelehnt"
+
 // RefusedKeys are every Refused.Key there is; a test holds each against the catalog.
 var RefusedKeys = []string{"konto", "kontoname", "ssh_laeuft", "ssh_programm", "ssh_ordner", "ssh_einstellung", "firewall_aus", "firewall_regel"}
 
@@ -165,7 +168,7 @@ func (r *Refused) Error() string {
 
 // Line is the refusal as a line of the step's result.
 func (r *Refused) Line() engine.Line {
-	return engine.Line{V: 1, Step: SetupStep, Kind: "miss", ID: "support-abgelehnt", TextKey: "engine.support.abgelehnt." + r.Key, Args: r.Args}
+	return engine.Line{V: 1, Step: SetupStep, Kind: "miss", ID: RefusedRow, TextKey: "engine.support.abgelehnt." + r.Key, Args: r.Args}
 }
 
 // preflight reads, and changes nothing. It refuses a PC on which setup would fail half way, or would leave port 22

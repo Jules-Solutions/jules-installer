@@ -291,6 +291,12 @@ func TestSessionRemoval(t *testing.T) {
 		t.Errorf("the note stays after her next click: %q", blockText(vm, gui.BlockNote))
 	}
 
+	// Another elevated run of the program is still at work: nothing was removed, and the window says when to try again.
+	s.Remove = func() (bool, error) { return false, fmt.Errorf("%w (running)", ErrRemovalBusy) }
+	if vm := confirm(s); !strings.Contains(note(vm), "arbeitet noch") || !strings.Contains(note(vm), "in ein paar Minuten") || primary(vm) != ActHereinlassen {
+		t.Errorf("busy: note %q primary %q", note(vm), primary(vm))
+	}
+
 	// Removed: the page says so and offers nothing, «Jules hereinlassen» least of all.
 	for _, atBoot := range []bool{false, true} {
 		s := session(t, g)

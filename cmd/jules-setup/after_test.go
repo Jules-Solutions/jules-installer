@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -43,9 +44,9 @@ func TestUseWindow(t *testing.T) {
 	}
 }
 
-// The window gets every stage after her consent: pages 5 to 8 and 10 at her scope, page 9 honestly not built, the
-// state record's marks between them, page 4's -WhatIf pass of the steps after it, her key's item found for a
-// resumed run, and page 10 with the run's log file.
+// The window gets every stage after her consent: pages 5 to 10, the state record's marks between them, one elevated
+// runner for page 5's machine part, page 9 and page 10's undo, page 5's support outcome handed to page 9, page 4's
+// -WhatIf pass of the steps after it, her key's item found for a resumed run, and page 10 with the run's log file.
 func TestWindowConfigAfterConsent(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	logw := openRunLog(io.Discard, time.Now())
@@ -58,11 +59,17 @@ func TestWindowConfigAfterConsent(t *testing.T) {
 	if d.Setup == nil || d.Programmes == nil || d.JulesLocal == nil || d.Profil == nil || d.Claude == nil || d.Fertig == nil {
 		t.Fatalf("stages after her consent not wired: %+v", d)
 	}
-	if _, ok := d.Support.(stages.SupportNotBuilt); !ok {
-		t.Errorf("page 9 is %T, want stages.SupportNotBuilt until part 2", d.Support)
+	p, ok := d.Programmes.(*stages.ProgrammeStage)
+	if !ok || p.Key != d.Key || p.Outcome == nil {
+		t.Fatalf("page 5 %#v: want 5a's key stage and an outcome for page 9", d.Programmes)
 	}
-	if p, ok := d.Programmes.(*stages.ProgrammeStage); !ok || p.Key != d.Key || p.Machine != nil {
-		t.Errorf("page 5 %#v: want 5a's key stage and no elevated runner (part 2)", d.Programmes)
+	machine, ok := p.Machine.(*stages.Relaunch)
+	if !ok || machine == nil {
+		t.Fatalf("page 5's machine part is %T, want the elevated runner", p.Machine)
+	}
+	sup, ok := d.Support.(*stages.SupportStage)
+	if !ok || sup.Machine != stages.Elevated(machine) || sup.Outcome != p.Outcome || sup.Setup != d.Setup {
+		t.Errorf("page 9 %#v: want the support stage with page 5's runner, outcome and the state record", d.Support)
 	}
 	if j, ok := d.JulesLocal.(*stages.JulesLocalStage); !ok || j.Channel() != apiURL+stages.JulesLocalPath {
 		t.Errorf("page 6 %#v", d.JulesLocal)
@@ -75,8 +82,8 @@ func TestWindowConfigAfterConsent(t *testing.T) {
 		t.Error("her key's item is not found for a resumed run, or 5a does not tell the stages where it went")
 	}
 	f, ok := d.Fertig.(*stages.FertigStage)
-	if !ok || f.LogPath == "" || f.LogPath != logw.Path() || f.Report != nil {
-		t.Errorf("page 10 %#v; want the log %s and no report sender", d.Fertig, logw.Path())
+	if !ok || f.LogPath == "" || f.LogPath != logw.Path() || f.Report != nil || f.Machine != stages.Elevated(machine) {
+		t.Errorf("page 10 %#v; want the log %s, no report sender and page 5's elevated runner", d.Fertig, logw.Path())
 	}
 	dir, _ := stages.InstallerDir()
 	if !strings.HasPrefix(logw.Path(), dir) {
@@ -146,6 +153,10 @@ func TestEarlierRun(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", local)
 	t.Setenv(setupstate.EnvOverride, "")
 	resumeBundle(t)
+	there, lookErr := false, error(nil)
+	keep := supportInstalled
+	supportInstalled = func() (bool, error) { return there, lookErr }
+	t.Cleanup(func() { supportInstalled = keep })
 	config := func() gui.RunConfig {
 		t.Helper()
 		cfg, err := windowConfig(exeFile(t), io.Discard)
@@ -223,5 +234,61 @@ func TestEarlierRun(t *testing.T) {
 	d.Key.Stored("op://v/i/f")
 	if e = config().State.Earlier; e == nil || e.Page != gui.PageJulesLocal {
 		t.Errorf("her key is stored: %+v; want page 6", e)
+	}
+	// Support access on her PC brings page 9 into a run in which she chose none; where the PC does not answer, her choice
+	// stands in.
+	for _, c := range []struct {
+		there  bool
+		err    error
+		choice string
+		want   bool
+		page   gui.PageID
+	}{
+		{true, nil, setupstate.SupportNone, true, gui.PageFernwartung},
+		{false, nil, setupstate.SupportNone, false, ""},
+		{false, nil, setupstate.SupportStanding, false, gui.PageFernwartung},
+		{false, errors.New("access denied"), setupstate.SupportStanding, true, gui.PageFernwartung},
+		{false, errors.New("access denied"), setupstate.SupportNone, false, ""},
+	} {
+		there, lookErr = c.there, c.err
+		e = mark(func(r *setupstate.Record) {
+			r.Consent.Support = c.choice
+			for _, p := range stages.AfterConsent {
+				r.Stages[string(p)] = setupstate.StageDone
+			}
+			delete(r.Stages, string(gui.PageFernwartung))
+		})
+		if e == nil || e.SupportThere != c.want || e.Page != c.page || !e.Last {
+			t.Errorf("there %v, %v, she chose %s: %+v; want there %v, page %q", c.there, c.err, c.choice, e, c.want, c.page)
+		}
+	}
+	// Node.js still waits for an administrator, and since page 9 set support access up she has removed it with its window
+	// from the Start menu. The start writes that down before «Weitermachen» plans anything. Whatever else the record and the
+	// PC say, her yes stays.
+	for _, c := range []struct {
+		there      bool
+		err        error
+		mark, want string
+	}{
+		{false, nil, setupstate.StageDone, setupstate.SupportNone},
+		{true, nil, setupstate.StageDone, setupstate.SupportOnRequest},
+		{false, errors.New("access denied"), setupstate.StageDone, setupstate.SupportOnRequest},
+		{false, nil, setupstate.StageWaiting, setupstate.SupportOnRequest},
+		{false, nil, setupstate.StagePartial, setupstate.SupportOnRequest},
+	} {
+		there, lookErr = c.there, c.err
+		e = mark(func(r *setupstate.Record) {
+			r.Consent.Support = setupstate.SupportOnRequest
+			r.Stages[string(gui.PageProgramme)] = setupstate.StageWaiting
+			r.Stages[string(gui.PageFernwartung)] = c.mark
+		})
+		rec, err := setupstate.Read(filepath.Join(local, "JulesSolutions", "setup-state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e == nil || e.Page == "" || e.Support != c.want || rec.Consent.Support != c.want || rec.Stages[string(gui.PageFernwartung)] != c.mark {
+			t.Errorf("there %v, %v, page 9 %s: the start goes on with %+v, and the record says %q, page 9 %s; want %q", c.there, c.err, c.mark, e,
+				rec.Consent.Support, rec.Stages[string(gui.PageFernwartung)], c.want)
+		}
 	}
 }

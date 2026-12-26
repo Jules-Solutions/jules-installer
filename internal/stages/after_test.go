@@ -165,6 +165,9 @@ func newSetup(t *testing.T, b *downloads.Bundle) (*Setup, string) {
 		Memory:   func() *downloads.Bundle { return b },
 		FindKey:  func(context.Context) (keystore.Ref, error) { return "op://v/i/f", nil },
 		State:    func() (string, error) { return state, nil },
+		// No test looks at the machine it runs on.
+		SupportThere: func() (bool, error) { return false, nil },
+		EntryThere:   func() (bool, error) { return false, nil },
 	}
 	return s, state
 }
@@ -338,14 +341,14 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 			}
 			d.setStage(page, st)
 		}
-		// Pages 5 and 9 as this program has them: the machine part and the support setup are not built yet, so neither
-		// ever says done. A stub that did would hide where a restart goes.
+		// Pages 5 and 9 as a program without an elevated phase has them, or one whose admin prompt she cancelled: neither
+		// says done. A stub that did would hide where a restart goes.
 		if kill > 0 {
 			setup.Memory = func() *downloads.Bundle { return afterBundle(t, afterProfile(false), nil) }
 			d.Programmes = &ProgrammeStage{Steps: &fakeRunner{}, Setup: setup, ProgramInstalled: func() bool { return false }}
 		}
 		if order[kill] != gui.PageFernwartung {
-			d.Support = SupportNotBuilt{}
+			d.Support = &SupportStage{Setup: setup}
 		}
 		for i, page := range order[:kill+1] {
 			c, cancel := context.WithCancel(context.Background())
@@ -380,7 +383,7 @@ func TestStagesAreMarkedAndResumeWhereKilled(t *testing.T) {
 		if order[kill] == gui.PageFertig {
 			want = Where{Page: gui.PageProgramme} // two parts wait, and page 10 was not reached
 		}
-		at, err := Resume(rec, "", "cafe01")
+		at, err := Resume(rec, "", "cafe01", false)
 		if err != nil || at != want {
 			t.Errorf("killed at %s: goes on with %+v (%v); stages %v", order[kill], at, err, rec.Stages)
 		}
@@ -426,7 +429,7 @@ func (d *Driver) setStage(page gui.PageID, s *stubStage) {
 }
 
 // An earlier run goes on at the first page after her consent that is not finished, then at the first that waits for
-// another part; page 9 only when she chose support; nothing left: page 10. On page 5 it goes on at the sign-in until her
+// another part; page 9 only when she chose support or it is there; nothing left: page 10. On page 5 it goes on at the sign-in until her
 // key is in her 1Password. Page 10, once reached, is offered whatever waits and in every version of the program; for the
 // rest a consent for another program or other texts is none. An undo that has not finished comes before everything.
 func TestResume(t *testing.T) {
@@ -447,54 +450,57 @@ func TestResume(t *testing.T) {
 	at := func(p gui.PageID) Where { return Where{Page: p} }
 	last := Where{Last: true}
 	for _, c := range []struct {
-		name string
-		rec  setupstate.Record
-		want Where
+		name  string
+		rec   setupstate.Record
+		want  Where
+		there bool // support access is on her PC
 	}{
 		{"nothing after consent", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(done(), gui.PageAnmelden, StagePartial)}, at(gui.PageAnmelden)},
+			Stages: with(done(), gui.PageAnmelden, StagePartial)}, at(gui.PageAnmelden), false},
 		{"stopped on page 5 before her key was stored", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(with(done(), gui.PageAnmelden, StagePartial), gui.PageProgramme, StagePartial)}, at(gui.PageAnmelden)},
+			Stages: with(with(done(), gui.PageAnmelden, StagePartial), gui.PageProgramme, StagePartial)}, at(gui.PageAnmelden), false},
 		{"stopped on page 5 after it", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(done(), gui.PageProgramme, StagePartial)}, at(gui.PageProgramme)},
+			Stages: with(done(), gui.PageProgramme, StagePartial)}, at(gui.PageProgramme), false},
 		{"to claude", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil)}, at(gui.PageClaude)},
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil)}, at(gui.PageClaude), false},
 		{"support chosen", setupstate.Record{Consent: consent(setupstate.SupportStanding),
-			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, at(gui.PageFernwartung)},
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, at(gui.PageFernwartung), false},
 		{"no support", setupstate.Record{Consent: consent(setupstate.SupportNone),
-			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, last},
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, last, false},
+		{"no support chosen, but an earlier run's is there", setupstate.Record{Consent: consent(setupstate.SupportNone),
+			Stages: done(gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude)}, at(gui.PageFernwartung), true},
 		{"all done", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: done(AfterConsent...)}, last},
+			Stages: done(AfterConsent...)}, last, false},
 		{"a waiting part does not hold up the rest", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(done(gui.PageJulesLocal), gui.PageProgramme, StageWaiting)}, at(gui.PageProfil)},
+			Stages: with(done(gui.PageJulesLocal), gui.PageProgramme, StageWaiting)}, at(gui.PageProfil), false},
 		{"finished, two parts wait", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(with(done(AfterConsent...), gui.PageProgramme, StageWaiting), gui.PageFernwartung, StageWaiting)}, Where{Page: gui.PageProgramme, Last: true}},
+			Stages: with(with(done(AfterConsent...), gui.PageProgramme, StageWaiting), gui.PageFernwartung, StageWaiting)}, Where{Page: gui.PageProgramme, Last: true}, false},
 		{"finished once, then stopped on page 7", setupstate.Record{Consent: consent(setupstate.SupportOnRequest),
-			Stages: with(done(AfterConsent...), gui.PageProfil, StagePartial)}, Where{Page: gui.PageProfil, Last: true}},
+			Stages: with(done(AfterConsent...), gui.PageProfil, StagePartial)}, Where{Page: gui.PageProfil, Last: true}, false},
 	} {
 		c.rec.Installer = "1.0.0+a"
-		got, err := Resume(c.rec, "1.0.0+a", "cafe01")
+		got, err := Resume(c.rec, "1.0.0+a", "cafe01", c.there)
 		if err != nil || got != c.want {
 			t.Errorf("%s: %+v, %v; want %+v", c.name, got, err, c.want)
 		}
 		for name, p := range map[string][2]string{"another version": {"1.1.0+b", "cafe01"}, "other texts": {"1.0.0+a", "beef02"}} {
-			got, err := Resume(c.rec, p[0], p[1])
+			got, err := Resume(c.rec, p[0], p[1], c.there)
 			if c.want.Last && (err != nil || got != last) || !c.want.Last && !errors.Is(err, ErrOtherConsent) {
 				t.Errorf("%s, %s: %+v, %v; only page 10 needs no new consent", c.name, name, got, err)
 			}
 			c.rec.Undo = setupstate.NewUndo(time.Now())
 			for _, v := range [][2]string{p, {"1.0.0+a", "cafe01"}} {
-				if got, err := Resume(c.rec, v[0], v[1]); err != nil || got != (Where{Undo: c.rec.Undo}) {
+				if got, err := Resume(c.rec, v[0], v[1], c.there); err != nil || got != (Where{Undo: c.rec.Undo}) {
 					t.Errorf("%s, an undo that has not finished: %+v, %v; want only the undo", c.name, got, err)
 				}
 			}
 			c.rec.Undo = nil
 		}
 	}
-	if _, err := Resume(setupstate.Record{Stages: done(gui.PageProgramme)}, "", ""); !errors.Is(err, ErrNothingToResume) {
+	if _, err := Resume(setupstate.Record{Stages: done(gui.PageProgramme)}, "", "", false); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("no consent: %v", err)
 	}
-	if _, err := Resume(setupstate.Record{Consent: consent(setupstate.SupportNone), Stages: map[string]string{}}, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
+	if _, err := Resume(setupstate.Record{Consent: consent(setupstate.SupportNone), Stages: map[string]string{}}, "", "cafe01", false); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("consent without page 4 marked done: %v", err)
 	}
 }
@@ -504,8 +510,8 @@ func machineLine(id string) string {
 	return js("20", "plan", id, "engine.20.installieren", map[string]string{"scope": "Machine"})
 }
 
-// Page 5: the 1Password app and CLI first, her key into 1Password, then steps 10 and 20 in her scope. The machine
-// part is not built in this version: the page names what waits for it, and the stage is partial.
+// Page 5: the 1Password app and CLI first, her key into 1Password, then steps 10 and 20 in her scope. Without an
+// elevated phase the page names what waits for one, and the stage is partial.
 func TestProgrammeStage(t *testing.T) {
 	b := afterBundle(t, afterProfile(false), nil)
 	setup, _ := newSetup(t, b)
@@ -547,58 +553,6 @@ func TestProgrammeStage(t *testing.T) {
 	p3 := &ProgrammeStage{Steps: r3, Setup: setup, ProgramInstalled: func() bool { return true }}
 	if _, err := p3.Enter(ctx(t), newLineUpdater()); !errors.Is(err, ErrStepFailed) {
 		t.Errorf("step 10 failed: %v, want ErrStepFailed", err)
-	}
-}
-
-// fakeElevated answers the machine part.
-type fakeElevated struct {
-	cancelled bool
-	got       MachineNeeds
-}
-
-func (f *fakeElevated) Run(_ context.Context, need MachineNeeds, _ func(string)) (bool, error) {
-	f.got = need
-	return f.cancelled, nil
-}
-
-// With the elevated phase (part 2): done when it runs; when she says no at the prompt, the page waits for «Später
-// mit Administrator» and the stage is partial.
-func TestProgrammeMachinePart(t *testing.T) {
-	setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
-	r := &fakeRunner{out: map[string][]string{"20": {machineLine("node")}}}
-	m := &fakeElevated{}
-	p := &ProgrammeStage{Steps: r, Setup: setup, Machine: m, ProgramInstalled: func() bool { return true }}
-	u := newLineUpdater()
-	u.st.Consent.Support = gui.SupportOnRequest
-	if mark, err := p.Enter(ctx(t), u); err != nil || mark != StageDone {
-		t.Errorf("elevated phase ran: %q, %v", mark, err)
-	}
-	if !slices.Equal(m.got.Packages, []string{"node"}) || m.got.Support != gui.SupportOnRequest {
-		t.Errorf("the elevated phase got %+v", m.got)
-	}
-	no := &ProgrammeStage{Steps: r, Setup: setup, Machine: &fakeElevated{cancelled: true}, ProgramInstalled: func() bool { return true }}
-	u2 := newLineUpdater()
-	res := make(chan string, 1)
-	c := ctx(t)
-	go func() { mark, _ := no.Enter(c, u2); res <- mark }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		u2.mu.Lock()
-		waiting := u2.st.Programmes.AdminCancelled
-		u2.mu.Unlock()
-		if waiting {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the page never offered «Später mit Administrator»")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if handled, err := no.Act(ctx(t), gui.ActSpaeter, "", u2); !handled || err != nil {
-		t.Fatalf("Später: %v %v", handled, err)
-	}
-	if mark := <-res; mark != StageWaiting {
-		t.Errorf("without the admin: %q, want waiting", mark)
 	}
 }
 
@@ -1021,7 +975,7 @@ func TestUndoReverseOrder(t *testing.T) {
 	if err != nil || u.st.Undo != "fertig" || len(rec.Stages) != 0 || rec.Consent != nil || rec.Undo != nil {
 		t.Errorf("after the revert: undo %q, stages %v, consent %+v, %v; want fertig and neither", u.st.Undo, rec.Stages, rec.Consent, err)
 	}
-	if _, err := Resume(rec, "", "cafe01"); !errors.Is(err, ErrNothingToResume) {
+	if _, err := Resume(rec, "", "cafe01", false); !errors.Is(err, ErrNothingToResume) {
 		t.Errorf("after the revert a start goes on: %v", err)
 	}
 	if err := setup.Mark(gui.PageEinverstanden, StageDone); err != nil {
@@ -1042,8 +996,8 @@ func TestUndoReverseOrder(t *testing.T) {
 	if got := r2.modes(); !slices.Equal(got, wu) {
 		t.Errorf("after a failure the revert ran %v, want all of %v", got, wu)
 	}
-	if u2.st.Undo != "teilweise" || u2.st.Notes[gui.PageFertig].Vars["schritte"] != "50" || len(stagesOf(t, state)) != marked {
-		t.Errorf("failed step: undo %q, note %+v, stages %v", u2.st.Undo, u2.st.Notes[gui.PageFertig], stagesOf(t, state))
+	if u2.st.Undo != "teilweise" || !slices.Equal(u2.st.UndoFailed, []gui.UndoPart{{Step: "50"}}) || len(stagesOf(t, state)) != marked {
+		t.Errorf("failed step: undo %q, left %+v, stages %v", u2.st.Undo, u2.st.UndoFailed, stagesOf(t, state))
 	}
 	// A step that does not even start stops the others as little.
 	r4 := &fakeRunner{fail: map[string]error{"50u": errors.New("powershell.exe is gone")}}
@@ -1051,8 +1005,8 @@ func TestUndoReverseOrder(t *testing.T) {
 	if _, err := (&FertigStage{Steps: r4, Setup: setup}).Act(ctx(t), gui.ActRueckgaengigJa, "", u4); err != nil {
 		t.Fatal(err)
 	}
-	if got := r4.modes(); !slices.Equal(got, wu) || u4.st.Undo != "teilweise" || u4.st.Notes[gui.PageFertig].Vars["schritte"] != "50" {
-		t.Errorf("a step did not start: ran %v, undo %q, note %+v", got, u4.st.Undo, u4.st.Notes[gui.PageFertig])
+	if got := r4.modes(); !slices.Equal(got, wu) || u4.st.Undo != "teilweise" || !slices.Equal(u4.st.UndoFailed, []gui.UndoPart{{Step: "50"}}) {
+		t.Errorf("a step did not start: ran %v, undo %q, left %+v", got, u4.st.Undo, u4.st.UndoFailed)
 	}
 	// The undo that did not finish is marked. The next one finds nothing left to revert: that finishes it.
 	if rec, err = setupstate.Read(state); err != nil || rec.Undo == nil || rec.Undo.Time().IsZero() {
@@ -1096,7 +1050,7 @@ func TestFertigDeletesOnlyHerDownload(t *testing.T) {
 	if mark, err := f.Enter(ctx(t), u); err != nil || mark != StageDone {
 		t.Fatal(mark, err)
 	}
-	if u.st.Fertig.CanDelete || !u.st.NoReport || u.st.Fertig.Shortcut != "Beispiel" || u.st.Fertig.LogPath != `C:\log.txt` {
+	if u.st.Fertig.CanDelete || u.st.Fertig.ProgramCopy || !u.st.NoReport || u.st.Fertig.Shortcut != "Beispiel" || u.st.Fertig.LogPath != `C:\log.txt` {
 		t.Errorf("fertig %+v, no report %v", u.st.Fertig, u.st.NoReport)
 	}
 	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || len(recycled) > 0 {
@@ -1105,6 +1059,9 @@ func TestFertigDeletesOnlyHerDownload(t *testing.T) {
 	installed = true
 	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || !slices.Equal(recycled, []string{exe}) {
 		t.Errorf("installed copy: %v, recycled %v", err, recycled)
+	}
+	if _, err := f.Enter(ctx(t), u); err != nil || !u.st.Fertig.CanDelete || !u.st.Fertig.ProgramCopy {
+		t.Errorf("installed copy: %v, fertig %+v; want the question and the copy", err, u.st.Fertig)
 	}
 	f.Installer = filepath.Join(home, "Desktop", "Jules-Solutions-Installer.exe")
 	if _, err := f.Act(ctx(t), gui.ActLoeschenJa, "", u); err != nil || len(recycled) != 1 {
@@ -1172,7 +1129,7 @@ func TestAfterTextsInCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	for k, vars := range map[i18n.Key][]string{
-		noteProfilNichtSauber: {"zweig"}, noteProfilNichtVerbunden: nil, noteUndoTeilweise: {"schritte"},
+		noteProfilNichtSauber: {"zweig"}, noteProfilNichtVerbunden: nil,
 		noteUndoNichts: nil, noteUndoListe: nil, noteKeinSchluessel: nil,
 	} {
 		if !cat.Has(k) {
@@ -1374,7 +1331,7 @@ func TestSignInIsDoneWithHerKeyStored(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if w, err := Resume(rec, "1.0.0+a", "cafe01"); err != nil || w != (Where{Page: want}) {
+		if w, err := Resume(rec, "1.0.0+a", "cafe01", false); err != nil || w != (Where{Page: want}) {
 			t.Errorf("%s: goes on with %+v, %v; want %s", when, w, err, want)
 		}
 	}
@@ -1509,7 +1466,7 @@ func TestUndoIsMarkedBeforeItsFirstStep(t *testing.T) {
 	}
 	rec := record()
 	for _, v := range [][2]string{{"", "cafe01"}, {"9.9.9+z", "beef02"}} {
-		if w, err := Resume(rec, v[0], v[1]); err != nil || w.Undo == nil || w.Page != "" || w.Last {
+		if w, err := Resume(rec, v[0], v[1], false); err != nil || w.Undo == nil || w.Page != "" || w.Last {
 			t.Errorf("the next start of %q: %+v, %v; want only the undo", v, w, err)
 		}
 	}

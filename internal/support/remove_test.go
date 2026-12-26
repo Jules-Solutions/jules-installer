@@ -226,6 +226,9 @@ func TestRemovalReportsEachFailedStepAndGoesOn(t *testing.T) {
 			if _, ok := f.gateFiles[RecordFile]; !ok {
 				t.Error("setup's record was put aside after a failed removal")
 			}
+			if there, _ := f.GateDirExists(); !there {
+				t.Error("a part is left, and Installed would say no: the gate's folder is gone")
+			}
 		})
 	}
 }

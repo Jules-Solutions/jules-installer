@@ -281,6 +281,10 @@ func TestSetupStopsAtTheStepThatFails(t *testing.T) {
 			if len(out) != i {
 				t.Errorf("%d lines, want %d (the steps before)", len(out), i)
 			}
+			// Installed rests on this: from the first step on the gate's folder is there, and before it nothing is.
+			if there, _ := f.GateDirExists(); there != (i > 0) {
+				t.Errorf("stopped at step %d, and the gate's folder is there: %v", i+1, there)
+			}
 			if i+1 < len(SetupSteps) {
 				if next, ok := effects[SetupSteps[i+1].id]; ok && f.called(next) {
 					t.Errorf("the next step's effect %q ran", next)

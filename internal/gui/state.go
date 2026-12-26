@@ -113,11 +113,24 @@ type State struct {
 	// Undo is «Rückgängig machen» on page 10: "" (not asked), "sucht" (the list is being made), "liste" (the list to
 	// confirm), "laeuft", "fertig", "teilweise" (a step failed).
 	Undo string
+	// UndoAdmin: «Rückgängig machen» reverts a machine part too, with one admin prompt (the list says so).
+	UndoAdmin bool
 	// UndoOpen: an undo began and has not finished, in this run or in an earlier one, at UndoSince (empty: not known).
 	UndoOpen  bool
 	UndoSince string
 	// UndoKept: her workspace stays, because work of her own is in it.
 	UndoKept bool
+	// UndoFailed: what an undo that is done in part has left.
+	UndoFailed []UndoPart
+	// SupportThere: support access is on her PC, whole or in part, whatever she chose in this run (page 5 on).
+	SupportThere bool
+}
+
+// UndoPart is one part of «Rückgängig machen»: a row of its list, or a step without one. Without either it is the machine
+// part as a whole.
+type UndoPart struct {
+	Step string // the engine's step
+	Row  string // the row's id; empty: the step has none
 }
 
 // Earlier is an earlier run of hers, from the state record and her bundle on disk (contracts.md section 5).
@@ -126,7 +139,9 @@ type Earlier struct {
 	Last    bool   // page 10 was reached: page 1 offers it directly
 	Undo    bool   // an undo has not finished: the start goes to page 10
 	Support string // her support choice, as her consent records it
-	Profile *profile.Profile
+	// SupportThere: support access is on her PC.
+	SupportThere bool
+	Profile      *profile.Profile
 }
 
 // goesOn: «Weitermachen» has a page to go on at.
@@ -138,7 +153,7 @@ func (e *Earlier) goesOn() bool {
 // starts again with the pages that follow it, and page 4 asks her again.
 func (s *State) goOn(page PageID) int {
 	e := s.Earlier
-	s.Earlier = nil
+	s.Earlier, s.SupportThere = nil, e.SupportThere
 	s.ApplyProfile(e.Profile)
 	i := indexOf(page)
 	if i > consentIndex {
@@ -165,9 +180,10 @@ type SignIn struct {
 
 // Programmes is page 5's sub-state: 5a 1Password, 5b her tools, 5c the admin prompt.
 type Programmes struct {
-	Part           string // "1p", "user", "admin", "ohne_admin" (the machine part is not built in this version), "done"
+	Part           string // "1p", "user", "admin", "ohne_admin" (parts no elevated phase of this program does), "done"
 	OnePassword    string // "installieren", "anleitung", "hello", "fertig"
 	AdminCancelled bool
+	AdminFailed    bool     // the admin's part did not finish; the page's note says so
 	Missing        []string // program ids that wait for an admin
 }
 
@@ -188,9 +204,16 @@ type Server struct {
 
 // SupportStage is page 9's sub-state.
 type SupportStage struct {
-	Step    string // "tailscale", "falsches_netz", "teilen", "test", "ok"
+	// The machine part (stages.SupportStage): "wartet" (for an earlier start's elevated run; the page's note says so),
+	// "nicht_gewaehlt", "nicht_gebaut", "abgewaehlt" (an earlier run's is there, and she chose none), "von_frueher" (an
+	// earlier run's is there, not set up anew), "admin" (its own prompt),
+	// "eingerichtet", "fehlgeschlagen", "abgelehnt" (something on this PC stands in the way; the page's note says
+	// what), "spaeter" (the prompt was cancelled), "entfernen", "entfernt".
+	// Tailscale and the test with Jules: "tailscale", "falsches_netz", "teilen", "test", "ok".
+	Step    string
 	Tailnet string
 	Since   string // the time of the test connection
+	AtBoot  bool   // removed, and Windows deletes a small rest at the next start
 }
 
 // FertigInfo is what page 10 names.
@@ -198,7 +221,14 @@ type FertigInfo struct {
 	Folder   string
 	Shortcut string
 	LogPath  string
-	KeyItem  string // her key's item in 1Password, which «Rückgängig machen» leaves there
+	// Open: a part of her setup waits for an administrator or for Jules.
+	Open bool
+	// Help: support access is there, and with it the Start-menu entry the page names.
+	Help    bool
+	KeyItem string // her key's item in 1Password, which «Rückgängig machen» leaves there
+	// ProgramCopy: the elevated phase's copy of this program is in %ProgramFiles%, which «Rückgängig machen» leaves there
+	// too.
+	ProgramCopy bool
 	// CanDelete: the question whether the downloaded installer goes is asked (the installed copy is there, and the
 	// running program is her download).
 	CanDelete bool

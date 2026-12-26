@@ -18,6 +18,7 @@ const (
 	ExitStepError = 1 // the plan ran, and at least one entry failed (the result file says which)
 	ExitRefused   = 2 // the plan was refused before its first step (the result file says why)
 	ExitNoStart   = 3 // nothing ran and no result file could be written safely (stderr says why)
+	ExitRunning   = 4 // nothing ran: another elevated run is at work
 )
 
 // ResultVersion is the result file's format.
@@ -59,6 +60,9 @@ type Env interface {
 	// DataDir prepares %ProgramData%\Jules Solutions and its runs folder for this run: a real folder owned by
 	// Administrators or SYSTEM, nothing planted in it, a protected DACL that lets her read. It refuses otherwise.
 	DataDir(userSID string) (string, error)
+	// Lock takes the one lock of an elevated run in dataDir until the closer is closed; ErrRunning while another run
+	// holds it (lock.go).
+	Lock(dataDir, userSID string) (io.Closer, error)
 	// HoldSelf holds the file this process was started from, proven by its identity to be the image UAC approved and
 	// held so nobody can change or move it: never whatever file sits at the program's path by then (a program running
 	// as her can rename a running download or its folder). The elevated phase takes it as its first act and closes
@@ -128,6 +132,10 @@ func (r Runner) Run(ctx context.Context, p Plan, c Context) []StepResult {
 			for _, name := range sortedKeys(e.Args) {
 				if name == "TargetUserSid" || name == "TargetProfile" {
 					continue // validated equal to what the elevated phase passes itself
+				}
+				if s.Switches[name] {
+					args = append(args, "-"+name) // validated "true"
+					continue
 				}
 				args = append(args, "-"+name, e.Args[name])
 			}
@@ -213,6 +221,16 @@ func (x Elevated) Run(ctx context.Context, planPath string) int {
 	if err != nil {
 		return fail("%%ProgramData%%: %v", err)
 	}
+	// One elevated run at a time, from before the first look at the PC until the result is written.
+	lock, err := x.Env.Lock(dataDir, c.UserSID)
+	if errors.Is(err, ErrRunning) {
+		fmt.Fprintln(stderr, err)
+		return ExitRunning
+	}
+	if err != nil {
+		return fail("%%ProgramData%%: %v", err)
+	}
+	defer lock.Close()
 	resultPath := filepath.Join(dataDir, "runs", res.RunID+".json")
 	finish := func(code int) int {
 		res.Finished = now().UTC()

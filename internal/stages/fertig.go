@@ -11,17 +11,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
 	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 	"github.com/Jules-Solutions/jules-installer/internal/keystore"
 	"github.com/Jules-Solutions/jules-installer/internal/proc"
+	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
 )
 
 // Page 10's notes (drafts for his read at t52).
 const (
-	noteUndoTeilweise = i18n.Key("rueckgaengig.teilweise")    // a step failed; the others went on
-	noteUndoNichts    = i18n.Key("rueckgaengig.nichts")       // the -WhatIf pass found nothing recorded to revert
-	noteUndoListe     = i18n.Key("rueckgaengig.liste_fehler") // the -WhatIf pass failed: nothing was changed
+	noteUndoNichts = i18n.Key("rueckgaengig.nichts")       // the -WhatIf pass found nothing recorded to revert
+	noteUndoListe  = i18n.Key("rueckgaengig.liste_fehler") // the -WhatIf pass failed: nothing was changed
 )
 
 // Step 30 -Uninstall, with -WhatIf or without, ends with exitKept when her workspace holds work of her own: it moves
@@ -31,6 +32,10 @@ const (
 	stepVault = "30"
 	exitKept  = 4
 )
+
+// undoMachine marks the machine part's steps among those of an undo: its 10 and 20 are other steps than hers. Alone it
+// is the whole machine part, when its record does not read.
+const undoMachine = "maschine:"
 
 // AfterConsent are the pages whose stages run after her consent, in order.
 var AfterConsent = []gui.PageID{gui.PageProgramme, gui.PageJulesLocal, gui.PageProfil, gui.PageClaude,
@@ -43,8 +48,12 @@ var AfterConsent = []gui.PageID{gui.PageProgramme, gui.PageJulesLocal, gui.PageP
 // (70, 60, 50, 45, 40, 30, 20, 10): each step reverts what its part of the state record names, and nothing else. The
 // list first runs with -WhatIf, so the page shows what would be reverted before her second click reverts it. Step 30
 // never gets -Force: her vault and her GitHub repository are never deleted (a cloned vault stays where it is, a new
-// one is moved aside, one with work of hers stays too, and no script deletes a repository). The machine part waits for
-// the elevated phase (part 2).
+// one is moved aside, one with work of hers stays too, and no script deletes a repository).
+//
+// The machine part goes in one elevated run, before her steps 20 and 10 (it was set up after them): t32's support
+// removal when support access is on her PC, then step 20's machine-wide packages and step 10's long paths with -Uninstall, each
+// only when the machine record, %ProgramData%\Jules Solutions\engine\setup-state-machine.json, names what it changed
+// (contracts.md section 5). The list names those parts from the record, without a prompt; the revert asks once.
 //
 // The revert is marked in the state record before its first step (Setup.UndoBegins). Cut off, or with a step that
 // failed, the mark stays, and the next start comes back to this page to finish it.
@@ -61,10 +70,15 @@ type FertigStage struct {
 	ProgramInstalled func() bool
 	// Recycle moves the downloaded installer to her Recycle Bin once the program has ended; nil: RecycleAfterExit.
 	Recycle func(path string) error
+	// Machine reverts the machine part; nil: only her scope is reverted.
+	Machine Elevated
+	// DataDir is %ProgramData%\Jules Solutions, where the machine record is; nil: elevate.DefaultDataDir.
+	DataDir func() (string, error)
 	Log     Logf
 
-	mu  sync.Mutex
-	run bool // an undo pass runs
+	mu   sync.Mutex
+	run  bool           // an undo pass runs
+	list []gui.UndoPart // what the last list named; only the pass that runs touches it
 }
 
 var _ Stage = (*FertigStage)(nil)
@@ -76,31 +90,54 @@ func (f *FertigStage) Enter(_ context.Context, u PageUpdater) (string, error) {
 		return "", err
 	}
 	info := gui.FertigInfo{Folder: d.VaultDir(), Shortcut: d.setting("ShortcutName", ""), LogPath: f.LogPath,
-		KeyItem: keystore.ItemTitle, CanDelete: f.canDelete()}
-	undo, err := f.Setup.unfinishedUndo()
+		KeyItem: keystore.ItemTitle, CanDelete: f.canDelete(), ProgramCopy: f.installed()}
+	rec, err := f.Setup.record()
 	if err != nil {
 		return "", err
 	}
-	since := ""
+	undo, since := rec.Undo, ""
 	if undo != nil && !undo.Time().IsZero() {
 		since = formatDate(undo.Time())
 	}
+	// What waits, and whether her Start-menu entry is there, come from the record and the PC: a start may come straight
+	// to this page, without the pages that know it.
+	there := f.Machine != nil && f.Setup.lookForSupport(u)
+	info.Open = partOpen(rec, there)
+	info.Help = there && rec.Stages[string(gui.PageFernwartung)] != StagePartial && f.Setup.helpEntry()
 	u.Update(func(st *gui.State) {
 		st.Fertig = info
 		st.NoReport = f.Report == nil
-		st.Undo, st.UndoOpen, st.UndoSince, st.UndoKept = "", undo != nil, since, false
+		st.Undo, st.UndoOpen, st.UndoSince, st.UndoKept, st.UndoFailed = "", undo != nil, since, false, nil
 	})
 	return StageDone, nil
 }
 
+// partOpen reports whether a part of her setup is not done, by the marks of the pages after her consent. Page 9 counts
+// as in Resume.
+func partOpen(rec setupstate.Record, supportThere bool) bool {
+	for _, p := range AfterConsent {
+		if p == gui.PageFertig || p == gui.PageFernwartung && !countsSupport(rec, supportThere) {
+			continue
+		}
+		if rec.Stages[string(p)] != StageDone {
+			return true
+		}
+	}
+	return false
+}
+
+// installed: the elevated phase's copy of the program is in %ProgramFiles%\Jules Solutions.
+func (f *FertigStage) installed() bool {
+	if f.ProgramInstalled != nil {
+		return f.ProgramInstalled()
+	}
+	return programInstalled()
+}
+
 // canDelete: the installed copy is there, and the running program is the download in her Downloads folder.
 func (f *FertigStage) canDelete() bool {
-	installed := f.ProgramInstalled
-	if installed == nil {
-		installed = programInstalled
-	}
 	home := os.Getenv("USERPROFILE")
-	if f.Installer == "" || home == "" || !installed() {
+	if f.Installer == "" || home == "" || !f.installed() {
 		return false
 	}
 	return strings.EqualFold(filepath.Dir(f.Installer), filepath.Join(home, "Downloads"))
@@ -115,7 +152,7 @@ func (f *FertigStage) Act(ctx context.Context, action, _ string, u PageUpdater) 
 		return true, f.undo(ctx, u, false)
 	case gui.ActRueckgaengigNein:
 		u.Update(func(st *gui.State) {
-			st.Undo = ""
+			st.Undo, st.UndoAdmin = "", false
 			delete(st.Progress, gui.PageFertig)
 		})
 		return true, nil
@@ -172,6 +209,11 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 	if err != nil {
 		return nothing(err)
 	}
+	// An elevated run of an earlier start may still set up what this one would revert.
+	if err := awaitAdmin(ctx, f.Machine, gui.PageFertig, u, f.Log); err != nil {
+		return err
+	}
+	mplan, mrows, merr := f.machineUndo(u)
 	stage, at := "sucht", time.Now()
 	if !whatIf {
 		if err := f.Setup.UndoBegins(at); err != nil {
@@ -183,7 +225,7 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 	u.Update(func(st *gui.State) {
 		delete(st.Progress, gui.PageFertig)
 		delete(st.Notes, gui.PageFertig)
-		st.Undo, st.UndoKept = stage, false
+		st.Undo, st.UndoAdmin, st.UndoKept, st.UndoFailed = stage, len(mplan) > 0, false, nil
 		if !whatIf {
 			st.UndoOpen, st.UndoSince = true, formatDate(at)
 		}
@@ -200,12 +242,80 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 	}
 	u.Phase(gui.PhaseRunning)
 	defer u.Phase(gui.PhaseDone)
-	planned := 0
-	count := &kindLines{LineUpdater: u, kind: gui.KindPlan, n: &planned}
+	// The list's rows are remembered, so that an undo that fails in part can name what is left as the list named it.
+	if whatIf {
+		f.list = nil
+	}
+	reverted := map[gui.UndoPart]bool{}
+	step := "" // the step whose lines arrive; the machine part's own steps carry the prefix undoMachine
+	rows := &rowLines{LineUpdater: u, on: func(ev gui.EngineEvent) {
+		part := gui.UndoPart{Step: step, Row: ev.ID}
+		switch {
+		case whatIf && ev.Kind == gui.KindPlan:
+			f.list = append(f.list, part)
+		case !whatIf && ev.Kind == gui.KindChange:
+			reverted[part] = true
+		}
+	}}
 	var failed []string
+	machineDone := false
+	machine := func() error {
+		machineDone = true
+		if whatIf {
+			// The list: the machine record names what the elevated run would revert, without a prompt.
+			u.Update(func(st *gui.State) {
+				pr, ok := st.Progress[gui.PageFertig]
+				if !ok {
+					pr = &gui.Progress{}
+					st.Progress[gui.PageFertig] = pr
+				}
+				for _, ev := range mrows {
+					pr.Apply(ev)
+				}
+			})
+			for _, ev := range mrows {
+				f.list = append(f.list, gui.UndoPart{Step: undoMachine + ev.Step, Row: ev.ID})
+			}
+			return nil
+		}
+		if len(mplan) == 0 {
+			return nil
+		}
+		res, err := runElevated(ctx, f.Machine, mplan, gui.PageFertig, u, f.Log)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return err
+		case err != nil:
+			f.Log.printf("fertig: undo of the machine part: %v", err)
+			for _, e := range mplan {
+				failed = append(failed, undoMachine+e.Step)
+			}
+			return nil
+		}
+		for _, s := range res.Steps {
+			step = undoMachine + s.Step
+			showResult(elevate.Result{Steps: []elevate.StepResult{s}}, rows.Line, f.Log)
+		}
+		for _, s := range failedSteps(mplan, res, "") {
+			failed = append(failed, undoMachine+s)
+		}
+		return nil
+	}
+	if merr != nil {
+		// The machine record cannot be read: what the machine part changed is not known, so the list cannot be
+		// complete, and nothing is reverted there.
+		f.Log.printf("fertig: %v", merr)
+		failed = append(failed, undoMachine)
+	}
 	kept := false
 	for _, s := range steps {
-		exit, stderr, err := f.Steps.RunStep(ctx, s, count.Line)
+		if !machineDone && !stepLess(planToolchain, s.ID) {
+			if err := machine(); err != nil {
+				return err
+			}
+		}
+		step = s.ID
+		exit, stderr, err := f.Steps.RunStep(ctx, s, rows.Line)
 		switch {
 		case err == nil && s.ID == stepVault && exit == exitKept:
 			f.Log.printf("fertig: her workspace holds work of her own and stays")
@@ -220,13 +330,18 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 			failed = append(failed, s.ID)
 		}
 	}
+	if !machineDone {
+		if err := machine(); err != nil {
+			return err
+		}
+	}
 	if whatIf {
 		if len(failed) > 0 {
 			u.Update(func(st *gui.State) { st.Undo, st.Notes[gui.PageFertig] = "", gui.T(noteUndoListe) })
 			return nil
 		}
 		switch {
-		case planned > 0:
+		case len(f.list) > 0:
 			u.Update(func(st *gui.State) { st.Undo, st.UndoKept = "liste", kept }) // the list is whole: now she may confirm it
 		case pending || kept:
 			return finish(kept) // nothing of ours is left: the undo that began before is finished
@@ -237,12 +352,51 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 	}
 	if len(failed) > 0 {
 		u.Update(func(st *gui.State) {
-			st.Undo, st.UndoKept = "teilweise", kept
-			st.Notes[gui.PageFertig] = gui.Text{Key: noteUndoTeilweise, Vars: map[string]string{"schritte": strings.Join(failed, ", ")}}
+			st.Undo, st.UndoKept, st.UndoFailed = "teilweise", kept, leftParts(failed, f.list, reverted)
 		})
 		return nil
 	}
 	return finish(kept)
+}
+
+// leftParts are the parts an undo left: of each failed step the rows the list named and the step did not revert; without
+// such a row, the step itself. The machine part's steps lose their prefix: it is for this file alone.
+func leftParts(failed []string, list []gui.UndoPart, reverted map[gui.UndoPart]bool) []gui.UndoPart {
+	var out []gui.UndoPart
+	for _, step := range failed {
+		n := len(out)
+		for _, p := range list {
+			if p.Step == step && !reverted[p] {
+				out = append(out, gui.UndoPart{Step: strings.TrimPrefix(step, undoMachine), Row: p.Row})
+			}
+		}
+		if len(out) == n {
+			out = append(out, gui.UndoPart{Step: strings.TrimPrefix(step, undoMachine)})
+		}
+	}
+	return out
+}
+
+// machineUndo is the machine part of «Rückgängig machen»: the elevated run's plan and the rows the list shows for
+// it, from the machine record and a look at the PC for support access. Without Machine there is none.
+func (f *FertigStage) machineUndo(u PageUpdater) (elevate.Plan, []gui.EngineEvent, error) {
+	if f.Machine == nil {
+		return nil, nil, nil
+	}
+	dataDir := f.DataDir
+	if dataDir == nil {
+		dataDir = elevate.DefaultDataDir
+	}
+	there := f.Setup.lookForSupport(u)
+	dir, err := dataDir()
+	if err != nil {
+		return machineUndoPlan(machineRecord{}, there), machineUndoRows(machineRecord{}, there), err
+	}
+	rec, err := readMachineRecord(dir, f.Read)
+	if err != nil {
+		return machineUndoPlan(machineRecord{}, there), machineUndoRows(machineRecord{}, there), err
+	}
+	return machineUndoPlan(rec, there), machineUndoRows(rec, there), nil
 }
 
 // undoSteps are her scope's steps with -Uninstall, in reverse step order: the profile's steps, 50, 45, 20 and 10.
@@ -269,17 +423,16 @@ func undoSteps(d *OnDisk, lib string, whatIf bool) ([]Step, error) {
 	return steps, nil
 }
 
-// kindLines passes every line on and counts the ##JS lines of one kind.
-type kindLines struct {
+// rowLines passes every line on and names each ##JS line.
+type rowLines struct {
 	LineUpdater
-	kind string
-	n    *int
+	on func(ev gui.EngineEvent)
 }
 
-func (k *kindLines) Line(raw string) {
-	k.LineUpdater.Line(raw)
-	if ev, ok, err := gui.ParseLine(raw); ok && err == nil && ev.Kind == k.kind {
-		*k.n++
+func (r *rowLines) Line(raw string) {
+	r.LineUpdater.Line(raw)
+	if ev, ok, err := gui.ParseLine(raw); ok && err == nil {
+		r.on(ev)
 	}
 }
 
@@ -333,21 +486,3 @@ func RecycleAfterExit(path string) error {
 
 // psQuote is a PowerShell single-quoted string.
 func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-
-// SupportNotBuilt is page 9 until part 2 wires the support stage (t30 to t32): the page says the support access
-// comes with the next version of the installer, and its stage waits for it.
-type SupportNotBuilt struct{ Log Logf }
-
-var _ Stage = SupportNotBuilt{}
-
-// Enter implements Stage.
-func (s SupportNotBuilt) Enter(_ context.Context, u PageUpdater) (string, error) {
-	s.Log.printf("fernwartung: the support stage is not built in this version")
-	u.Update(func(st *gui.State) { st.Support.Step = "nicht_gebaut" }) // the page says so (fernwartung.nicht_gebaut)
-	return StageWaiting, nil
-}
-
-// Act implements Stage: nothing to do on the page yet.
-func (SupportNotBuilt) Act(context.Context, string, string, PageUpdater) (bool, error) {
-	return false, nil
-}

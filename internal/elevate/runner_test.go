@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Jules-Solutions/jules-installer/internal/engine"
@@ -30,6 +32,10 @@ type fakeEnv struct {
 	// holdErr is HoldSelf's answer; order records hold, check, copy and close as they happen
 	holdErr error
 	order   []string
+	// lockErr is Lock's answer; locked while the run holds it
+	lockErr  error
+	locked   bool
+	onUnlock func()
 }
 
 func newFakeEnv(t *testing.T) *fakeEnv {
@@ -45,6 +51,27 @@ func (e *fakeEnv) CheckElevated() error           { e.order = append(e.order, "c
 func (e *fakeEnv) Console() (Context, error)      { e.consoles++; return e.ctx, nil }
 func (e *fakeEnv) InstallDir() (string, error)    { return e.install, os.MkdirAll(e.install, 0o755) }
 func (e *fakeEnv) DataDir(string) (string, error) { e.dataDirs++; return e.data, nil }
+func (e *fakeEnv) Lock(dataDir, userSID string) (io.Closer, error) {
+	if e.lockErr != nil {
+		return nil, e.lockErr
+	}
+	if dataDir != e.data || userSID != e.ctx.UserSID || e.locked {
+		e.t.Errorf("the lock in %s for %s, held already: %v", dataDir, userSID, e.locked)
+	}
+	e.order, e.locked = append(e.order, "lock"), true
+	return fakeLock{e}, nil
+}
+
+type fakeLock struct{ e *fakeEnv }
+
+func (l fakeLock) Close() error {
+	l.e.order, l.e.locked = append(l.e.order, "unlock"), false
+	if l.e.onUnlock != nil {
+		l.e.onUnlock()
+	}
+	return nil
+}
+
 func (e *fakeEnv) HoldSelf() (Self, error) {
 	if e.holdErr != nil {
 		return nil, e.holdErr
@@ -207,6 +234,39 @@ func TestElevatedReportsAFailingStep(t *testing.T) {
 	}
 }
 
+// «Rückgängig machen» of the machine part: the plan gives -Uninstall as "true", and the step gets the bare switch.
+// With a value after it, Windows PowerShell would bind "true" to the step's first positional parameter.
+func TestElevatedPassesTheUndoSwitchBare(t *testing.T) {
+	e := newFakeEnv(t)
+	plan := `[{"step":"20","args":{"Only":"node,tailscale","` + UninstallArg + `":"true"}},{"step":"10","args":{"` + UninstallArg + `":"true"}}]`
+	if code := elevated(e).Run(context.Background(), writePlanFile(t, plan)); code != ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if len(e.calls) != 2 {
+		t.Fatalf("%d PowerShell runs, want 2", len(e.calls))
+	}
+	for i, call := range e.calls {
+		n := 0
+		for j, a := range call {
+			if a == "-"+UninstallArg {
+				n++
+				if j+1 < len(call) && call[j+1] == "true" {
+					t.Errorf("run %d passes the switch with a value: %q", i, call)
+				}
+			}
+			if a == "true" {
+				t.Errorf("run %d passes the plan's value of the switch: %q", i, call)
+			}
+		}
+		if n != 1 {
+			t.Errorf("run %d has -%s %d times, want once: %q", i, UninstallArg, n, call)
+		}
+	}
+	if call := strings.Join(e.calls[0], " "); !strings.Contains(call, "-Only node,tailscale") {
+		t.Errorf("step 20's other argument is gone: %s", call)
+	}
+}
+
 func TestWritePlanAndReadResultAgreeOnTheRunID(t *testing.T) {
 	dir := t.TempDir()
 	path, id, err := WritePlan(dir, Plan{{Step: "10", Args: map[string]string{}}})
@@ -357,8 +417,8 @@ func TestElevatedHoldsItsOwnFileFirstUntilTheCopy(t *testing.T) {
 	if code := x.Run(context.Background(), writePlanFile(t, `[{"step":"10","args":{}}]`)); code != ExitOK {
 		t.Fatalf("exit %d", code)
 	}
-	if strings.Join(e.order, ",") != "hold,check,copy,close" {
-		t.Fatalf("order %v, want hold,check,copy,close", e.order)
+	if strings.Join(e.order, ",") != "hold,check,lock,copy,close,unlock" {
+		t.Fatalf("order %v, want hold,check,lock,copy,close,unlock", e.order)
 	}
 
 	// a file that is not proven to be the image: nothing starts
@@ -373,4 +433,79 @@ func TestElevatedHoldsItsOwnFileFirstUntilTheCopy(t *testing.T) {
 	if len(e.order) != 0 || e.consoles != 0 || e.dataDirs != 0 || len(e.calls) != 0 || !strings.Contains(stderr.String(), "not the file") {
 		t.Fatalf("an unproven image went on: order %v, %d console reads, %d data folders, %d steps; stderr %q", e.order, e.consoles, e.dataDirs, len(e.calls), stderr.String())
 	}
+}
+
+// One elevated run at a time: the second one ends with a code of its own. It touches neither the PC nor the first one's
+// result, whose file has the same name when the plan is the same. The first one holds the lock until its result is there.
+func TestOneElevatedRunAtATime(t *testing.T) {
+	e := newFakeEnv(t)
+	plan := writePlanFile(t, `[{"step":"10","args":{}}]`)
+	b, err := os.ReadFile(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := filepath.Join(e.data, "runs", RunID(b)+".json")
+	e.onExec = func([]string) {
+		if !e.locked {
+			t.Error("a step runs without the lock")
+		}
+		if _, err := os.Stat(result); err == nil {
+			t.Error("the result is there before the step has ended")
+		}
+	}
+	e.onUnlock = func() {
+		if _, err := os.Stat(result); err != nil {
+			t.Errorf("the lock is free before the result is there: %v", err)
+		}
+	}
+	if code := elevated(e).Run(context.Background(), plan); code != ExitOK || e.locked {
+		t.Fatalf("exit %d, locked %v", code, e.locked)
+	}
+	first, err := os.ReadFile(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := newFakeEnv(t)
+	second.data, second.install, second.lockErr = e.data, e.install, ErrRunning
+	x := elevated(second)
+	var stderr strings.Builder
+	x.Stderr = &stderr
+	if code := x.Run(context.Background(), plan); code != ExitRunning || len(second.calls) != 0 || len(second.copied) != 0 || !strings.Contains(stderr.String(), "still at work") {
+		t.Errorf("a second run: exit %d, %d steps, copies %v, stderr %q; want %d and nothing done", code, len(second.calls), second.copied, stderr.String(), ExitRunning)
+	}
+	if now, err := os.ReadFile(result); err != nil || string(now) != string(first) {
+		t.Errorf("the second run changed the first one's result: %v", err)
+	}
+	for code, want := range map[int]error{ExitOK: nil, ExitStepError: nil, ExitRefused: nil, ExitNoStart: nil, ExitRunning: ErrRunning} {
+		if err := exitError(code); err != want {
+			t.Errorf("exit %d: %v, want %v", code, err, want)
+		}
+	}
+	// Another error of the lock is not "running": nothing starts, and stderr says why.
+	broken := newFakeEnv(t)
+	broken.lockErr = errors.New("the disk is full")
+	if code := elevated(broken).Run(context.Background(), plan); code != ExitNoStart || len(broken.calls) != 0 {
+		t.Errorf("no lock: exit %d, %d steps", code, len(broken.calls))
+	}
+}
+
+// Her side waits while a run is at work, says so once, and goes on when it has ended, or stops when her window closes.
+func TestWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		working := func() bool { return time.Since(start) < 20*time.Minute }
+		told := 0
+		if err := wait(context.Background(), working, func() { told++ }); err != nil || told != 1 || time.Since(start) < 20*time.Minute || time.Since(start) > 21*time.Minute {
+			t.Errorf("waited %s, told %d times, %v", time.Since(start), told, err)
+		}
+		if err := wait(context.Background(), working, func() { told++ }); err != nil || told != 1 {
+			t.Errorf("nothing at work: told %d times, %v", told, err)
+		}
+		c, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := wait(c, func() bool { return true }, nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("her window closed: %v", err)
+		}
+	})
 }

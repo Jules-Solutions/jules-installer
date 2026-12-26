@@ -12,7 +12,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -31,6 +33,25 @@ func (e herEnv) Console() (elevate.Context, error) { return e.her, nil }
 
 func main() { os.Exit(run(os.Args[1:])) }
 
+// openLock opens the lock of the elevated runs and lets go of it at once. Whoever may open it could hold it, and no
+// elevated run would ever work again; so she is refused. An administrator's try would refuse a run that starts at that
+// moment, so it is a command of its own, for the time between two runs.
+func openLock() string {
+	dir, err := elevate.DefaultDataDir()
+	if err != nil {
+		return err.Error()
+	}
+	f, err := os.Open(filepath.Join(dir, elevate.LockName))
+	switch {
+	case err == nil:
+		_ = f.Close()
+		return "opened"
+	case errors.Is(err, fs.ErrPermission):
+		return "refused"
+	}
+	return err.Error()
+}
+
 func run(args []string) int {
 	switch {
 	case len(args) >= 1 && args[0] == "gate": // the service, the guard, "status": as cmd/jules-setup does
@@ -44,6 +65,24 @@ func run(args []string) int {
 		b, _ := json.Marshal(resp)
 		fmt.Println(string(b))
 		return gate.ExitOK
+	case len(args) == 1 && args[0] == "sees": // what her side of the program sees, whoever runs it
+		there, err := support.Installed()
+		entry, eerr := support.EntryThere()
+		seen := struct {
+			There   bool   `json:"there"`
+			Entry   bool   `json:"entry"`
+			Error   string `json:"error"`
+			Working bool   `json:"working"`
+		}{There: there, Entry: entry, Working: elevate.Working()}
+		if err = errors.Join(err, eerr); err != nil {
+			seen.Error = err.Error()
+		}
+		b, _ := json.Marshal(seen)
+		fmt.Println(string(b))
+		return gate.ExitOK
+	case len(args) == 1 && args[0] == "lock":
+		fmt.Println(openLock())
+		return gate.ExitOK
 	case len(args) == 4 && args[0] == "elevated": // elevated <her SID> <her profile folder> <plan>
 		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
 			fmt.Fprintln(os.Stderr, "this program sets up an administrator account and changes the firewall: it runs on a machine hosted by GitHub only")
@@ -56,6 +95,6 @@ func run(args []string) int {
 			Stderr:  os.Stderr,
 		}.Run(context.Background(), args[3])
 	}
-	fmt.Fprintln(os.Stderr, "usage: gate <command> | ask <command> | elevated <SID> <profile> <plan>")
+	fmt.Fprintln(os.Stderr, "usage: gate <command> | ask <command> | sees | lock | elevated <SID> <profile> <plan>")
 	return gate.ExitUsage
 }
