@@ -1,0 +1,19 @@
+name: try
+on:
+  push:
+    branches: [try/exit-code]
+permissions:
+  contents: read
+jobs:
+  code:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/try/code.ps1
+      - run: pwsh -NoProfile -File tools/try/code.ps1
+      - name: both at once, with the processors busy
+        shell: pwsh
+        run: |
+          $busy = 1..([Environment]::ProcessorCount * 2) | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) { }' -PassThru }
+          try { & powershell -NoProfile -ExecutionPolicy Bypass -File tools/try/code.ps1; & pwsh -NoProfile -File tools/try/code.ps1 } finally { $busy | Stop-Process -Force }
