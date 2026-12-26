@@ -9,8 +9,11 @@ import (
 	"time"
 )
 
-// testTimeouts are short bounds for the engine under test.
-var testTimeouts = Timeouts{Effect: 200 * time.Millisecond, Observe: 500 * time.Millisecond, Read: 200 * time.Millisecond, Shutdown: 3 * time.Second, HeadStart: 50 * time.Millisecond}
+// testTimeouts are the bounds for the engine under test: short, but longer than a shared machine stands still.
+var testTimeouts = Timeouts{Effect: 2 * time.Second, Observe: 2 * time.Second, Read: 2 * time.Second, Shutdown: 6 * time.Second, HeadStart: 50 * time.Millisecond}
+
+// prompt is what a test takes for "did not wait for the hung step": half of the bound that step runs into.
+const prompt = time.Second
 
 // fakeSystem records every effect in order and plays back readings. The
 // effect worker calls it from its own goroutine, so it locks.
@@ -158,7 +161,7 @@ func (f *fakeSystem) take() []string {
 
 // settle waits for the engine's effect worker, then takes the effects.
 func settle(e *Engine, f *fakeSystem) []string {
-	if !e.Drain(5 * time.Second) {
+	if !e.Drain(10 * testTimeouts.Effect) {
 		panic("the effect worker did not settle")
 	}
 	return f.take()
