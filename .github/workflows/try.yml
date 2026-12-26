@@ -1,0 +1,32 @@
+name: try
+on:
+  push:
+    branches: [try/safer-update-2]
+permissions:
+  contents: read
+jobs:
+  sandbox:
+    name: sandbox (${{ matrix.edition }}, ${{ matrix.of }})
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ["5", "7"]
+        of: [here, main]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        with:
+          version: "0.11.24"
+      - run: uv python install 3.12
+      - shell: pwsh
+        run: |
+          if ('${{ matrix.of }}' -eq 'main') { git checkout -q 37f7e261 -- engine }
+          $o = & pwsh -NoProfile -File engine/windows/tools/Test-Sandbox.ps1 -Root "$env:RUNNER_TEMP\sb" -Edition ${{ matrix.edition }} 2>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
+          $o | Where-Object { $_ -match '^ASSERT FAIL' } | ForEach-Object { $_.Substring(0, [Math]::Min(260, $_.Length)) }
+          "asserts ok: $(@($o | Where-Object { $_ -match '^ASSERT OK' }).Count), failed: $(@($o | Where-Object { $_ -match '^ASSERT FAIL' }).Count), exit $code"
+          $o | Select-Object -Last 5
