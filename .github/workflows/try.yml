@@ -1,0 +1,48 @@
+name: try
+on:
+  push:
+    branches: [try/undo-ends]
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  controls:
+    name: controls (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: python tools/try/controls.py
+        env: { PYTHONUTF8: "1" }
+  steps:
+    name: steps 45 and 20 (${{ matrix.os }}, ${{ matrix.sh }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        sh: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - shell: bash
+        run: |
+          set +e; bad=0
+          run() { ${{ matrix.sh }} -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalHolders.ps1 > out.txt 2>&1; c=$?; echo "== $1: exit $c"; grep -E "ASSERT|failed" out.txt | grep -E "undo|FAIL|failed"; }
+          run "the change"; [ $c = 0 ] || { bad=1; tail -40 out.txt; }
+          git checkout -q a405bce9c9c2bed0863566d17da6b2701e02e6ef -- engine/windows/steps/45-Install-JulesLocal.ps1
+          run "step 45 as on main"; grep -q "^ASSERT FAIL  undo, deny: with .* running uv removes nothing" out.txt || bad=1
+          git checkout -q HEAD -- engine/windows/steps/45-Install-JulesLocal.ps1; git checkout -q a405bce9c9c2bed0863566d17da6b2701e02e6ef -- engine/windows/steps/20-Install-Toolchain.ps1
+          run "step 20 as on main"; grep -q "^ASSERT FAIL  undo, deny: uv stays while" out.txt && grep -q "^ASSERT FAIL  undo, permit: the list names both" out.txt || bad=1
+          exit $bad
