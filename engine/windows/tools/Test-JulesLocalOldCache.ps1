@@ -173,6 +173,7 @@ Assert ((Py show $new) -eq 'ok 53 500' -and (Get-Beside $new) -eq 'jules-local.s
 Assert ((Py held $new) -eq '53 53.0' -and $r.Out -match 'HINWEIS\s+noch nicht gesendet, aus der Zeit vor der Kopie: 53\. .*revive') "1. what waits is held in the copy, and the step says how many and how to release one ($(Py held $new))"
 $hint = [regex]::Match($r.Out, '& "([^"]+)" cache queue revive <Nummer>').Groups[1].Value
 Assert ($hint -and (Test-Path -LiteralPath $hint)) "1. the program it names is there, by its whole path: $hint"
+if (-not $hint) { $hint = Join-Path $ours 'jules.exe' }   # red above; what follows runs on
 Assert (-not @(Get-Calls).Count) "1. the platform got no call, although her configuration has a key ($(@(Get-Calls).Count): $((@(Get-Calls) | Select-Object -First 4) -join ', '))"
 Assert (-not @(Get-ChildItem -LiteralPath $temp -Force -Filter 'jules-setup*').Count) "1. nothing of the check is left in the temp folder ($(@(Get-ChildItem -LiteralPath $temp -Force -Filter 'jules-setup*' | ForEach-Object { $_.Name }) -join ', '))"
 $r = Invoke-Step45
@@ -277,7 +278,8 @@ finally {
     if (-not $stub.WaitForExit(5000)) { Stop-Process -Id $stub.Id -Force -ErrorAction SilentlyContinue }
 }
 Write-Host ''
-$want = 27   # with a new check this number changes: a check that broke off does not count as held
-if ($script:passes + $script:fails -ne $want) { $script:fails++; Write-Host "FAIL  this file has $want checks, and $($script:passes + $script:fails) of them ran" -ForegroundColor Red }
+$want = 29   # with a new check this number changes: a check that broke off does not count as held
+$ran = $script:passes + $script:fails
+if ($ran -ne $want) { $script:fails++; Write-Host "FAIL  this file has $want checks, and $ran of them ran" -ForegroundColor Red }
 Write-Host ("{0} passed, {1} failed; {2}, PowerShell {3}, {4} s" -f $script:passes, $script:fails, $which, $PSVersionTable.PSVersion, [math]::Round(((Get-Date) - $t0).TotalSeconds, 1))
 if ($script:fails) { exit 1 } else { exit 0 }
