@@ -228,6 +228,7 @@ func TestGateFaultsAreFound(t *testing.T) {
 		{"a machine taken out again", "integration.yml", "windows-latest]\n", "windows-latest]\n        exclude:\n          - os: macos-latest\n", "exclude leaves machines out"},
 		{"one machine for the whole list", "integration.yml", "runs-on: ${{ matrix.os }}", "runs-on: ubuntu-latest", "integration.yml has no line"},
 		{"the same in CI", "ci.yml", "runs-on: ${{ matrix.image || matrix.os }}", "runs-on: ubuntu-latest", "ci.yml has no line"},
+		{"one machine for the three real ones", "support-machine.yml", "runs-on: ${{ matrix.os }}", "runs-on: windows-2025", "support-machine.yml has no line"},
 		{"a job in another form", "release.yml", "\n  release:\n", "\n  extra: {runs-on: ubuntu-latest}\n\n  release:\n", "not a job"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -247,5 +248,11 @@ func TestGateFaultsAreFound(t *testing.T) {
 	files["release.yml"] = strings.Replace(files["release.yml"], needs, "    needs:\n      - ci\n      - integration\n      - support\n", 1)
 	if faults := gateFaults(files); len(faults) != 0 {
 		t.Errorf("needs as a list: faults %q; want none", faults)
+	}
+	// So is a comment that names the word.
+	files = gateFiles(t)
+	files["ci.yml"] = "# exclude nothing here\n" + files["ci.yml"]
+	if faults := systemFaults(files); len(faults) != 0 {
+		t.Errorf("exclude in a comment: faults %q; want none", faults)
 	}
 }
