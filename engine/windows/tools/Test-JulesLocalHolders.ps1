@@ -2,6 +2,8 @@
 # 01A2405EBCC3): uv deletes the tool's environment first, so a running program leaves the installed version broken.
 # Runs steps\45-Install-JulesLocal.ps1 for real in a folder of its own: a stand-in uv logs every call and "installs" by
 # copying a program that answers the new version; the holders are real running programs. Nothing outside -Root changes.
+# The same for -Uninstall: step 45 does not call `uv tool uninstall` while one runs, and step 20 keeps uv until jules-local
+# is gone, so that the same two steps take both once that program has ended.
 # CI runs it on windows-latest in both editions:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File engine\windows\tools\Test-JulesLocalHolders.ps1
 #   pwsh       -NoProfile -File engine\windows\tools\Test-JulesLocalHolders.ps1
@@ -31,8 +33,9 @@ foreach ($v in @(@($old, '1.0.0'), @($new, '9.9.9'))) {
     Copy-Item -LiteralPath (Join-Path $v[0] 'jules.exe') -Destination (Join-Path $v[0] 'jules-local-mcp.exe')
 }
 $uvLog = Join-Path $Root 'uv.txt'
-[IO.File]::WriteAllText((Join-Path $fake 'uv.cmd'), "@echo off`r`necho %*>>`"$uvLog`"`r`nif `"%2`"==`"dir`" echo $tools`r`nif `"%2`"==`"install`" copy /y `"$new\*.exe`" `"$bin`" >nul`r`nexit /b 0`r`n", (New-Object Text.ASCIIEncoding))
-[IO.File]::WriteAllText((Join-Path $fake 'winget.cmd'), "@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+[IO.File]::WriteAllText((Join-Path $fake 'uv.cmd'), "@echo off`r`necho %*>>`"$uvLog`"`r`nif `"%2`"==`"dir`" echo $tools`r`nif `"%2`"==`"install`" copy /y `"$new\*.exe`" `"$bin`" >nul`r`nif `"%2`"==`"uninstall`" del /q `"$bin\*.exe`"`r`nexit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+$wingetLog = Join-Path $Root 'winget.txt'
+[IO.File]::WriteAllText((Join-Path $fake 'winget.cmd'), "@echo %*>>`"$wingetLog`"`r`n@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
 $whl = Join-Path $vendor 'jules_local-9.9.9-py3-none-any.whl'; $con = Join-Path $vendor 'constraints.txt'
 Write-Text $whl 'stand-in wheel'; Write-Text $con 'x==1'
 Write-Text (Join-Path $vendor 'manifest.json') ([ordered]@{ package = 'jules-local'; version = '9.9.9'; commit = ('b' * 40); wheel = (Split-Path $whl -Leaf); wheelSha256 = (Get-Sha $whl); constraints = 'constraints.txt'; constraintsSha256 = (Get-Sha $con); python = '3.12' } | ConvertTo-Json)
@@ -46,7 +49,7 @@ Write-Text $client @"
 }
 "@ $true
 
-function Reset-Install { Copy-Item -Path (Join-Path $old '*.exe') -Destination $bin -Force; Copy-Item -LiteralPath (Join-Path $old 'jules.exe') -Destination (Join-Path $envDir 'python.exe') -Force }
+function Reset-Install { New-Item -ItemType Directory -Force -Path $bin | Out-Null; Copy-Item -Path (Join-Path $old '*.exe') -Destination $bin -Force; Copy-Item -LiteralPath (Join-Path $old 'jules.exe') -Destination (Join-Path $envDir 'python.exe') -Force }
 function Invoke-Step45 {
     Remove-Item -LiteralPath $uvLog, (Join-Path $Root 'state.json') -Force -ErrorAction SilentlyContinue
     $saved = @{ Path = $env:Path; State = $env:JULES_SETUP_STATE; Exclude = $env:JULES_SETUP_PATH_EXCLUDE }; $ErrorActionPreference = 'Continue'
@@ -83,6 +86,46 @@ function Invoke-Step45 {
         # permit: the same install once that program ended
         $r = Invoke-Step45
         Assert ($r.Installs -eq 1 -and $r.Installed -eq 1 -and $r.Miss.Count -eq 0 -and $r.Recorded -and $r.Version -eq 'jules-local 9.9.9') "permit: with $name ended the same step installs (installs $($r.Installs), $($r.Version))"
+    }
+    # -Uninstall, steps 45 and 20 as the undo runs them: with a program of jules-local running, and again once it ended
+    function Invoke-Undo([string]$Script, [string[]]$More = @()) {
+        Remove-Item -LiteralPath $uvLog, $wingetLog -Force -ErrorAction SilentlyContinue
+        $saved = @{ Path = $env:Path; State = $env:JULES_SETUP_STATE }; $ErrorActionPreference = 'Continue'
+        try {
+            $env:Path = "$fake;$env:Path"; $env:JULES_SETUP_STATE = $stateFile
+            $o = & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $engine "steps\$Script") -Client $client -Report json -Uninstall @More 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally { $env:Path = $saved.Path; $env:JULES_SETUP_STATE = $saved.State }
+        $log = { param($p) if (Test-Path -LiteralPath $p) { [IO.File]::ReadAllLines($p) } }
+        $s = [IO.File]::ReadAllText($stateFile) | ConvertFrom-Json
+        [pscustomobject]@{ Code = $code; Out = $o; Uv = @(& $log $uvLog | Where-Object { $_ -like 'tool uninstall*' }).Count; Winget = @(& $log $wingetLog | Where-Object { $_ -match '^uninstall' }) -join '; '
+            Lines = @($o -split "`r?`n" | Where-Object { $_ -like '##JS *' } | ForEach-Object { $_.Substring(5) | ConvertFrom-Json }); Recorded = [bool]$s.julesLocal; Programs = @($s.toolchainInstalled | Where-Object { $_ }) -join ', ' }
+    }
+    $stateFile = Join-Path $Root 'undo-state.json'
+    $places = @('-VendorDir', $vendor, '-BinDir', $bin, '-ToolDir', $tools, '-ConfigPath', (Join-Path $Root 'config.toml'), '-VaultParent', $home2)
+    foreach ($h in @((Join-Path $bin 'jules-local-mcp.exe'), (Join-Path $envDir 'python.exe'))) {
+        Reset-Install; $name = Split-Path $h -Leaf
+        Write-Text $stateFile ([ordered]@{ version = 1; julesLocal = [ordered]@{ version = '1.0.0'; commit = ('a' * 40); binDir = $bin; toolDir = $tools; installed = '2026-12-01' }; toolchainInstalled = @('astral-sh.uv', 'GitHub.cli') } | ConvertTo-Json -Depth 5)
+        $holder = Start-Process -FilePath $h -ArgumentList 'hold' -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds 500
+        Assert (-not $holder.HasExited) "undo, control: $name runs"
+        $r = Invoke-Undo '45-Install-JulesLocal.ps1' (@('-WhatIf') + $places)
+        Assert ($r.Code -eq 0 -and $r.Uv -eq 0 -and @($r.Lines | Where-Object { $_.kind -eq 'plan' -and $_.id -eq 'jules-local' }).Count -eq 1) "undo, permit: the list names jules-local while $name runs (exit $($r.Code))"
+        $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places; $miss = @($r.Lines | Where-Object { $_.kind -eq 'miss' })
+        Assert ($r.Code -eq 1 -and $r.Uv -eq 0 -and $r.Recorded -and "$(& (Join-Path $bin 'jules.exe') --version)" -eq 'jules-local 1.0.0') "undo, deny: with $name running uv removes nothing, the installed version still answers (exit $($r.Code), uninstalls $($r.Uv), recorded $($r.Recorded))"
+        Assert ($miss.Count -eq 1 -and $miss[0].id -eq 'jules-local' -and $miss[0].text_key -eq 'engine.45.laeuft_noch' -and $miss[0].text -like "*$name (PID $($holder.Id))*") "undo, deny: the line names $name and its process, and the window has its text ($($miss.Count): $($miss | ForEach-Object { $_.text }))"
+        $r = Invoke-Undo '20-Install-Toolchain.ps1' @('-WhatIf')
+        $rows = @($r.Lines | Where-Object { $_.kind -eq 'plan' } | ForEach-Object { $_.id }) -join ', '
+        Assert ($r.Code -eq 0 -and $rows -eq 'gh, uv' -and -not $r.Winget) "undo, permit: the list names both programs as the window knows them, uv too, which a good run takes away (exit $($r.Code), $rows)"
+        $r = Invoke-Undo '20-Install-Toolchain.ps1'
+        Assert ($r.Code -eq 0 -and $r.Winget -notmatch 'astral-sh\.uv' -and $r.Winget -match 'GitHub\.cli' -and $r.Programs -eq 'astral-sh.uv') "undo, deny: uv stays while jules-local is there, another program goes (exit $($r.Code), winget: $($r.Winget), recorded: $($r.Programs))"
+        Stop-Process -Id $holder.Id -Force; $holder.WaitForExit(); $holder = $null
+        Start-Sleep -Milliseconds 500
+        $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places
+        Assert ($r.Code -eq 0 -and $r.Uv -eq 1 -and -not $r.Recorded) "undo, permit: with $name ended the same step takes jules-local away (exit $($r.Code), uninstalls $($r.Uv), recorded $($r.Recorded))"
+        $r = Invoke-Undo '20-Install-Toolchain.ps1'
+        Assert ($r.Code -eq 0 -and $r.Winget -match 'astral-sh\.uv' -and -not $r.Programs) "undo, permit: and then uv goes (exit $($r.Code), winget: $($r.Winget), recorded: $($r.Programs))"
     }
     # permit: a program that merely cannot be written is not a running one; one that is only being read is not either
     Reset-Install

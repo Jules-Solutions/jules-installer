@@ -122,6 +122,9 @@ type State struct {
 	UndoKept bool
 	// UndoFailed: what an undo that is done in part has left.
 	UndoFailed []UndoPart
+	// UndoAgain: something stood in the way of a step that needs her programs, so those stay too, and the next undo takes the
+	// rest.
+	UndoAgain bool
 	// SupportThere: support access is on her PC, whole or in part, whatever she chose in this run (page 5 on).
 	SupportThere bool
 }

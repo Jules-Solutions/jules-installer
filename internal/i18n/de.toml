@@ -1375,6 +1375,11 @@ sie = "Alles, was dieses Programm eingerichtet hat, ist rückgängig gemacht. Ih
 du = "Nicht alles liess sich rückgängig machen. Geblieben ist: {liste}. Der Rest ist rückgängig gemacht. Ruf Jules an."
 sie = "Nicht alles liess sich rückgängig machen. Geblieben ist: {liste}. Der Rest ist rückgängig gemacht. Rufen Sie Jules an."
 
+# The same, when the next try takes the rest: her programs stay until then.
+[rueckgaengig.nochmals]
+du = "Noch ist nicht alles rückgängig gemacht. Geblieben ist: {liste}. Schliess Claude Code und klick nochmals auf «Rückgängig machen». Geht es wieder nicht, ruf Jules an."
+sie = "Noch ist nicht alles rückgängig gemacht. Geblieben ist: {liste}. Schliessen Sie Claude Code und klicken Sie nochmals auf «Rückgängig machen». Geht es wieder nicht, rufen Sie Jules an."
+
 # In that list, for a part that has no name of its own.
 [rueckgaengig.schritt]
 du = "Schritt {nummer}"

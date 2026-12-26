@@ -7,7 +7,7 @@
 # planned and named, and wait for the one admin prompt. -Scope Machine runs only in the elevated phase, with
 # -TargetUserSid and -TargetProfile: it installs those machine-wide packages and nothing that belongs in her profile.
 # Records every package it installed in setup-state.json of its scope; -Uninstall removes exactly those, newest first,
-# and never a package that was there before.
+# and never a package that was there before; uv stays as long as the record names jules-local, which only uv takes away.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File steps\20-Install-Toolchain.ps1 [-Report json] [-Scope User|Machine -TargetUserSid <sid> -TargetProfile <dir>] [-WhatIf] [-Only git,claude] [-Skip tailscale] [-Uninstall]
 
@@ -58,10 +58,12 @@ if ($Uninstall) {
     foreach ($id in $newestFirst) {
         # every chosen package, either scope: a record of jules-setup v1 lists machine packages in its own
         # record, and they stay undoable from it (contracts.md section 5)
-        if (-not ($chosen | Where-Object { $_.Id -eq $id })) { $keep += $id; continue }
-        if (-not $PSCmdlet.ShouldProcess($id, 'winget uninstall')) { Add-Report 'PLAN' "$id deinstallieren" -Id $id -TextKey 'engine.20.deinstallieren' -Values @{ id = $id }; $keep += $id; continue }
+        $pkg = $chosen | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+        if (-not $pkg) { $keep += $id; continue }
+        if (-not $PSCmdlet.ShouldProcess($id, 'winget uninstall')) { Add-Report 'PLAN' "$id deinstallieren" -Id $pkg.Name -TextKey 'engine.20.deinstallieren' -Values @{ id = $id }; $keep += $id; continue }
+        if ($pkg.Name -eq 'uv' -and (Get-StateValue $state 'julesLocal')) { Add-Report 'NOTE' "$id bleibt, solange jules-local da ist (Schritt 45 -Uninstall braucht es)" -Id $pkg.Name; $keep += $id; continue }
         $r = Uninstall-ToolchainPackage $id $wg.Source
-        if ($r.Code -eq 0) { Add-Report 'OK' "$id deinstalliert" -Kind 'change' -Id $id -TextKey 'engine.20.deinstalliert' -Values @{ id = $id } } else { Add-Report 'MISS' "$id nicht deinstalliert, Code $($r.Code): $($r.Last)" -Id $id -TextKey 'engine.20.nicht_deinstalliert' -Values @{ id = $id; code = $r.Code }; $keep += $id }
+        if ($r.Code -eq 0) { Add-Report 'OK' "$id deinstalliert" -Kind 'change' -Id $pkg.Name -TextKey 'engine.20.deinstalliert' -Values @{ id = $id } } else { Add-Report 'MISS' "$id nicht deinstalliert, Code $($r.Code): $($r.Last)" -Id $pkg.Name -TextKey 'engine.20.nicht_deinstalliert' -Values @{ id = $id; code = $r.Code }; $keep += $id }
     }
     if (-not $WhatIfPreference) { Set-StateValue $state 'toolchainInstalled' @($installed | Where-Object { $keep -contains $_ }); Save-SetupState $state }
     Write-Summary 'Programme: Zusammenfassung' $start

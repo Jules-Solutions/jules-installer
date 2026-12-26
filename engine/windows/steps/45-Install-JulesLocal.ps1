@@ -27,7 +27,7 @@
 # entry in .mcp.json and the entries step 50 merged into .claude\settings.json (the file comes back as it was when it
 # is unchanged since; JS-MCP and every other entry stay); the configuration file only when this step wrote it and it
 # is unchanged since; the copy of the old cache file after jules-local, and only while it is still that copy and the old one is there; uv tool
-# uninstall jules-local, only when this step installed it, then its bin folder when empty;
+# uninstall jules-local, only when this step installed it and none of its programs runs, then its bin folder when empty;
 # glow only when this step installed it; every folder -Channel unpacked a download into (named in the state).
 # -VendorDir, -BinDir, -ToolDir, -VaultParent and -ConfigPath point the step at test folders (UV_TOOL_DIR for -ToolDir).
 #
@@ -89,6 +89,10 @@ if ($Uninstall) {
         $uv = Get-Command uv -ErrorAction SilentlyContinue
         if (-not $uv) { Add-MissingToolReport 'uv' 'jules-local entfernen (uv tool uninstall)' }
         elseif (-not $PSCmdlet.ShouldProcess('jules-local', 'uv tool uninstall jules-local')) { Add-Report 'PLAN' "jules-local entfernen: uv tool uninstall jules-local ($($layout.BinDir))" -Id 'jules-local' }
+        elseif (($held = @(Get-JulesLocalHolders $layout $uv.Source)).Count) {
+            # before uv, which would stop half way at a program that runs
+            Add-Report 'MISS' "jules-local läuft gerade ($($held -join ', ')): nicht entfernt. Claude Code schliessen, dann nochmals." -Id 'jules-local' -TextKey 'engine.45.laeuft_noch'
+        }
         else {
             $r = Invoke-WithUvToolEnv $layout { Invoke-Native $uv.Source @('tool', 'uninstall', 'jules-local') 300 }
             if ($r.Code -ne 0 -and $r.Out -notmatch 'not installed') { Add-Report 'MISS' "uv tool uninstall jules-local fehlgeschlagen (Code $($r.Code)): $((($r.Out -split "`r?`n") | Select-Object -Last 2) -join ' / ')" }
