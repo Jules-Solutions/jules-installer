@@ -161,10 +161,17 @@ func gateFiles(t *testing.T) map[string]string {
 // that asks for them: a release is built for all of them, and one left out is
 // missed by nobody.
 var systems = map[string][]string{
-	"ci.yml":              {"os: [ubuntu-latest, macos-latest, windows-latest]", "runs-on: ${{ matrix.image || matrix.os }}"},
+	"ci.yml":              {"os: [ubuntu-latest, macos-latest, windows-latest]", "runs-on: ${{ matrix.image || matrix.os }}", macImage},
 	"integration.yml":     {"os: [ubuntu-latest, macos-latest, windows-latest]", "runs-on: ${{ matrix.os }}"},
 	"support-machine.yml": {"runs-on: ${{ matrix.os }}", "- { os: windows-2022, openssh: none }", "- { os: windows-2025, openssh: unused }", "- { os: windows-2025, openssh: own }"},
 }
+
+// macImage is the one line that gives a job another machine than its name says:
+// GitHub has Intel Macs for every run, arm64 ones not (ci.yml says more).
+const macImage = "image: macos-26-intel"
+
+// anotherImage is a line that names a machine in that way.
+var anotherImage = regexp.MustCompile(`\bimage["']?\s*:`)
 
 // leftOut takes machines out of a list again, in whatever form: none of these
 // files needs it.
@@ -185,6 +192,9 @@ func systemFaults(files map[string]string) (faults []string) {
 		for i, l := range split(files[f]) {
 			if !comment(l) && leftOut.MatchString(l) {
 				faults = append(faults, fmt.Sprintf("%s:%d: exclude leaves machines out", f, i+1))
+			}
+			if anotherImage.MatchString(l) && strings.TrimSpace(l) != macImage {
+				faults = append(faults, fmt.Sprintf("%s:%d: a job runs on another machine than its name says", f, i+1))
 			}
 		}
 	}
@@ -228,6 +238,9 @@ func TestGateFaultsAreFound(t *testing.T) {
 		{"a machine taken out again", "integration.yml", "windows-latest]\n", "windows-latest]\n        exclude:\n          - os: macos-latest\n", "exclude leaves machines out"},
 		{"one machine for the whole list", "integration.yml", "runs-on: ${{ matrix.os }}", "runs-on: ubuntu-latest", "integration.yml has no line"},
 		{"the same in CI", "ci.yml", "runs-on: ${{ matrix.image || matrix.os }}", "runs-on: ubuntu-latest", "ci.yml has no line"},
+		{"Linux under the name of the Mac", "ci.yml", "image: macos-26-intel", "image: ubuntu-latest", "another machine than its name says"},
+		{"no machine for the name of the Mac", "ci.yml", "            image: macos-26-intel\n", "", "ci.yml has no line"},
+		{"Linux under the name of Windows, in braces", "ci.yml", "            image: macos-26-intel\n", "            image: macos-26-intel\n          - { os: windows-latest, image: ubuntu-latest }\n", "another machine than its name says"},
 		{"one machine for the three real ones", "support-machine.yml", "runs-on: ${{ matrix.os }}", "runs-on: windows-2025", "support-machine.yml has no line"},
 		{"a job in another form", "release.yml", "\n  release:\n", "\n  extra: {runs-on: ubuntu-latest}\n\n  release:\n", "not a job"},
 	} {

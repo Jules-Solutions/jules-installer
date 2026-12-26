@@ -136,8 +136,8 @@ func read[T any](busy *atomic.Bool, d time.Duration, f func() (T, error)) (T, er
 	}
 	ch := make(chan result, 1)
 	go func() {
-		defer busy.Store(false)
 		v, err := f()
+		busy.Store(false) // before the answer: whoever has it may ask again at once
 		ch <- result{v, err}
 	}()
 	t := time.NewTimer(d)

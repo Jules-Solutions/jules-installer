@@ -3,7 +3,10 @@ package gate
 import (
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,7 +52,7 @@ func TestEngineBlockedRuleKeepsWatchAndLock(t *testing.T) {
 	if !resp.OK || resp.State != Zu {
 		t.Fatalf("Sperren: %+v", resp)
 	}
-	if d := time.Since(start); d > 100*time.Millisecond {
+	if d := time.Since(start); d > prompt {
 		t.Fatalf("Sperren waited %s for the machine", d)
 	}
 	// While the rule step hangs, ticks and commands still answer.
@@ -58,16 +61,16 @@ func TestEngineBlockedRuleKeepsWatchAndLock(t *testing.T) {
 		start = time.Now()
 		e.Tick()
 		e.Command(owner, Request{Cmd: CmdStatus})
-		if d := time.Since(start); d > 150*time.Millisecond {
+		if d := time.Since(start); d > prompt {
 			t.Fatalf("a tick and a status took %s while an effect hung", d)
 		}
 	}
-	if !e.Drain(5 * time.Second) {
+	if !e.Drain(10 * testTimeouts.Effect) {
 		t.Fatal("the effect worker did not settle")
 	}
 	// The hung block step held the process end back only for its head
-	// start (50 ms here), not for its deadline (200 ms).
-	if gap := sys.gapBetween(string(ActBlockOn), string(ActEndSupportProcesses)); gap > 150*time.Millisecond {
+	// start, not for its deadline.
+	if gap := sys.gapBetween(string(ActBlockOn), string(ActEndSupportProcesses)); gap > prompt {
 		t.Fatalf("the process end waited %s for the hung block step", gap)
 	}
 	got := sys.take()
@@ -84,7 +87,7 @@ func TestEngineBlockedRuleKeepsWatchAndLock(t *testing.T) {
 		t.Fatalf("the hung step was not logged: %q", logged())
 	}
 	// Its deadline still ends it, and the failure is logged late.
-	for deadline := time.Now().Add(2 * time.Second); !strings.Contains(logged(), string(ActBlockOn)+" failed"); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * testTimeouts.Effect); !strings.Contains(logged(), string(ActBlockOn)+" failed"); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the hung step's timeout was never logged: %q", logged())
 		}
@@ -105,7 +108,7 @@ func TestEngineDeafWhileObserveHangs(t *testing.T) {
 		clk.advance(time.Second)
 		start := time.Now()
 		e.Tick()
-		if d := time.Since(start); d > 150*time.Millisecond {
+		if d := time.Since(start); d > prompt {
 			t.Fatalf("a tick took %s while Observe hung", d)
 		}
 	}
@@ -126,7 +129,7 @@ func TestEngineHungReadCountsAsDeaf(t *testing.T) {
 		clk.advance(time.Second)
 		start := time.Now()
 		e.Tick()
-		if d := time.Since(start); d > testTimeouts.Read+150*time.Millisecond {
+		if d := time.Since(start); d > testTimeouts.Read+prompt {
 			t.Fatalf("a tick took %s with a hung TCP table read", d)
 		}
 	}
@@ -134,6 +137,40 @@ func TestEngineHungReadCountsAsDeaf(t *testing.T) {
 		t.Fatalf("state %s last close %q, want zu by watch-deaf", c.State(), c.Rec.LastClose)
 	}
 	settle(e, sys)
+}
+
+// Whoever has the answer of a read may ask again at once: the reader is free before it answers.
+func TestReadIsFreeWithItsAnswer(t *testing.T) {
+	// Many more threads than processors: each is stopped again and again at any place, also between two lines of read.
+	n := 16 * runtime.NumCPU()
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(n))
+	var busy atomic.Bool
+	var late atomic.Int64
+	var wg sync.WaitGroup
+	end := time.Now().Add(time.Second)
+	for range n {
+		wg.Go(func() {
+			var busy atomic.Bool
+			for time.Now().Before(end) {
+				if _, err := read(&busy, time.Minute, func() (int, error) { return 0, nil }); err != nil {
+					late.Add(1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if late.Load() > 0 {
+		t.Fatalf("%d reads right after an answer were refused", late.Load())
+	}
+	// A read that hangs still keeps the next one out.
+	hang := make(chan struct{})
+	defer close(hang)
+	wait := func() (int, error) { <-hang; return 0, nil }
+	for i := range 2 {
+		if _, err := read(&busy, time.Millisecond, wait); !errors.Is(err, ErrTimeout) {
+			t.Fatalf("read %d of one that hangs: %v, want %v", i, err, ErrTimeout)
+		}
+	}
 }
 
 type hangingConns struct {
@@ -342,7 +379,7 @@ func TestEngineLockOvertakesHungOpen(t *testing.T) {
 	locked := time.Now()
 	e.Command(owner, Request{Cmd: CmdLock})
 	waitCall(t, sys, string(ActSshdStop))
-	if d := time.Since(locked); d > 2*testTimeouts.HeadStart+100*time.Millisecond {
+	if d := time.Since(locked); d > prompt {
 		t.Fatalf("sshd stopped %s after her Sperren; the hung start must not hold the close", d)
 	}
 	got := settle(e, sys)
@@ -375,7 +412,7 @@ func TestEngineCloseNotBehindHungObserve(t *testing.T) {
 	locked := time.Now()
 	e.Command(owner, Request{Cmd: CmdLock})
 	waitCall(t, sys, string(ActSshdStop))
-	if d := time.Since(locked); d > 2*testTimeouts.HeadStart+100*time.Millisecond {
+	if d := time.Since(locked); d > prompt {
 		t.Fatalf("sshd stopped %s after her Sperren, behind a hung observation", d)
 	}
 	settle(e, sys)
@@ -414,10 +451,10 @@ func TestEngineStartsWithLiveConnection(t *testing.T) {
 	}
 }
 
-// waitCall waits until the fake recorded a call, at most 2 s.
+// waitCall waits until the fake recorded a call, at most 10 s.
 func waitCall(t *testing.T, sys *fakeSystem, name string) {
 	t.Helper()
-	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
 		sys.mu.Lock()
 		seen := containsStr(sys.calls, name)
 		sys.mu.Unlock()

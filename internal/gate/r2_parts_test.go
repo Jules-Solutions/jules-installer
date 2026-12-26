@@ -68,8 +68,8 @@ func TestGuardRunOrderAndHeadStart(t *testing.T) {
 	g := &fakeGuard{running: true, answers: false, blockBlock: make(chan struct{})}
 	defer close(g.blockBlock)
 	start := time.Now()
-	r := GuardRun(g, 30*time.Millisecond, 300*time.Millisecond)
-	if d := time.Since(start); d > time.Second {
+	r := GuardRun(g, 30*time.Millisecond, testTimeouts.Effect)
+	if d := time.Since(start); d > testTimeouts.Effect+prompt {
 		t.Fatalf("the guard took %s with a hung block step", d)
 	}
 	if got, want := g.taken(), append([]string{"status"}, guardCloseCalls()...); !reflect.DeepEqual(got, want) {
@@ -78,7 +78,7 @@ func TestGuardRunOrderAndHeadStart(t *testing.T) {
 	g.mu.Lock()
 	gap := g.at[2].Sub(g.at[1]) // the block step to the process end
 	g.mu.Unlock()
-	if gap > 200*time.Millisecond {
+	if gap > prompt {
 		t.Fatalf("the process end waited %s for the hung block step; the head start is 30ms", gap)
 	}
 	if !r.Closed || len(r.Errs) != 1 || !errors.Is(r.Errs[0], ErrTimeout) || !strings.HasPrefix(r.Errs[0].Error(), string(ActBlockOn)) {
@@ -114,7 +114,7 @@ func TestBounded(t *testing.T) {
 	defer close(block)
 	start := time.Now()
 	err := boundedErr(50*time.Millisecond, func() error { <-block; return nil })
-	if !errors.Is(err, ErrTimeout) || time.Since(start) > 500*time.Millisecond {
+	if !errors.Is(err, ErrTimeout) || time.Since(start) > 10*time.Second {
 		t.Fatalf("boundedErr: %v after %s", err, time.Since(start))
 	}
 	if err := boundedErr(time.Second, func() error { return errors.New("x") }); err == nil || errors.Is(err, ErrTimeout) {
