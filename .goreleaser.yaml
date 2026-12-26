@@ -73,6 +73,16 @@ archives:
       - jules-setup
       - jules-setup-windows
 
+  # Windows once more, without the zip: the file the download page gives her, started with one double-click. The page
+  # asks for Jules-Solutions-Installer.exe, the same for every PC (Windows on ARM runs it too). The zips stay for the
+  # install scripts.
+  - id: program
+    formats:
+      - binary
+    name_template: 'Jules-Solutions-Installer{{ if ne .Arch "amd64" }}-{{ .Arch }}{{ end }}'
+    ids:
+      - jules-setup-windows
+
 checksum:
   name_template: "checksums.txt"
 
