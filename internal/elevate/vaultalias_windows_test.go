@@ -138,6 +138,7 @@ func aliasPC(t *testing.T) (b *busy, c Context, link, vault string) {
 			t.Fatal(err)
 		}
 	}
+	setRights(t, filepath.Dir(vault), likeUsers) // rights of its own, as Windows gives a profile: what happens to the folder above does not reach it
 	c = Context{UsersRoot: users, ProfileDir: filepath.Dir(vault), Profiles: []string{filepath.Dir(vault)}}
 	return &busy{t: t, program: program, root: users, elsewhere: elsewhere}, c, filepath.Join(users, "altname", "a", "b", "Vault"), vault
 }
@@ -291,10 +292,13 @@ func TestHold(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{link, file, filepath.Join(b.root, "nothing"), os.Getenv("USERPROFILE")} {
+	setRights(t, file, likeUsers) // nothing but its being a file speaks against it
+	for p, why := range map[string]string{link: "is not a plain folder", file: "is not a plain folder", filepath.Join(b.root, "nothing"): "cannot find the file", os.Getenv("USERPROFILE"): "nothing is written there"} {
 		if release, err := (winAliasFS{}).Hold(p); err == nil {
 			release()
 			t.Errorf("%s is held", p)
+		} else if !strings.Contains(err.Error(), why) {
+			t.Errorf("%s: %v, want %q", p, err, why)
 		}
 	}
 }
