@@ -101,7 +101,10 @@ func (f *FertigStage) Enter(_ context.Context, u PageUpdater) (string, error) {
 	}
 	// What waits, and whether her Start-menu entry is there, come from the record and the PC: a start may come straight
 	// to this page, without the pages that know it.
-	there := f.Machine != nil && f.Setup.lookForSupport(u)
+	there := false
+	if f.Machine != nil {
+		there, _ = f.Setup.lookForSupport(u)
+	}
 	info.Open = partOpen(rec, there)
 	info.Help = there && rec.Stages[string(gui.PageFernwartung)] != StagePartial && f.Setup.helpEntry()
 	u.Update(func(st *gui.State) {
@@ -387,7 +390,7 @@ func (f *FertigStage) machineUndo(u PageUpdater) (elevate.Plan, []gui.EngineEven
 	if dataDir == nil {
 		dataDir = elevate.DefaultDataDir
 	}
-	there := f.Setup.lookForSupport(u)
+	there, _ := f.Setup.lookForSupport(u)
 	dir, err := dataDir()
 	if err != nil {
 		return machineUndoPlan(machineRecord{}, there), machineUndoRows(machineRecord{}, there), err

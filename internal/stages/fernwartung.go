@@ -157,7 +157,7 @@ func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error)
 	step("admin")
 	u.Phase(gui.PhaseRunning)
 	res, err := runElevated(ctx, s.Machine, elevate.Plan{*entry}, gui.PageFernwartung, u, s.Log)
-	there = s.Setup.lookForSupport(u)
+	there, _ = s.Setup.lookForSupport(u)
 	switch {
 	case errors.Is(err, elevate.ErrCancelled):
 		return notNow(supportLater, StageWaiting)
@@ -239,6 +239,8 @@ func (s *SupportStage) Act(ctx context.Context, action, _ string, u PageUpdater)
 	rec, err := s.Setup.record()
 	if err != nil {
 		s.Log.printf("fernwartung: the state record: %v", err)
+	} else if rec.Consent != nil {
+		choice = rec.Consent.Support // her window in the Start menu may have noted a removal since this page opened
 	}
 	u.Update(func(st *gui.State) {
 		st.Support.Step = "entfernen"

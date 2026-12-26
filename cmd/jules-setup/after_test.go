@@ -264,12 +264,17 @@ func TestEarlierRun(t *testing.T) {
 		}
 	}
 	// Her window in the Start menu noted a removal, however far page 9 had come. The start goes by it; once nothing is there
-	// any more it writes the same into the record, and the note goes. While something is there the note says it alone.
+	// any more it writes the same into the record, and the note goes. While something is there, or the PC does not answer,
+	// the note says it alone.
 	state := filepath.Join(local, "JulesSolutions", "setup-state.json")
 	note := filepath.Join(local, "JulesSolutions", "setup-state.support-removed.json")
 	for _, m := range []string{"", setupstate.StagePartial, setupstate.StageWaiting, setupstate.StageDone} {
-		for _, still := range []bool{true, false} {
-			there, lookErr = still, nil
+		for _, pc := range []struct {
+			there bool
+			err   error
+		}{{true, nil}, {false, nil}, {false, errors.New("access denied")}} {
+			there, lookErr = pc.there, pc.err
+			still := pc.there || pc.err != nil
 			record(d.Consent.Installer)
 			if _, err := setupstate.Update(state, func(r *setupstate.Record) error { r.Stages[string(gui.PageFernwartung)] = m; return nil }); err != nil {
 				t.Fatal(err)
@@ -291,7 +296,7 @@ func TestEarlierRun(t *testing.T) {
 				want = setupstate.SupportStanding
 			}
 			if e == nil || e.Support != setupstate.SupportNone || file.Consent.Support != want || (nerr == nil) != still || file.Stages[string(gui.PageFernwartung)] != m {
-				t.Errorf("a noted removal, there %v, page 9 %q: the start goes on with %+v, the record itself says %+v, a note is there %v", still, m, e, file, nerr == nil)
+				t.Errorf("a noted removal, there %+v, page 9 %q: the start goes on with %+v, the record itself says %+v, a note is there %v", pc, m, e, file, nerr == nil)
 			}
 		}
 	}

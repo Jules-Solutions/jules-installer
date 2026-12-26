@@ -405,7 +405,8 @@ func TestRemovalNotedByTheStartMenu(t *testing.T) {
 		}
 		return takeBack
 	}
-	// settled: the note is gone and the record says the same by itself, unless something of it is still on her PC.
+	// settled: the note is gone and the record says the same by itself, unless something of it is still on her PC, or the
+	// PC does not answer (there).
 	settled := func(page, name string, s *Setup, there, setUp bool) {
 		t.Helper()
 		path, err := s.statePath()
@@ -450,9 +451,13 @@ func TestRemovalNotedByTheStartMenu(t *testing.T) {
 			}
 		}, nothing, true, false},
 	} {
-		for _, there := range []bool{false, true} {
+		for _, pc := range []struct {
+			there bool
+			err   error
+		}{{false, nil}, {true, nil}, {false, errors.New("access denied")}} {
+			there, keeps := pc.there, pc.there || pc.err != nil
 			for _, mark := range []string{"", StagePartial, StageWaiting} {
-				look := func() (bool, error) { return there, nil }
+				look := func() (bool, error) { return pc.there, pc.err }
 				record := func(s *Setup) {
 					consented(t, s, gui.SupportOnRequest)
 					if err := s.setSupport(gui.SupportOnRequest, mark); err != nil {
@@ -472,9 +477,9 @@ func TestRemovalNotedByTheStartMenu(t *testing.T) {
 				if _, err := p.Enter(ctx(t), u); err != nil {
 					t.Fatal(err)
 				}
-				settled("5", c.name, p.Setup, there, c.setUp)
+				settled("5", c.name, p.Setup, keeps, c.setUp)
 				if len(m.runs()) != 1 || setsUp(m) != c.setUp {
-					t.Errorf("%s, there %v, page 9 %q: page 5 ran %+v; want one run, with the setup %v", c.name, there, mark, m.runs(), c.setUp)
+					t.Errorf("%s, there %+v, page 9 %q: page 5 ran %+v; want one run, with the setup %v", c.name, pc, mark, m.runs(), c.setUp)
 				}
 				if c.onPage {
 					continue
@@ -486,7 +491,7 @@ func TestRemovalNotedByTheStartMenu(t *testing.T) {
 				if err := (&Driver{Support: s, Setup: s.Setup}).enterStage(ctx(t), gui.PageFernwartung, s, u); err != nil {
 					t.Fatal(err)
 				}
-				settled("9", c.name, s.Setup, there, c.setUp)
+				settled("9", c.name, s.Setup, keeps, c.setUp)
 				if !c.setUp && there { // the page offers to remove what is left, and then the record says it itself
 					s.Setup.SupportThere = func() (bool, error) { return false, nil }
 					was := u.st.Support.Step
@@ -504,8 +509,43 @@ func TestRemovalNotedByTheStartMenu(t *testing.T) {
 					step = "nicht_gewaehlt"
 				}
 				if setsUp(m) != c.setUp || u.st.Support.Step != step {
-					t.Errorf("%s, there %v, page 9 %q: page 9 ran %+v and says %q; want the setup %v and %q", c.name, there, mark, m.runs(), u.st.Support.Step, c.setUp, step)
+					t.Errorf("%s, there %+v, page 9 %q: page 9 ran %+v and says %q; want the setup %v and %q", c.name, pc, mark, m.runs(), u.st.Support.Step, c.setUp, step)
 				}
+			}
+		}
+	}
+}
+
+// She removed support access in the Start menu while page 9 stood open, and page 9 still offers its own removal. She says
+// no to that one, or another run is at work: nothing ran here, and her window's removal still counts.
+func TestRemovalDeclinedAfterTheStartMenu(t *testing.T) {
+	for _, no := range []error{elevate.ErrCancelled, elevate.ErrRunning} {
+		for _, noted := range []bool{true, false} {
+			s, u, _ := supportStage(t, &fakeElevated{answer: answerWith(no)})
+			s.Setup.SupportThere = func() (bool, error) { return !noted, nil }
+			consented(t, s.Setup, gui.SupportOnRequest)
+			if err := s.Setup.setSupport(gui.SupportOnRequest, StageWaiting); err != nil {
+				t.Fatal(err)
+			}
+			u.st.Consent.Support, u.st.SupportThere, u.st.Support.Step = gui.SupportOnRequest, true, supportEarlier
+			want := gui.SupportOnRequest
+			if noted {
+				path, err := s.Setup.statePath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := setupstate.NoteRemoval(path, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				want = gui.SupportNone
+			}
+			if _, err := s.Act(ctx(t), gui.ActEntfernen, "", u); err != nil {
+				t.Fatal(err)
+			}
+			rec := recordOf(t, s.Setup)
+			if got := rec.Stages[string(gui.PageFernwartung)]; rec.Consent.Support != want || u.st.Consent.Support != want || got != StageWaiting || u.st.Support.Step != supportEarlier {
+				t.Errorf("%v, removed in the Start menu before %v: the record says %q, the page %q, mark %q, step %q; want %q, mark and step as they were", no, noted,
+					rec.Consent.Support, u.st.Consent.Support, got, u.st.Support.Step, want)
 			}
 		}
 	}

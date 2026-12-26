@@ -209,8 +209,15 @@ func Update(path string, f func(r *Record) error) (Result, error) {
 	if err := writeAtomic(path, out); err != nil {
 		return res, err
 	}
-	if r.Consent == nil || r.Consent.Support == SupportNone || !removedSince(path, r.Consent) {
-		_ = os.Remove(removalPath(path)) // the record says so itself, or the note is about a consent that is gone or older
+	// The note goes once the record says so itself, or when it is about a consent that is gone or older. Where there was
+	// none, nothing goes: her window may write one right now.
+	old := r.Consent == nil || r.Consent.Support == SupportNone
+	if !old {
+		noted, since := removedSince(path, r.Consent)
+		old = noted && !since
+	}
+	if old {
+		_ = removeFile(removalPath(path))
 	}
 	return res, nil
 }
@@ -251,8 +258,10 @@ func Read(path string) (Record, error) {
 			r.Undo = undoOf(m.raw)
 		}
 	}
-	if r.Consent != nil && r.Consent.Support != SupportNone && removedSince(path, r.Consent) {
-		r.Consent.Support, r.Removed = SupportNone, true
+	if r.Consent != nil && r.Consent.Support != SupportNone {
+		if _, since := removedSince(path, r.Consent); since {
+			r.Consent.Support, r.Removed = SupportNone, true
+		}
 	}
 	return r, nil
 }
@@ -374,10 +383,11 @@ func asideName(path string, now time.Time) string {
 	return base + ".unreadable-" + now.UTC().Format("20060102T150405Z") + ext
 }
 
-// Hooks for the tests: the rename, and the write of the bytes into the temp file.
+// Hooks for the tests: the rename, the write of the bytes into the temp file, and the removal of her window's note.
 var (
-	rename    = os.Rename
-	writeData = func(w io.Writer, b []byte) error { _, err := w.Write(b); return err }
+	rename     = os.Rename
+	writeData  = func(w io.Writer, b []byte) error { _, err := w.Write(b); return err }
+	removeFile = os.Remove
 )
 
 // writeAtomic writes data to a temp file in path's folder, then renames it over path. Until the rename the old file

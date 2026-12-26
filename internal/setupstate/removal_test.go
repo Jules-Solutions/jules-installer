@@ -101,6 +101,44 @@ func TestNoteRemoval(t *testing.T) {
 	}
 }
 
+// Her window may write its note at any moment, also between Update's look and its clean-up. So where Update found no note
+// it takes none away; an older one goes, and one that does not read.
+func TestUpdateTakesOnlyANoteItHasRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "setup-state.json")
+	yes := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	taken := 0
+	removeFile = func(p string) error { taken++; return os.Remove(p) }
+	t.Cleanup(func() { removeFile = os.Remove })
+	mark := func() {
+		t.Helper()
+		if _, err := Update(path, func(r *Record) error { r.Stages["claude"] = StageDone; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Update(path, func(r *Record) error { r.Consent = NewConsent(yes, "cafe01", SupportOnRequest, true); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	mark()
+	if taken != 0 {
+		t.Error("there was no note, and Update took one away: hers, if her window writes it just then")
+	}
+	for name, write := range map[string]func() error{
+		"an older one":           func() error { _, err := NoteRemoval(path, yes.Add(-time.Minute)); return err },
+		"one that does not read": func() error { return os.WriteFile(removalPath(path), []byte("{"), 0o644) },
+	} {
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+		mark()
+		if _, err := os.Stat(removalPath(path)); err == nil {
+			t.Errorf("%s is still there", name)
+		}
+	}
+	if taken != 2 {
+		t.Errorf("%d notes taken away, want 2", taken)
+	}
+}
+
 // Where nothing says that she chose support access, no file is made, and no folder.
 func TestNoteRemovalWithoutAConsent(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "JulesSolutions")

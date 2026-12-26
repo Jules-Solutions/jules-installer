@@ -64,20 +64,21 @@ func NoteRemoval(path string, t time.Time) (takeBack func() error, err error) {
 	}, nil
 }
 
-// removedSince: she removed support access after this consent. A note that does not read says nothing.
-func removedSince(path string, c *Consent) bool {
+// removedSince: there is a note (noted), and she removed support access after this consent (since). A note that does not
+// read says nothing.
+func removedSince(path string, c *Consent) (noted, since bool) {
 	b, err := os.ReadFile(removalPath(path))
 	if err != nil {
-		return false
+		return false, false
 	}
 	var n removal
 	if json.Unmarshal(b, &n) != nil {
-		return false
+		return true, false
 	}
 	at, err := time.Parse(time.RFC3339Nano, n.At)
 	if err != nil {
-		return false
+		return true, false
 	}
 	yes, err := c.Time()
-	return err == nil && at.After(yes)
+	return true, err == nil && at.After(yes)
 }
