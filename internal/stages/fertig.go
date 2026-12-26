@@ -103,7 +103,7 @@ func (f *FertigStage) Enter(_ context.Context, u PageUpdater) (string, error) {
 	// to this page, without the pages that know it.
 	there := f.Machine != nil && f.Setup.lookForSupport(u)
 	info.Open = partOpen(rec, there)
-	info.Help = there && rec.Stages[string(gui.PageFernwartung)] != StagePartial
+	info.Help = there && rec.Stages[string(gui.PageFernwartung)] != StagePartial && f.Setup.helpEntry()
 	u.Update(func(st *gui.State) {
 		st.Fertig = info
 		st.NoReport = f.Report == nil

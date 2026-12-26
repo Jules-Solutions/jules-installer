@@ -75,6 +75,9 @@ func (d *Driver) stage(page gui.PageID) Stage {
 //
 // Page 10 runs no step, and its mark says that it was reached once: it is never taken back to partial.
 func (d *Driver) enterStage(ctx context.Context, page gui.PageID, s Stage, u PageUpdater) error {
+	if page == gui.PageFernwartung {
+		d.Setup.heedRemoval(u) // it goes by the page's mark, which is partial from here on
+	}
 	if page != gui.PageFertig {
 		if err := d.Setup.Mark(page, StagePartial); err != nil {
 			return err

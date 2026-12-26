@@ -23,12 +23,14 @@ const (
 // versuchen» runs the setup again in an elevated run of its own.
 var ErrSupportFailed = errors.New("stages: the support setup did not finish")
 
-// ErrSupportBusy: «Fernwartung entfernen» while a removal runs.
-var ErrSupportBusy = errors.New("stages: the support removal runs already")
+// ErrSupportBusy: «Fernwartung entfernen» while the page's own stage or a removal runs.
+var ErrSupportBusy = errors.New("stages: page 9 is at work already")
 
 // SupportStage is page 9, «Fernwartung» (flow.md page 9): the machine part of support access, set up by t32's
 // support setup (internal/support) in page 5's elevated run, and the page's honest state of it:
 //
+//   - wartet: the page has not looked yet, because an earlier start's elevated run is still at work; the note says so,
+//     and there is nothing to click;
 //   - nicht_gewaehlt: she chose «nicht einrichten» on page 4, and nothing is there (done);
 //   - abgewaehlt: she chose «nicht einrichten», and an earlier run's support access is there: the page says so and
 //     offers to remove it (done);
@@ -47,15 +49,16 @@ var ErrSupportBusy = errors.New("stages: the support removal runs already")
 //
 // Page 5's run hands its outcome over in Outcome. Without one (a resumed run, or «Nochmals versuchen» here), the page
 // runs the setup in an elevated run of its own, with its own admin prompt. «Fernwartung entfernen» runs t32's
-// removal (support.RemoveStep), one more admin prompt, as the page says.
+// removal (support.RemoveStep), one more admin prompt, as the page says. The two never run beside each other: whichever
+// came second would decide what is on her PC.
 type SupportStage struct {
 	Machine Elevated        // nil: this program has no elevated phase (the page says support cannot be set up)
 	Outcome *MachineOutcome // page 5's run
 	// Available reports whether this build can set up support; nil: support.Available (the support key).
 	Available func() error
 	PC        func() string // the setup's pc argument; nil: step 00's record says (pcKind)
-	// Setup looks for support access on the PC, and marks the page done and her choice «nicht» once she removed it here,
-	// so no later start sets it up again.
+	// Setup looks for support access on the PC, and writes her choice «nicht» once she removes it here, so no later start
+	// sets it up again.
 	Setup *Setup
 	Log   Logf
 
@@ -65,10 +68,30 @@ type SupportStage struct {
 
 var _ Stage = (*SupportStage)(nil)
 
+// claim takes the page for its own stage or for a removal, one at a time.
+func (s *SupportStage) claim() (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.busy {
+		return nil, false
+	}
+	s.busy = true
+	return func() {
+		s.mu.Lock()
+		s.busy = false
+		s.mu.Unlock()
+	}, true
+}
+
 // Enter implements Stage.
 func (s *SupportStage) Enter(ctx context.Context, u PageUpdater) (string, error) {
+	release, ok := s.claim()
+	if !ok {
+		return "", ErrSupportBusy
+	}
+	defer release()
 	u.Update(func(st *gui.State) {
-		st.Support = gui.SupportStage{}
+		st.Support = gui.SupportStage{Step: supportWaits}
 		delete(st.Notes, gui.PageFernwartung)
 	})
 	var mode string
@@ -181,6 +204,9 @@ func (s *SupportStage) failed(u PageUpdater, there bool, err error) (string, err
 
 // Act implements Stage: «Fernwartung entfernen» runs t32's removal in an elevated run, one more admin prompt; «Später mit
 // Jules» goes on from a setup that failed. Its page keeps the mark partial, so a later start comes back to it.
+//
+// Closing her window does not end a removal. That she does not want support access any more is in the record before the
+// removal starts, so no start meanwhile or after it sets it up again; the mark stays partial until it has finished.
 func (s *SupportStage) Act(ctx context.Context, action, _ string, u PageUpdater) (bool, error) {
 	if action == gui.ActSpaeter {
 		failed := false
@@ -196,33 +222,46 @@ func (s *SupportStage) Act(ctx context.Context, action, _ string, u PageUpdater)
 	if s.Machine == nil {
 		return true, nil // nothing set up: the page offers no removal
 	}
-	s.mu.Lock()
-	if s.busy {
-		s.mu.Unlock()
+	release, ok := s.claim()
+	if !ok {
 		return true, ErrSupportBusy
 	}
-	s.busy = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.busy = false
-		s.mu.Unlock()
-	}()
-	var before string
-	u.Read(func(st *gui.State) { before = st.Support.Step })
+	defer release()
+	choose := func(choice, mark string) {
+		u.Update(func(st *gui.State) { st.Consent.Support = choice })
+		if err := s.Setup.setSupport(choice, mark); err != nil {
+			s.Log.printf("fernwartung: her choice: %v", err)
+		}
+	}
+	var before, choice string
+	u.Read(func(st *gui.State) { before, choice = st.Support.Step, st.Consent.Support })
+	rec, err := s.Setup.record()
+	if err != nil {
+		s.Log.printf("fernwartung: the state record: %v", err)
+	}
 	u.Update(func(st *gui.State) {
 		st.Support.Step = "entfernen"
 		delete(st.Notes, gui.PageFernwartung)
 	})
 	u.Phase(gui.PhaseRunning)
-	res, err := runElevated(ctx, s.Machine, elevate.Plan{{Step: support.RemoveStep, Args: map[string]string{}}}, gui.PageFernwartung, u, s.Log)
-	if errors.Is(err, elevate.ErrCancelled) {
+	choose(gui.SupportNone, StagePartial)
+	// asItWas: nothing ran, so the page and her choice are as they were.
+	asItWas := func(note i18n.Key) (bool, error) {
+		choose(choice, rec.Stages[string(gui.PageFernwartung)])
 		u.Update(func(st *gui.State) {
 			st.Support.Step = before
-			st.Notes[gui.PageFernwartung] = gui.T(noteSupportRemoveNo)
+			st.Notes[gui.PageFernwartung] = gui.T(note)
 		})
 		u.Phase(gui.PhaseDone)
 		return true, nil
+	}
+	res, err := runElevated(ctx, s.Machine, elevate.Plan{{Step: support.RemoveStep, Args: map[string]string{}}}, gui.PageFernwartung, u, s.Log)
+	switch {
+	case errors.Is(err, elevate.ErrCancelled):
+		return asItWas(noteSupportRemoveNo)
+	case errors.Is(err, elevate.ErrRunning):
+		s.Log.printf("fernwartung: removal: %v", err)
+		return asItWas(noteAdminBusy)
 	}
 	atBoot := false
 	if err == nil {
@@ -233,28 +272,8 @@ func (s *SupportStage) Act(ctx context.Context, action, _ string, u PageUpdater)
 		}
 		atBoot = support.FinishesAtBoot(r)
 	}
-	if errors.Is(err, elevate.ErrRunning) { // nothing ran: the page is as it was
-		s.Log.printf("fernwartung: removal: %v", err)
-		u.Update(func(st *gui.State) {
-			st.Support.Step = before
-			st.Notes[gui.PageFernwartung] = gui.T(noteAdminBusy)
-		})
-		u.Phase(gui.PhaseDone)
-		return true, nil
-	}
 	s.Setup.lookForSupport(u)
-	// She does not want it any more, whether the removal finished or not: no later start sets it up again.
-	if err := s.Setup.SupportDeclined(u); err != nil {
-		s.Log.printf("fernwartung: her choice: %v", err)
-	}
-	mark := StageDone
-	if err != nil {
-		mark = StagePartial // a later start comes back to this page and offers the removal again
-	}
-	if err := s.Setup.Mark(gui.PageFernwartung, mark); err != nil {
-		s.Log.printf("fernwartung: the page's mark: %v", err)
-	}
-	if err != nil {
+	if err != nil { // the mark stays partial: a later start comes back to this page and offers the removal again
 		s.Log.printf("fernwartung: removal: %v", err)
 		u.Update(func(st *gui.State) {
 			st.Support.Step = supportFailed
@@ -262,6 +281,9 @@ func (s *SupportStage) Act(ctx context.Context, action, _ string, u PageUpdater)
 		})
 		u.Phase(gui.PhaseDone)
 		return true, nil
+	}
+	if err := s.Setup.Mark(gui.PageFernwartung, StageDone); err != nil {
+		s.Log.printf("fernwartung: the page's mark: %v", err)
 	}
 	s.Log.printf("fernwartung: removed")
 	u.Update(func(st *gui.State) { st.Support.Step, st.Support.AtBoot = "entfernt", atBoot })

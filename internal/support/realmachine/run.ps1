@@ -105,18 +105,21 @@ function Get-Gate {
     if ($LASTEXITCODE -eq 0) { $a | ConvertFrom-Json } else { [pscustomobject]@{ state = 'no answer'; error = $a.Trim() } }
 }
 
-# What the program sees when she runs it, an ordinary user of this PC without an administrator's rights: whether support
-# access is there, and whether an elevated run is at work.
-function Get-Hers {
-    $out = Join-Path $hersDir 'sees.txt'
-    $p = Start-Process "$hersDir\realmachine.exe" -ArgumentList 'sees' -Credential $herLogin -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+# What the program answers when she runs it, an ordinary user of this PC without an administrator's rights. "sees": whether
+# support access is there and its Start-menu entry, and whether an elevated run is at work. "lock": what comes of opening
+# the lock of the elevated runs.
+function Get-Hers([string]$command) {
+    $out = Join-Path $hersDir "$command.txt"
+    $p = Start-Process "$hersDir\realmachine.exe" -ArgumentList $command -Credential $herLogin -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err"
     if ($p.ExitCode -ne 0) { throw "her program ended with $($p.ExitCode): $(Get-Content "$out.err" -Raw)" }
-    Get-Content $out -Raw | ConvertFrom-Json
+    (Get-Content $out -Raw).Trim()
 }
 
-function Check-Hers([string]$when, [bool]$there) {
-    $h = Get-Hers
-    Check "${when}: she sees that support access is $(if ($there) { 'there' } else { 'not there' }), and no run at work" ($h.there -eq $there -and -not $h.error -and -not $h.working) ($h | ConvertTo-Json -Compress)
+function Check-Hers([string]$when, [bool]$there, [bool]$entry = $there) {
+    $h = Get-Hers sees | ConvertFrom-Json
+    Check "${when}: she sees that support access is $(if ($there) { 'there' } else { 'not there' }), its Start-menu entry $(if ($entry) { 'too' } else { 'not' }), and no run at work" ($h.there -eq $there -and $h.entry -eq $entry -and -not $h.error -and -not $h.working) ($h | ConvertTo-Json -Compress)
+    $lock = "administrator: $(& $Exe lock), she: $(Get-Hers lock)"
+    Check "${when}: an administrator can open the lock of the elevated runs, and she is refused" ($lock -eq 'administrator: opened, she: refused') $lock
 }
 
 # Runs a script in her account, an ordinary one, and returns what it writes and its error. It goes there as a file: with
@@ -188,7 +191,7 @@ if ($OpenSSH -eq 'own') {
     Set-ItemProperty 'HKLM:\SOFTWARE\OpenSSH' DefaultShell "$env:SystemRoot\System32\cmd.exe"
     Set-AdminKey
 }
-$null = Get-Hers # Windows makes her profile at her first sign-in, so it belongs to what was there before
+$null = Get-Hers sees # Windows makes her profile at her first sign-in, so it belongs to what was there before
 $before = Get-State
 $before | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
 if (($before.capability -eq 'Installed') -ne ($OpenSSH -ne 'none') -or ($before.sshdConfig -ne 'none') -ne ($OpenSSH -eq 'own')) { throw "this machine is not a PC with OpenSSH: $OpenSSH" }
@@ -271,7 +274,7 @@ Check 'the account was there when the setup was killed' $there $null
 Check 'sshd is stopped and cannot start' ($mid.sshd -match '^Stopped, Disabled') $mid.sshd
 $note = Join-Path $ours 'elevated.json'
 Check 'the killed run could not take its note away' (Test-Path $note) (Get-Content $note -Raw -ErrorAction Ignore)
-Check-Hers 'after a setup that was killed' $true
+Check-Hers 'after a setup that was killed' $true $false
 # The kill can also fall into a write (it did, in run 51066265782) or into ssh-keygen's. What that leaves is put there
 # now, so that the removal meets it whatever the moment of the kill was. Where she had host keys, ssh-keygen never runs.
 $half = @('sshd_config.jules-new', 'jules_support_authorized_keys.jules-new')

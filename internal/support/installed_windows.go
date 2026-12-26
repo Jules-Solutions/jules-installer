@@ -2,6 +2,8 @@ package support
 
 import (
 	"errors"
+	"io/fs"
+	"os"
 
 	"golang.org/x/sys/windows"
 
@@ -9,6 +11,17 @@ import (
 )
 
 func gateDirThere() (bool, error) { return winMachine{}.GateDirExists() }
+
+func entryThere() (bool, error) {
+	p, err := shortcutPath()
+	if err != nil {
+		return false, err
+	}
+	if _, err = os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
 
 // serviceThere asks with the rights every user has; mgr.Connect would ask for all of them.
 func serviceThere() (bool, error) {
