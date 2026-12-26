@@ -1,0 +1,32 @@
+name: try
+on:
+  push:
+    branches: [try/two-engines]
+permissions:
+  contents: read
+jobs:
+  two:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        with:
+          version: "0.11.24"
+      - run: uv python install 3.12
+      - shell: pwsh
+        env: { PYTHONUTF8: "1" }
+        run: |
+          git worktree add -q --detach "$env:RUNNER_TEMP\w1" 609b4481
+          uv run --no-project --python 3.12 python tools/try/pack.py "$env:RUNNER_TEMP\v"
+          Get-ChildItem "$env:RUNNER_TEMP\v" | ForEach-Object Name
+          $bad = 0; $one = "$env:RUNNER_TEMP\w1\engine\windows"; $two = "$pwd\engine\windows"
+          foreach ($e in 'pwsh', 'powershell') {
+            & $e -NoProfile -ExecutionPolicy Bypass -File tools/try/two.ps1 -First $one -Second $two -Vendor "$env:RUNNER_TEMP\v" -Root "$env:RUNNER_TEMP\r-$e" -Numbers; "$e one two: $LASTEXITCODE"; if ($LASTEXITCODE) { $bad = 1 }
+            & $e -NoProfile -ExecutionPolicy Bypass -File tools/try/two.ps1 -First $two -Second $one -Vendor "$env:RUNNER_TEMP\v" -Root "$env:RUNNER_TEMP\q-$e" -Numbers; "$e two one: $LASTEXITCODE"; if ($LASTEXITCODE -ne 1) { $bad = 1 }
+          }
+          cmdkey /generic:jules-local/platform-api-key /user:x /pass:y | Out-Null
+          & pwsh -NoProfile -File tools/try/two.ps1 -First $one -Second $two -Vendor "$env:RUNNER_TEMP\v" -Root "$env:RUNNER_TEMP\z" -Numbers; "with a key there: $LASTEXITCODE"; if ($LASTEXITCODE -ne 3) { $bad = 1 }
+          exit $bad
