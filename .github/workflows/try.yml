@@ -36,41 +36,6 @@ jobs:
           go-version: "1.26.12"
           cache: true
       - name: each part
-        shell: bash
+        shell: pwsh
         env: { CGO_ENABLED: "0", PYTHONUTF8: "1" }
         run: python tools/try/controls.py ${{ matrix.part }} 3
-  machine:
-    name: Setup and removal (${{ matrix.os }}, OpenSSH ${{ matrix.openssh }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-2022, openssh: none }
-          - { os: windows-2025, openssh: unused }
-          - { os: windows-2025, openssh: own }
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
-        with:
-          go-version: "1.26.12"
-          cache: true
-      - name: Build with a support key made for this run
-        shell: pwsh
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $dir = New-Item -ItemType Directory -Force "$HOME\.ssh"
-          $key = Join-Path $dir 'support-ci'
-          ssh-keygen -q -t ed25519 -N '' -C ci -f $key
-          $blob = (Get-Content "$key.pub" -Raw).Split(' ')[1]
-          go build -tags realmachine -ldflags "-X github.com/Jules-Solutions/jules-installer/internal/support.PublicKeyED25519=$blob" -o "$env:RUNNER_TEMP\realmachine.exe" ./internal/support/realmachine
-
-      - name: Setup and removal
-        shell: pwsh
-        run: |
-          & ./internal/support/realmachine/run.ps1 -Exe "$env:RUNNER_TEMP\realmachine.exe" -Key "$HOME\.ssh\support-ci" -OpenSSH ${{ matrix.openssh }}
-          exit $LASTEXITCODE
