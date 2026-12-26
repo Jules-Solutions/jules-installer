@@ -1,0 +1,53 @@
+name: try
+on:
+  push:
+    branches: [try/copy-last]
+permissions:
+  contents: read
+jobs:
+  step45:
+    name: step 45 (${{ matrix.os }}, ${{ matrix.sh }}, ${{ matrix.what }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        sh: [powershell, pwsh]
+        what: [the change, the step as on main]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        with:
+          version: "0.11.24"
+      - run: uv python install 3.12
+      - if: matrix.what != 'the change'
+        shell: bash
+        run: git checkout a7c38a9d3b2fb7525e27f2bd857f7c707137a297 -- engine/windows/steps/45-Install-JulesLocal.ps1
+      - shell: bash
+        run: |
+          set +e
+          ${{ matrix.sh }} -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalOldCache.ps1 > out.txt 2>&1; c=$?
+          grep -E "^(PASS|FAIL)|passed" out.txt; echo "exit $c"
+          if [ "${{ matrix.what }}" = "the change" ]; then exit $c; fi
+          grep -q "^FAIL  1. -Uninstall while Windows still holds" out.txt && grep -q "^FAIL  1. the program it names" out.txt
+  page4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: go test -count=1 ./internal/gui/ ./internal/i18n/ ./internal/stages/
+      - name: red without the name
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "internal/i18n/de.toml"; s = open(p, encoding="utf-8", newline="").read()
+          t = re.sub(r"\[programme\.jules-local-speicher\.name\]\r?\ndu = .*\r?\nsie = .*\r?\n\r?\n", "", s); assert t != s; open(p, "w", encoding="utf-8", newline="").write(t)
+          PY
+          ! go test -count=1 -run TestEinverstandenNamesTheCopyOfTheOldCache ./internal/gui/
