@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Jules-Solutions/jules-installer/internal/elevate"
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
+	"github.com/Jules-Solutions/jules-installer/internal/i18n"
 	"github.com/Jules-Solutions/jules-installer/internal/setupstate"
 	"github.com/Jules-Solutions/jules-installer/internal/support"
 )
@@ -187,7 +189,13 @@ func TestRemovalIsRemembered(t *testing.T) {
 		if err := s.Setup.Mark(gui.PageProgramme, StageWaiting); err != nil { // Node.js still waits for an administrator
 			t.Fatal(err)
 		}
-		s.Machine.(*fakeElevated).onRun = func() { there = c.left }
+		s.Machine.(*fakeElevated).onRun = func() {
+			there = c.left
+			// Closing her window now would not end the removal: what a start finds meanwhile is already her new choice.
+			if r := recordOf(t, s.Setup); r.Consent.Support != gui.SupportNone || r.Stages[string(gui.PageFernwartung)] != StagePartial {
+				t.Errorf("%s: while the removal runs the record says %q, mark %q", c.name, r.Consent.Support, r.Stages[string(gui.PageFernwartung)])
+			}
+		}
 		if _, err := s.Act(ctx(t), gui.ActEntfernen, "", u); err != nil {
 			t.Fatal(err)
 		}
@@ -370,8 +378,129 @@ func TestRelaunchSaysAnotherRunIsAtWork(t *testing.T) {
 	}
 }
 
+// She removed support access with its window from the Start menu, which writes nothing into the record, while the program
+// was open or before an earlier removal had ended. Page 5 finds that out before it plans, and so does the driver before
+// it marks page 9; the choice is written down, and no plan holds the setup. A yes that page 9 has not finished stays.
+func TestRemovalFromTheStartMenuStays(t *testing.T) {
+	setsUp := func(m *fakeElevated) bool {
+		return slices.ContainsFunc(m.runs(), func(p elevate.Plan) bool {
+			return slices.ContainsFunc(p, func(e elevate.Entry) bool { return e.Step == support.SetupStep })
+		})
+	}
+	for _, c := range []struct {
+		name  string
+		there bool
+		err   error
+		mark  string
+		setUp bool
+	}{
+		{"removed", false, nil, StageDone, false},
+		{"it is there", true, nil, StageDone, true},
+		{"the PC does not answer", false, errors.New("access denied"), StageDone, true},
+		{"page 9 still waits", false, nil, StageWaiting, true},
+		{"page 9 stopped on the way", false, nil, StagePartial, true},
+		{"page 9 was never reached", false, nil, "", true},
+	} {
+		choice := gui.SupportNone
+		if c.setUp {
+			choice = gui.SupportOnRequest
+		}
+		look := func() (bool, error) { return c.there, c.err }
+		record := func(s *Setup) {
+			consented(t, s, gui.SupportOnRequest)
+			if err := s.setSupport(gui.SupportOnRequest, c.mark); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(page string, m *fakeElevated, s *Setup, u *lineUpdater) {
+			if got := recordOf(t, s).Consent.Support; setsUp(m) != c.setUp || got != choice || u.st.Consent.Support != choice {
+				t.Errorf("%s, page %s: support set up %v, the record says %q, the page %q; want %v and %q", c.name, page, setsUp(m), got, u.st.Consent.Support, c.setUp, choice)
+			}
+		}
+		m := &fakeElevated{}
+		p, u, _ := programmeWithMachine(t, m, her5b)
+		p.Setup.SupportThere = look
+		record(p.Setup)
+		if _, err := p.Enter(ctx(t), u); err != nil {
+			t.Fatal(err)
+		}
+		check("5", m, p.Setup, u)
+
+		m = &fakeElevated{}
+		s, u, _ := supportStage(t, m)
+		s.Setup.SupportThere = look
+		record(s.Setup)
+		if err := (&Driver{Support: s, Setup: s.Setup}).enterStage(ctx(t), gui.PageFernwartung, s, u); err != nil {
+			t.Fatal(err)
+		}
+		check("9", m, s.Setup, u)
+	}
+}
+
+// While page 9 waits for an earlier start's elevated run it says that and nothing else, and «Fernwartung entfernen» does
+// nothing: the page and the removal would wait for the same run and then both go on, and whichever came second would
+// decide what is on her PC.
+func TestPage9WhileItWaits(t *testing.T) {
+	cat, err := i18n.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var busy atomic.Bool
+	busy.Store(true)
+	m := &fakeElevated{atWork: busy.Load}
+	s, u, _ := supportStage(t, m)
+	s.Setup.SupportThere = func() (bool, error) { return true, nil }
+	u.st.Consent.Given, u.st.SupportThere = true, true
+	consented(t, s.Setup, gui.SupportOnRequest)
+	c := ctx(t)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := s.Enter(c, u)
+		ended <- err
+	}()
+	for waiting := false; !waiting; time.Sleep(time.Millisecond) {
+		select {
+		case err := <-ended:
+			t.Fatalf("the page did not wait: %v", err)
+		default:
+		}
+		u.Read(func(st *gui.State) { waiting = st.Notes[gui.PageFernwartung].Key == noteAdminWorking })
+	}
+	var vm gui.ViewModel
+	u.Read(func(st *gui.State) { vm, err = gui.SceneView(cat, st, gui.PageFernwartung) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := cat.For(i18n.Du).T(noteAdminWorking, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vm.Blocks) != 1 || len(vm.Blocks[0].Spans) == 0 || vm.Blocks[0].Spans[0].Text != want {
+		t.Errorf("the page says %+v, want only %q", vm.Blocks, want)
+	}
+	for _, a := range vm.Actions {
+		if !a.Disabled {
+			t.Errorf("the page offers %q while it waits", a.ID)
+		}
+	}
+	if handled, err := s.Act(c, gui.ActEntfernen, "", u); !handled || !errors.Is(err, ErrSupportBusy) || len(m.runs()) != 0 {
+		t.Errorf("the removal while the page waits: %v %v, runs %+v", handled, err, m.runs())
+	}
+	if got := recordOf(t, s.Setup).Consent.Support; got != gui.SupportOnRequest {
+		t.Errorf("the click changed her choice to %q", got)
+	}
+	busy.Store(false)
+	if err := <-ended; err != nil || len(m.runs()) != 1 || m.runs()[0][0].Step != support.SetupStep {
+		t.Fatalf("after the wait: %v, runs %+v; want the setup alone", err, m.runs())
+	}
+	// The page has ended, and the removal works again.
+	if _, err := s.Act(c, gui.ActEntfernen, "", u); err != nil || len(m.runs()) != 2 || m.runs()[1][0].Step != support.RemoveStep {
+		t.Errorf("the removal afterwards: %v, runs %+v", err, m.runs())
+	}
+}
+
 // Page 10 takes what it says from the record and the PC, because a start may come straight to it: "everything is set up"
-// only when every page of her run is done, and the Start-menu entry only when support access is there and whole.
+// only when every page of her run is done, and the Start-menu entry only when it is there and support access is whole.
 func TestFertigReadsWhatIsOpen(t *testing.T) {
 	mark := func(page gui.PageID, m string) func(*setupstate.Record) {
 		return func(r *setupstate.Record) { r.Stages[string(page)] = m }
@@ -380,21 +509,31 @@ func TestFertigReadsWhatIsOpen(t *testing.T) {
 		name       string
 		choice     string
 		there      bool
+		entry      error // nil: her Start-menu entry is there
 		set        func(r *setupstate.Record)
 		open, help bool
 	}{
-		{"all done", gui.SupportOnRequest, true, nil, false, true},
-		{"an administrator's part waits", gui.SupportOnRequest, true, mark(gui.PageProgramme, StageWaiting), true, true},
-		{"stopped on page 7 after page 10", gui.SupportOnRequest, true, mark(gui.PageProfil, StagePartial), true, true},
-		{"support waits", gui.SupportOnRequest, false, mark(gui.PageFernwartung, StageWaiting), true, false},
-		{"support waits, an earlier one is there", gui.SupportOnRequest, true, mark(gui.PageFernwartung, StageWaiting), true, true},
-		{"the support setup failed and left a part", gui.SupportOnRequest, true, mark(gui.PageFernwartung, StagePartial), true, false},
-		{"the support setup failed and left nothing", gui.SupportOnRequest, false, mark(gui.PageFernwartung, StagePartial), true, false},
-		{"no support chosen", gui.SupportNone, false, func(r *setupstate.Record) { delete(r.Stages, string(gui.PageFernwartung)) }, false, false},
-		{"none chosen, the removal left a part", gui.SupportNone, true, mark(gui.PageFernwartung, StagePartial), true, false},
+		{"all done", gui.SupportOnRequest, true, nil, nil, false, true},
+		{"an administrator's part waits", gui.SupportOnRequest, true, nil, mark(gui.PageProgramme, StageWaiting), true, true},
+		{"stopped on page 7 after page 10", gui.SupportOnRequest, true, nil, mark(gui.PageProfil, StagePartial), true, true},
+		{"support waits", gui.SupportOnRequest, false, nil, mark(gui.PageFernwartung, StageWaiting), true, false},
+		{"support waits, an earlier one is there", gui.SupportOnRequest, true, nil, mark(gui.PageFernwartung, StageWaiting), true, true},
+		{"the support setup failed and left a part", gui.SupportOnRequest, true, nil, mark(gui.PageFernwartung, StagePartial), true, false},
+		{"the support setup failed and left nothing", gui.SupportOnRequest, false, nil, mark(gui.PageFernwartung, StagePartial), true, false},
+		{"no support chosen", gui.SupportNone, false, nil, func(r *setupstate.Record) { delete(r.Stages, string(gui.PageFernwartung)) }, false, false},
+		{"none chosen, the removal left a part", gui.SupportNone, true, nil, mark(gui.PageFernwartung, StagePartial), true, false},
+		{"the removal left a part, and page 9 was seen again", gui.SupportNone, true, fs.ErrNotExist, nil, false, false},
+		{"stopped on page 5 during the support setup", gui.SupportOnRequest, true, fs.ErrNotExist, func(r *setupstate.Record) { delete(r.Stages, string(gui.PageFernwartung)) }, true, false},
+		{"the Start menu does not answer", gui.SupportOnRequest, true, errors.New("access denied"), nil, false, false},
 	} {
 		setup, _ := newSetup(t, afterBundle(t, afterProfile(false), nil))
 		setup.SupportThere = func() (bool, error) { return c.there, nil }
+		setup.EntryThere = func() (bool, error) {
+			if errors.Is(c.entry, fs.ErrNotExist) { // as support.EntryThere says it: a plain no
+				return false, nil
+			}
+			return c.entry == nil, c.entry
+		}
 		consented(t, setup, c.choice, AfterConsent...)
 		if c.set != nil {
 			if err := setup.update(c.set); err != nil {

@@ -204,8 +204,9 @@ type Server struct {
 
 // SupportStage is page 9's sub-state.
 type SupportStage struct {
-	// The machine part (stages.SupportStage): "nicht_gewaehlt", "nicht_gebaut", "abgewaehlt" (an earlier run's is there,
-	// and she chose none), "von_frueher" (an earlier run's is there, not set up anew), "admin" (its own prompt),
+	// The machine part (stages.SupportStage): "wartet" (for an earlier start's elevated run; the page's note says so),
+	// "nicht_gewaehlt", "nicht_gebaut", "abgewaehlt" (an earlier run's is there, and she chose none), "von_frueher" (an
+	// earlier run's is there, not set up anew), "admin" (its own prompt),
 	// "eingerichtet", "fehlgeschlagen", "abgelehnt" (something on this PC stands in the way; the page's note says
 	// what), "spaeter" (the prompt was cancelled), "entfernen", "entfernt".
 	// Tailscale and the test with Jules: "tailscale", "falsches_netz", "teilen", "test", "ok".

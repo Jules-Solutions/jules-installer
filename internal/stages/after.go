@@ -57,7 +57,9 @@ type Setup struct {
 	State   func() (string, error) // the state record; nil: setupstate.Path
 	// SupportThere looks whether support access is on her PC; nil: support.Installed.
 	SupportThere func() (bool, error)
-	Log          Logf
+	// EntryThere looks whether her Start-menu entry «Jules Fernwartung» is there; nil: support.EntryThere.
+	EntryThere func() (bool, error)
+	Log        Logf
 
 	mu  sync.Mutex
 	ref keystore.Ref
@@ -84,13 +86,56 @@ func (s *Setup) lookForSupport(u PageUpdater) bool {
 	return there
 }
 
-// SupportDeclined writes her «Fernwartung entfernen» into her consent: she chose «nicht einrichten» after all. Without
-// it a later start that comes past page 5, for a part that still waits, would set it up again.
-func (s *Setup) SupportDeclined(u PageUpdater) error {
-	u.Update(func(st *gui.State) { st.Consent.Support = gui.SupportNone })
+// helpEntry reports whether the Start-menu entry that page 10 names is there. A PC that does not answer has none to name.
+func (s *Setup) helpEntry() bool {
+	look := s.EntryThere
+	if look == nil {
+		look = support.EntryThere
+	}
+	there, err := look()
+	if err != nil {
+		s.Log.printf("fertig: whether the Start-menu entry is there: %v", err)
+	}
+	return there
+}
+
+// RememberRemoval looks for a support access that she chose, that page 9 finished, and of which nothing is on her PC any
+// more: she removed it, with her window in the Start menu, which knows nothing of this record. «nicht einrichten» then
+// goes into rec and into the record on disk, before anything is planned, so that going on with another step never brings
+// it back (contracts.md section 5). A new consent takes page 9's mark away, so a new yes counts. there is what the PC
+// says; where it does not answer, her choice stands in, and nothing changes.
+func (s *Setup) RememberRemoval(rec *setupstate.Record, there bool) bool {
+	if there || rec.Consent == nil || !supportChosen(rec.Consent.Support) || rec.Stages[string(gui.PageFernwartung)] != StageDone {
+		return false
+	}
+	s.Log.printf("fernwartung: it was set up, and nothing of it is on this PC any more: she removed it, and it stays removed")
+	rec.Consent.Support = setupstate.SupportNone
+	if err := s.setSupport(setupstate.SupportNone, StageDone); err != nil {
+		s.Log.printf("fernwartung: her choice: %v", err)
+	}
+	return true
+}
+
+// heedRemoval is RememberRemoval while the program is open, for a page that is about to plan; it asks the PC as
+// lookForSupport does.
+func (s *Setup) heedRemoval(u PageUpdater) {
+	there := s.lookForSupport(u)
+	rec, err := s.record()
+	if err == nil && s.RememberRemoval(&rec, there) {
+		u.Update(func(st *gui.State) { st.Consent.Support = gui.SupportNone })
+	}
+}
+
+// setSupport writes her support choice and page 9's mark into the record, in one go; an empty mark takes it away.
+func (s *Setup) setSupport(choice, mark string) error {
 	return s.update(func(r *setupstate.Record) {
 		if r.Consent != nil {
-			r.Consent.Support = setupstate.SupportNone
+			r.Consent.Support = choice
+		}
+		if mark == "" {
+			delete(r.Stages, string(gui.PageFernwartung))
+		} else {
+			r.Stages[string(gui.PageFernwartung)] = mark
 		}
 	})
 }

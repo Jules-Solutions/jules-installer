@@ -7,3 +7,4 @@ func systemMachine() Machine { return nil }
 
 func gateDirThere() (bool, error) { return false, nil }
 func serviceThere() (bool, error) { return false, nil }
+func entryThere() (bool, error)   { return false, nil }

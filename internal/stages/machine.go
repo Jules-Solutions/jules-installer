@@ -276,8 +276,9 @@ const (
 	supportNotHere = "nicht_gebaut" // this build cannot set it up
 )
 
-// What page 9 says of support access that an earlier run left.
+// What page 9 says while an earlier start's elevated run is at work, and of support access that an earlier run left.
 const (
+	supportWaits    = "wartet"      // the page has not looked yet
 	supportUnwanted = "abgewaehlt"  // it is there, and she chose «nicht einrichten»
 	supportEarlier  = "von_frueher" // it is there, as it was: this run did not set it up anew
 )

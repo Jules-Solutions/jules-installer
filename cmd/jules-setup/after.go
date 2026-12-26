@@ -104,7 +104,7 @@ func afterConsent(d *stages.Driver, exe string, logw io.Writer, logf stages.Logf
 // goes to the log, except for the plainest, that there was no run before. installer and catalog are the running
 // program's, as page 4 records them.
 func earlierRun(installer, catalog string, logf stages.Logf) *gui.Earlier {
-	e, at, err := readEarlier(installer, catalog)
+	e, at, err := readEarlier(installer, catalog, logf)
 	if errors.Is(err, stages.ErrNothingToResume) {
 		return nil
 	}
@@ -119,7 +119,7 @@ func earlierRun(installer, catalog string, logf stages.Logf) *gui.Earlier {
 // supportInstalled looks whether support access is on her PC; the tests replace it, so none looks at its own machine.
 var supportInstalled = support.Installed
 
-func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
+func readEarlier(installer, catalog string, logf stages.Logf) (*gui.Earlier, string, error) {
 	path, err := setupstate.Path()
 	if err != nil {
 		return nil, "", err
@@ -132,6 +132,8 @@ func readEarlier(installer, catalog string) (*gui.Earlier, string, error) {
 	if err != nil { // her choice stands in, as on the pages
 		there = rec.Consent != nil && rec.Consent.Support != setupstate.SupportNone
 	}
+	// Here the record and the PC are read together, before anything is planned.
+	(&stages.Setup{Log: logf}).RememberRemoval(&rec, there)
 	w, err := stages.Resume(rec, installer, catalog, there)
 	if err != nil {
 		return nil, "", err

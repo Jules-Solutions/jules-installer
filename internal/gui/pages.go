@@ -649,6 +649,10 @@ func buildFernwartung(t *tr, s *State, vm *ViewModel) {
 	vm.Title = t.k("fernwartung.titel")
 	removable := true // «Fernwartung entfernen» is offered while something is set up
 	switch s.Support.Step {
+	case "", "wartet":
+		// The page has not looked at her PC yet. While it waits for an earlier elevated run, its note says so; it promises
+		// nothing, and there is nothing to click.
+		removable = false
 	case "nicht_gebaut":
 		// This build cannot set it up: the page says so, and there is nothing set up to remove.
 		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "fernwartung.nicht_gebaut", nil))

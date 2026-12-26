@@ -262,4 +262,33 @@ func TestEarlierRun(t *testing.T) {
 			t.Errorf("there %v, %v, she chose %s: %+v; want there %v, page %q", c.there, c.err, c.choice, e, c.want, c.page)
 		}
 	}
+	// Node.js still waits for an administrator, and since page 9 set support access up she has removed it with its window
+	// from the Start menu. The start writes that down before «Weitermachen» plans anything. Whatever else the record and the
+	// PC say, her yes stays.
+	for _, c := range []struct {
+		there      bool
+		err        error
+		mark, want string
+	}{
+		{false, nil, setupstate.StageDone, setupstate.SupportNone},
+		{true, nil, setupstate.StageDone, setupstate.SupportOnRequest},
+		{false, errors.New("access denied"), setupstate.StageDone, setupstate.SupportOnRequest},
+		{false, nil, setupstate.StageWaiting, setupstate.SupportOnRequest},
+		{false, nil, setupstate.StagePartial, setupstate.SupportOnRequest},
+	} {
+		there, lookErr = c.there, c.err
+		e = mark(func(r *setupstate.Record) {
+			r.Consent.Support = setupstate.SupportOnRequest
+			r.Stages[string(gui.PageProgramme)] = setupstate.StageWaiting
+			r.Stages[string(gui.PageFernwartung)] = c.mark
+		})
+		rec, err := setupstate.Read(filepath.Join(local, "JulesSolutions", "setup-state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e == nil || e.Page == "" || e.Support != c.want || rec.Consent.Support != c.want || rec.Stages[string(gui.PageFernwartung)] != c.mark {
+			t.Errorf("there %v, %v, page 9 %s: the start goes on with %+v, and the record says %q, page 9 %s; want %q", c.there, c.err, c.mark, e,
+				rec.Consent.Support, rec.Stages[string(gui.PageFernwartung)], c.want)
+		}
+	}
 }

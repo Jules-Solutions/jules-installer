@@ -78,7 +78,9 @@ func (p *ProgrammeStage) Enter(ctx context.Context, u PageUpdater) (string, erro
 		return "", err
 	}
 	if p.Machine != nil {
-		p.Setup.lookForSupport(u) // page 9 belongs to her run when it is there, whatever she chose
+		// Page 9 belongs to her run when support access is there, whatever she chose; and one she has removed since page 9
+		// set it up does not come back with what this page still has to do.
+		p.Setup.heedRemoval(u)
 	}
 	// 5b: her programs, as her, no prompt. The rows that wait for the machine scope are what 5c installs.
 	u.Update(func(st *gui.State) { st.Programmes.Part = "user" })

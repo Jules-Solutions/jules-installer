@@ -167,6 +167,7 @@ func newSetup(t *testing.T, b *downloads.Bundle) (*Setup, string) {
 		State:    func() (string, error) { return state, nil },
 		// No test looks at the machine it runs on.
 		SupportThere: func() (bool, error) { return false, nil },
+		EntryThere:   func() (bool, error) { return false, nil },
 	}
 	return s, state
 }

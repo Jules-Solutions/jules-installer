@@ -61,6 +61,11 @@ func TestAfterConsentStatesBuild(t *testing.T) {
 				s.Phases[PageProgramme] = PhaseRunning
 				s.Notes[PageProgramme] = T("common.admin_arbeitet")
 			}},
+			{PageFernwartung, func(s *State) {
+				s.Support.Step = "wartet"
+				s.Phases[PageFernwartung] = PhaseRunning
+				s.Notes[PageFernwartung] = T("common.admin_arbeitet")
+			}},
 			{PageFernwartung, func(s *State) { s.Support.Step = "entfernen" }},
 			{PageFernwartung, func(s *State) { s.Support.Step = "entfernt" }},
 			{PageFertig, func(s *State) { s.Undo = "liste"; s.UndoAdmin = true; s.Progress[PageFertig] = plan }},
@@ -170,7 +175,7 @@ func TestFertigPage(t *testing.T) {
 func TestFernwartungStatesAndRemoval(t *testing.T) {
 	cat := catalog(t)
 	for step, removable := range map[string]bool{
-		"nicht_gebaut": false, "nicht_gewaehlt": false, "admin": false, "spaeter": false, "entfernen": false,
+		"": false, "wartet": false, "nicht_gebaut": false, "nicht_gewaehlt": false, "admin": false, "spaeter": false, "entfernen": false,
 		"entfernt": false, "abgelehnt": false, "eingerichtet": true, "fehlgeschlagen": true, "abgewaehlt": true, "von_frueher": true,
 	} {
 		s := richState(t, i18n.Du)

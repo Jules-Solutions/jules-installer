@@ -35,4 +35,7 @@ func TestInstalledAsksWithoutRights(t *testing.T) {
 	if _, err := Installed(); err != nil {
 		t.Errorf("Installed: %v", err)
 	}
+	if _, err := EntryThere(); err != nil {
+		t.Errorf("the Start-menu entry: %v", err)
+	}
 }

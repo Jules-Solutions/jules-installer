@@ -11,6 +11,10 @@ import "errors"
 // the gate's service does. The account jules-support says nothing: the setup refuses a PC that has one of its own.
 func Installed() (bool, error) { return isInstalled(gateDirThere, serviceThere) }
 
+// EntryThere reports whether her Start-menu entry «Jules Fernwartung» is there. Everybody may look into that folder. The
+// setup makes the entry late and the removal takes it early, so support access that is there in part may have none.
+func EntryThere() (bool, error) { return entryThere() }
+
 func isInstalled(folder, service func() (bool, error)) (bool, error) {
 	there, ferr := folder()
 	if ferr == nil {
