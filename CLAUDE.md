@@ -126,6 +126,7 @@ Stored at `~/.config/jules/config.toml`. On Linux, respects `XDG_CONFIG_HOME`.
 - Lipgloss import: `github.com/charmbracelet/lipgloss`
 - Bubbles import: `github.com/charmbracelet/bubbles`
 - Brand colors in `internal/tui/styles.go`
+- **A weak spot in a released version is described in a private place first** (a draft security advisory of this repository, or the owner's records): what is wrong, whom it hits, the plan. Until a repaired version is out, everything public says only what the change does: branch, commit, test names and their output, comments, pull request, release text. The explanation follows with or after that release. This repository is public, and its history stays readable.
 
 ## Status
 
