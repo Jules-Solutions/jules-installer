@@ -40,6 +40,7 @@ const (
 	fsctlSetReparsePoint   = 0x000900A4
 	ioReparseTagMountPoint = 0xA0000003
 	fileReadAttributes     = 0x80
+	fileDeleteChild        = 0x40
 	waitTimeout            = 0x102
 	seeMaskNoCloseProcess  = 0x40
 	seeMaskNoAsync         = 0x100
@@ -604,7 +605,24 @@ func (winAliasFS) JunctionTarget(p string) (string, error) {
 	return strings.TrimPrefix(t, `\??\`), nil
 }
 
-func (winAliasFS) Mkdir(p string) error { return os.Mkdir(p, 0o755) }
+// Mkdir makes a folder that belongs to the Administrators, whoever of them is asked, and takes its rights from the
+// folder it is in.
+func (winAliasFS) Mkdir(p string) error {
+	sd, err := windows.SecurityDescriptorFromString("O:BA")
+	if err != nil {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	if err := windows.CreateDirectory(name, sa); err != nil {
+		return fmt.Errorf("create %s: %w", p, err)
+	}
+	return nil
+}
 
 func (winAliasFS) RemoveDir(p string) error {
 	name, err := windows.UTF16PtrFromString(p)
@@ -614,32 +632,118 @@ func (winAliasFS) RemoveDir(p string) error {
 	return windows.RemoveDirectory(name) // on a junction: the junction, never what it points to
 }
 
-// MakeJunction creates the folder link and makes it a mount point (a directory junction) to target, natively: no
-// shell parses the paths.
-func (winAliasFS) MakeJunction(link, target string) error {
-	if err := os.Mkdir(link, 0o755); err != nil {
-		return err
-	}
-	name, err := windows.UTF16PtrFromString(link)
+func (winAliasFS) Hold(p string) (func(), error) {
+	h, err := openFolder(p)
 	if err != nil {
-		os.Remove(link)
-		return err
+		return nil, err
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+	if err := adminsAlone(h, p); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return func() { windows.CloseHandle(h) }, nil
+}
+
+// openFolder opens the folder to read it, and shares it with nobody who wants to move or delete it. Windows asks that
+// only of those who opened it to read or write: a look at its attributes alone would hold nothing.
+func openFolder(p string) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return 0, err
+	}
+	h, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY|windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		os.Remove(link)
+		return 0, fmt.Errorf("%s: %w", p, err)
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(h, &info)
+	if a := info.FileAttributes; err == nil && (a&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || a&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+		err = fmt.Errorf("%s is not a plain folder", p)
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return 0, err
+	}
+	return h, nil
+}
+
+// folderOwners own the folders above the link, and nobody else may change them: Windows' own accounts and those with
+// administrator's rights.
+var folderOwners = map[string]bool{sidAdministrators: true, sidSystem: true, sidTrustedInstaller: true}
+
+// toChange are the rights to change a folder: what is in it, what it is, where it is, and who has which right.
+const toChange = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES |
+	fileDeleteChild | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.GENERIC_WRITE | windows.GENERIC_ALL
+
+// adminsAlone refuses the open folder unless administrators alone may change it. An entry that counts only for what is
+// made in the folder is read like any other: the step makes folders there.
+func adminsAlone(h windows.Handle, p string) error {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return fmt.Errorf("%s: %w", p, err)
+	}
+	if !folderOwners[owner.String()] {
+		return fmt.Errorf("%s belongs to %s, not to the Administrators or SYSTEM: nothing is written there", p, owner)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return fmt.Errorf("%s: %w", p, err)
+	}
+	if dacl == nil {
+		return fmt.Errorf("%s can be changed by everybody: nothing is written there", p)
+	}
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		switch ace.Header.AceType {
+		case windows.ACCESS_DENIED_ACE_TYPE:
+			continue
+		case windows.ACCESS_ALLOWED_ACE_TYPE:
+		default:
+			return fmt.Errorf("%s has an entry of type %d among its rights: nothing is written there", p, ace.Header.AceType)
+		}
+		if who := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String(); ace.Mask&toChange != 0 && !folderOwners[who] {
+			return fmt.Errorf("%s can be changed by %s, not by administrators alone: nothing is written there", p, who)
+		}
+	}
+	return nil
+}
+
+// MakeJunction creates the folder link and makes it a mount point (a directory junction) to target, natively: no
+// shell parses the paths.
+func (fs winAliasFS) MakeJunction(link, target string) error {
+	if err := fs.Mkdir(link); err != nil {
 		return err
 	}
-	buf := mountPointBuffer(`\??\`+target, target)
-	var n uint32
-	err = windows.DeviceIoControl(h, fsctlSetReparsePoint, &buf[0], uint32(len(buf)), nil, 0, &n, nil)
-	windows.CloseHandle(h)
-	if err != nil {
+	if err := pointTo(link, target, 0); err != nil {
 		os.Remove(link)
 		return fmt.Errorf("junction %s: %w", link, err)
 	}
 	return nil
+}
+
+// pointTo makes the empty folder p a junction to target; share is what others may do with p meanwhile.
+func pointTo(p, target string, share uint32) error {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_WRITE, share, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	buf := mountPointBuffer(`\??\`+target, target)
+	var n uint32
+	return windows.DeviceIoControl(h, fsctlSetReparsePoint, &buf[0], uint32(len(buf)), nil, 0, &n, nil)
 }
 
 // mountPointBuffer is a REPARSE_DATA_BUFFER for IO_REPARSE_TAG_MOUNT_POINT: the substitute name, then the print

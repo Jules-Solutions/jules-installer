@@ -19,6 +19,8 @@ $ours = Join-Path $env:ProgramData 'Jules Solutions'
 $gateDir = Join-Path $ours 'gate'
 $guardFolder = '\Jules Fernwartung'
 $guardName = 'Jules Fernwartung Wächter'
+$bootFolder = "$guardFolder Neustart"
+$bootName = 'Jules Fernwartung Profil entfernen'
 $blockRule = 'JulesFernwartungSSHSperren'
 $work = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'support-real')
 $failed = [Collections.Generic.List[string]]::new()
@@ -56,7 +58,8 @@ function Get-State {
         defaultShell   = [string](Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH' -ErrorAction Ignore).DefaultShell
         guardFolder    = [bool](Get-TaskFolder $guardFolder)
         setupFolder    = [bool](Get-TaskFolder "$guardFolder Einrichtung")
-        bootTask       = [bool](Get-ScheduledTask -TaskPath '\' -TaskName 'Jules Fernwartung Profil entfernen' -ErrorAction Ignore)
+        bootTask       = [bool](Get-ScheduledTask -TaskName $bootName -ErrorAction Ignore)
+        bootFolder     = [bool](Get-TaskFolder $bootFolder)
         sshFiles       = if (Test-Path $sshDir) { 'folder: ' + ((Get-ChildItem $sshDir -Force | Sort-Object Name | ForEach-Object Name) -join ', ') } else { 'no folder' }
         sshdConfig     = if (Test-Path "$sshDir\sshd_config") { (Get-FileHash "$sshDir\sshd_config").Hash.Substring(0, 16) } else { 'none' }
         gateFolder     = Test-Path $gateDir
@@ -117,6 +120,16 @@ function Check-Hers([string]$when, [bool]$there, [bool]$entry = $there) {
     Check "${when}: she sees that support access is $(if ($there) { 'there' } else { 'not there' }), its Start-menu entry $(if ($entry) { 'too' } else { 'not' }), and no run at work" ($h.there -eq $there -and $h.entry -eq $entry -and -not $h.error -and -not $h.working) ($h | ConvertTo-Json -Compress)
     $lock = "administrator: $(& $Exe lock), she: $(Get-Hers lock)"
     Check "${when}: an administrator can open the lock of the elevated runs, and she is refused" ($lock -eq 'administrator: opened, she: refused') $lock
+}
+
+# Runs a script in her account, an ordinary one, and returns what it writes and its error. It goes there as a file: with
+# another account's sign-in Windows takes a command line of 1024 characters at most.
+function Invoke-AsHer([string]$script) {
+    $out = Join-Path $hersDir 'as-her.txt'
+    $file = Join-Path $hersDir 'as-her.ps1'
+    Set-Content $file -Encoding utf8BOM "`$ErrorActionPreference = 'Stop'; try { $script } catch { 'refused: ' + `$_.Exception.Message }"
+    $null = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $file -Credential $herLogin -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+    ((Get-Content $out, "$out.err" -Raw) -join '').Trim()
 }
 
 # Runs a command as SYSTEM through a task of this script's own: sshd answers for another account to SYSTEM alone.
@@ -384,14 +397,33 @@ $null = $folder.RegisterTask($evil, (Export-ScheduledTask -TaskPath "$guardFolde
 Check 'a task with a dangerous name lies in the folder' (@($folder.GetTasks(1) | ForEach-Object Name) -contains $evil) (@($folder.GetTasks(1) | ForEach-Object Name))
 $null = New-NetFirewallRule -Name "${blockRule}Ersatz" -DisplayName 'left by a repair' -Direction Inbound -Action Block -Protocol TCP -LocalPort 22 -Enabled False
 $supportSid = (Get-LocalUser jules-support).SID.Value
+# Windows lets every account make folders and tasks below the scheduler's root: hers has one of the removal's own names.
+$make = "`$s = New-Object -ComObject Schedule.Service; `$s.Connect()
+`$t = `$s.NewTask(0); `$t.Actions.Create(0).Path = 'cmd.exe'"
+$said = Invoke-AsHer "$make
+`$null = `$s.GetFolder('\').CreateFolder('$($bootFolder.TrimStart('\'))').RegisterTaskDefinition('$bootName', `$t, 2, `$null, `$null, 3); 'made'"
+Check 'a task of her account lies where the restart task will be' ($said -ceq 'made') $said
 $r = Invoke-Plan support-entfernen
 $s = Get-State
 Check 'the removal finishes' ($r.Code -eq 0) $r.Error
 $atBoot = @($r.Lines.text_key | Where-Object { $_ -match 'beim_neustart$' })
 $ex = @()
-if ($atBoot -contains 'engine.support_entfernen.3.beim_neustart') {
-    $ex += 'bootTask', 'profiles'
+$waits = $atBoot -contains 'engine.support_entfernen.3.beim_neustart'
+if ($waits) {
+    $ex += 'bootTask', 'bootFolder', 'profiles'
     Check 'the profile waits for the next start, with a task for it' ($s.bootTask -and $s.profiles -match [regex]::Escape($supportSid)) $s.profiles
+    $boot = Get-TaskFolder $bootFolder
+    $tasks = @($boot.GetTasks(1))
+    $rights = @($boot.GetSecurityDescriptor(5); $tasks | ForEach-Object { $_.GetSecurityDescriptor(5) })
+    Check 'its folder holds that task alone, for SYSTEM' ($tasks.Count -eq 1 -and $tasks[0].Name -ceq $bootName -and $tasks[0].Definition.Principal.UserId -in 'SYSTEM', 'S-1-5-18' -and $tasks[0].Xml -match 'EncodedCommand') ($tasks | ForEach-Object { "$($_.Name) as $($_.Definition.Principal.UserId)" })
+    Check 'only SYSTEM and the Administrators can change the two' ($rights.Count -eq 2 -and -not ($rights | Where-Object { $_ -notmatch '^O:(BA|SY)D:' -or $_ -match '\(A;[^;]*;(?!FR;)[^;]*;[^;]*;[^;]*;(?!SY\)|BA\))' })) $rights
+    $said = Invoke-AsHer "$make
+`$null = `$s.GetFolder('$bootFolder').RegisterTaskDefinition('$bootName', `$t, 6, `$null, `$null, 3); 'made'"
+    Check 'her account cannot change the task' ($said -like 'refused: *') $said
+} else {
+    (New-Object -ComObject Schedule.Service | ForEach-Object { $_.Connect(); $_ }).GetFolder($bootFolder).DeleteTask($bootName, 0)
+    (Get-TaskFolder '\').DeleteFolder($bootFolder.TrimStart('\'), 0)
+    $s = Get-State
 }
 if ($atBoot -contains 'engine.support_entfernen.10.beim_neustart') { $ex += 'capability' }
 $diff = Compare-State $before $s $ex
@@ -407,6 +439,42 @@ Section 'The removal a second time'
 $r = Invoke-Plan support-entfernen
 $diff = Compare-State $before (Get-State) $ex
 Check 'there is nothing left to remove' ($r.Code -eq 0 -and $diff.Count -eq 0 -and @($r.Lines | Where-Object { $_.kind -eq 'change' }).Count -eq 0) $diff
+
+if ($waits) {
+    Section 'What the next start does'
+    # Without a restart: Windows holds the profile of jules-support until one and lets nobody take it out. So the task runs
+    # once as it is, which must leave all three, and then for another account, whose profile Windows has let go of: the
+    # same task with that account's SID in it.
+    function Invoke-BootTask {
+        Start-ScheduledTask -TaskPath "$bootFolder\" -TaskName $bootName
+        for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 1
+            $t = Get-ScheduledTask -TaskPath "$bootFolder\" -TaskName $bootName -ErrorAction Ignore
+            if (-not $t -or $t.State -ne 'Running') { break }
+        }
+        Start-Sleep 2
+    }
+    Invoke-BootTask
+    $s = Get-State
+    Check 'while Windows holds the profile, the task stays for the next start' ($s.bootTask -and $s.bootFolder -and $s.profiles -match [regex]::Escape($supportSid)) $null
+    $otherSid = (New-LocalUser -Name 'ci-other' -Password $pw).SID.Value
+    $null = Start-Process "$env:SystemRoot\System32\whoami.exe" -Credential ([pscredential]::new("$env:COMPUTERNAME\ci-other", $pw)) -WorkingDirectory $hersDir -PassThru -Wait -RedirectStandardOutput (Join-Path $hersDir 'other.txt')
+    $its = { Get-CimInstance Win32_UserProfile -Filter "SID='$otherSid'" }
+    for ($i = 0; $i -lt 60 -and (& $its).Loaded; $i++) { Start-Sleep 1 }
+    Check 'the other account has a profile, and Windows has let go of it' ((& $its) -and -not (& $its).Loaded) (& $its | Select-Object LocalPath, Loaded | ConvertTo-Json -Compress)
+    $boot = Get-TaskFolder $bootFolder
+    $xml = $boot.GetTask($bootName).Xml
+    $code = [regex]::Match($xml, '-EncodedCommand ([A-Za-z0-9+/=]+)').Groups[1].Value
+    $script = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($code))
+    $itsCode = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script.Replace($supportSid, $otherSid)))
+    if (-not $code -or $itsCode -ceq $code) { throw "the task's command does not name ${supportSid}: $script" }
+    $null = $boot.RegisterTask($bootName, $xml.Replace($code, $itsCode), 4, 'S-1-5-18', $null, 5)
+    Invoke-BootTask
+    Remove-LocalUser -Name 'ci-other'
+    $s = Get-State
+    $diff = Compare-State $before $s ($ex | Where-Object { $_ -notin 'bootTask', 'bootFolder' })
+    Check 'then the profile, the task and its folder go' ($diff.Count -eq 0 -and $s.profiles -notmatch $otherSid) (@($diff) + $s.profiles)
+}
 
 Section 'The modules'
 $used = if (Test-Path $loaded) { [IO.File]::ReadAllText($loaded) } else { 'none' }
