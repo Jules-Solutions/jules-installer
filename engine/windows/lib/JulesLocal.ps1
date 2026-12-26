@@ -148,6 +148,13 @@ function Invoke-WithUvToolEnv {
     }
 }
 
+function Get-JulesLocalEnvDir($Uv, $Layout) {
+    # The folder of the environment uv gives jules-local, there or not; '' when uv does not say.
+    $r = Invoke-WithUvToolEnv $Layout { Invoke-Native $Uv.Source @('tool', 'dir') 30 }
+    if ($r.Code -ne 0) { return '' }
+    return Join-Path (($r.Out -split "`r?`n")[0].Trim() -replace '/', '\') 'jules-local'
+}
+
 function Test-RunningImage([string]$Path) {
     # True when Windows runs this .exe now: a running program's file cannot be opened for writing (sharing violation, 32),
     # whatever path it was started by. The open shares everything, so a file that is only read does not count. A virus
@@ -183,10 +190,118 @@ function Get-JulesLocalHolders {
     }
 }
 
+$script:JulesLocalOldCache = '.Life\cache\battlestation\jules-local.sqlite'   # in the vault, where an earlier jules-local kept its cache
+
+function Find-JulesLocalOldCache([string[]]$Vault) {
+    # That file, '' when there is none. -Vault: the vaults a start can look in; the first that has the file counts.
+    foreach ($v in $Vault) {
+        if (-not $v) { continue }
+        if ($v.StartsWith('~')) { $v = $env:USERPROFILE + $v.Substring(1) }
+        $f = Join-Path $v.Replace('/', '\') $script:JulesLocalOldCache -ErrorAction SilentlyContinue   # a drive that is not there
+        if ($f -and (Test-Path -LiteralPath $f -PathType Leaf)) { return $f }
+    }
+    return ''
+}
+
+function Copy-JulesLocalOldCache {
+    # Copies the cache file an earlier jules-local left in the vault (-Old) to the place where jules-local keeps it today, before
+    # anything starts the new version. The one in the vault stays as it is. It is more than a cache: entries wait in it to be
+    # sent, and other programs may keep tables in it.
+    # SQLite's own backup, the old file opened for reading only: a program that has it open is no obstacle, and what stands in
+    # its -wal comes along. SQLite makes a -wal and a -shm for reading and leaves them there: the ones that were not there
+    # before go again. Every table is counted and the copy checked before it gets its name.
+    # What waits may be months old. In the copy it is held, in the way jules-local itself holds an entry it gave up: `jules
+    # cache queue dead` lists them, `jules cache queue revive <id>` releases one. The old file keeps them as they are.
+    # A damaged old file is left alone, and jules-local begins with an empty one beside it.
+    # -Python: the one of the installed tool, which knows the new place, also one she set herself. -ConfigDir: jules-local's
+    # configuration folder, when it is not her own.
+    # Returns @{ State; New; Waiting; Error }: there (the new place is filled), copied, damaged, failed.
+    param([string]$Python, [string]$Old, [string]$ConfigDir)
+    $res = @{ State = 'failed'; New = ''; Waiting = 0; Error = '' }
+    if (-not (Test-Path -LiteralPath $Python)) { $res.Error = "nicht gefunden: $Python"; return $res }
+    $code = @'
+import json, os, sqlite3, sys, uuid
+from contextlib import closing
+from pathlib import Path
+from jules_local.cache.db import resolve_cache_path
+
+old, new = Path(sys.argv[1]), resolve_cache_path()
+r = {"state": "failed", "new": str(new), "waiting": 0, "error": ""}
+tmp = new.with_name(f"{new.name}.{uuid.uuid4().hex[:8]}.tmp")
+beside = [p for p in (Path(f"{old}-wal"), Path(f"{old}-shm")) if not p.exists()]
+
+def tables(c):
+    # not the virtual ones: one of a module Python does not have cannot be read, and its content lies in tables counted here
+    names = [n for (n,) in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND coalesce(sql, '') NOT LIKE 'CREATE VIRTUAL %'").fetchall()]
+    return {n: c.execute('SELECT count(*) FROM "%s"' % n.replace('"', '""')).fetchone()[0] for n in names}
+
+try:
+    if new.exists():
+        r["state"] = "there"
+    else:
+        new.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(old.as_uri() + "?mode=ro", uri=True, timeout=15)) as a:
+            a.execute("BEGIN")  # one state of the file for the check, the count and the copy
+            said = str(a.execute("PRAGMA integrity_check").fetchone()[0])
+            if said != "ok":
+                r["state"], r["error"] = "damaged", " ".join(said.split())[:200]
+            else:
+                have = tables(a)
+                with closing(sqlite3.connect(tmp)) as b:
+                    a.backup(b)
+                    said = str(b.execute("PRAGMA integrity_check").fetchone()[0])
+                    if said != "ok" or tables(b) != have:
+                        raise ValueError("the copy is not the same: " + said[:200])
+                    if "write_back_queue" in have:
+                        r["waiting"] = b.execute("UPDATE write_back_queue SET last_error = '__dead__' WHERE last_error IS NOT '__dead__'").rowcount
+                        b.commit()
+                os.rename(tmp, new)  # refused when the new place was filled in the meantime
+                r["state"] = "copied"
+except Exception as e:
+    r["error"] = f"{type(e).__name__}: {e}"
+    if (getattr(e, "sqlite_errorcode", None) or 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        r["state"] = "damaged"
+finally:
+    try:
+        for p in beside:  # a program that opened the file in the meantime holds them: Windows refuses, and they stay
+            if p.exists():
+                if p.name.endswith("-wal") and p.stat().st_size:
+                    break
+                p.unlink()
+    except OSError:
+        pass
+    for end in ("", "-wal", "-shm", "-journal"):
+        try:
+            os.unlink(str(tmp) + end)
+        except OSError:
+            pass
+print("COPY " + json.dumps(r))
+'@
+    $py = Join-Path ([IO.Path]::GetTempPath()) ('jules-setup-cache-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.py')
+    $saved = $env:JULES_CONFIG_DIR
+    try {
+        [IO.File]::WriteAllText($py, $code, (New-Object Text.UTF8Encoding($false)))
+        if ($ConfigDir) { $env:JULES_CONFIG_DIR = $ConfigDir }
+        $r = Invoke-Native $Python @('-I', $py, $Old) 300
+        $line = @("$($r.Out)" -split "`r?`n" | Where-Object { $_.StartsWith('COPY {') }) | Select-Object -Last 1
+        if (-not $line) { $res.Error = "Code $($r.Code): $(@("$($r.Out)" -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1)"; return $res }
+        $j = $line.Substring(5) | ConvertFrom-Json
+        $res.State = "$($j.state)"; $res.New = "$($j.new)"; $res.Waiting = [int]$j.waiting; $res.Error = "$($j.error)"
+    }
+    catch { $res.State = 'failed'; $res.Error = $_.Exception.Message }
+    finally {
+        if ($ConfigDir) { if ($null -eq $saved) { Remove-Item Env:JULES_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:JULES_CONFIG_DIR = $saved } }
+        Remove-Item -LiteralPath $py -Force -ErrorAction SilentlyContinue
+    }
+    return $res
+}
+
 function Test-JulesLocalMcp {
-    # Starts the installed MCP server over stdio, as Claude Code does, and asks initialize and tools/list. No platform
-    # key, no platform URL and no vault go to it: the check reaches nothing outside this machine and writes into no
-    # vault. Returns @{ Ok; Server; Version; Tools; Error }.
+    # Starts the installed MCP server over stdio, as Claude Code does, and asks initialize and tools/list. The check keeps to
+    # itself: the server gets an empty vault, an empty configuration folder and a cache file of its own. A key that no request
+    # can carry counts as an answer, so jules-local asks no other place for hers; the address is one where nothing listens, and
+    # sending is off. It reads and writes nothing of hers and reaches nothing outside this PC.
+    # Returns @{ Ok; Server; Version; Tools; Error }.
     param([string]$McpExe, [int]$TimeoutSec = 60)
     $res = @{ Ok = $false; Server = ''; Version = ''; Tools = @(); Error = '' }
     if (-not (Test-Path -LiteralPath $McpExe)) { $res.Error = "nicht gefunden: $McpExe"; return $res }
@@ -197,16 +312,25 @@ function Test-JulesLocalMcp {
     $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
     $psi.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
     $psi.CreateNoWindow = $true
-    foreach ($k in 'DEVCLI_API_KEY', 'DEVCLI_API_URL', 'JULES_VAULT_ROOT', 'DEVCLI_VAULT_PATH', 'JULES_SESSION_ID') {
+    foreach ($k in 'DEVCLI_API_KEY', 'DEVCLI_API_URL', 'DEVCLI_VAULT_PATH', 'JULES_SESSION_ID') {
         if ($psi.EnvironmentVariables.ContainsKey($k)) { $psi.EnvironmentVariables.Remove($k) }
     }
-    $psi.EnvironmentVariables['JULES_AGENT_NAME'] = 'jules-setup-check'
-    # its own throwaway cache, so the check never opens the user's jules-local cache
-    $cache = Join-Path ([IO.Path]::GetTempPath()) ('jules-setup-mcp-check-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.sqlite')
-    $psi.EnvironmentVariables['JULES_LOCAL_CACHE_PATH'] = $cache
-    $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
+    $own = Join-Path ([IO.Path]::GetTempPath()) ('jules-setup-mcp-check-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $cache = Join-Path $own 'cache.sqlite'
+    $set = @{
+        JULES_AGENT_NAME = 'jules-setup-check'; PYTHONIOENCODING = 'utf-8'
+        JULES_VAULT_ROOT = (Join-Path $own 'vault'); JULES_CONFIG_DIR = (Join-Path $own 'config'); JULES_LOCAL_CACHE_PATH = $cache
+        JULES_API_KEY = "kein Schl$([char]0xFC)ssel"; JULES_API_URL = 'http://127.0.0.1:9'
+        JULES_LOCAL_CACHE_SYNC = '0'; JULES_LOCAL_WRITEBACK = '0'; JULES_CHANNELS_ENABLED = '0'
+    }
+    foreach ($k in $set.Keys) { $psi.EnvironmentVariables[$k] = $set[$k] }
     $proc = $null
     try {
+        foreach ($d in 'vault', 'config') { New-Item -ItemType Directory -Force -Path (Join-Path $own $d) | Out-Null }
+        [IO.File]::WriteAllBytes($cache, (New-Object byte[] 0))   # there already, so the server takes it as it is
+        # Where the console speaks UTF-8, Windows PowerShell 5.1 begins the input of a program with a byte order mark, and the
+        # server cannot read its first line then. The same code page without the mark:
+        if ([Console]::InputEncoding.GetPreamble().Length) { try { [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) } catch { } }
         $proc = [Diagnostics.Process]::Start($psi)
         $null = $proc.StandardError.ReadToEndAsync()   # drained, never shown: the server logs there
         $deadline = (Get-Date).AddSeconds($TimeoutSec)
@@ -242,13 +366,30 @@ function Test-JulesLocalMcp {
             try { $proc.StandardInput.Close() } catch { }
             if (-not $proc.WaitForExit(15000)) { try { $proc.Kill() } catch { } }
         }
-        foreach ($f in @($cache, "$cache-wal", "$cache-shm")) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $own -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
 function Get-JulesLocalConfigPath {
     # jules-local's own configuration file: ~/.config/devcli/config.toml (Python's Path.home(), USERPROFILE here).
     return Join-Path $env:USERPROFILE '.config\devcli\config.toml'
+}
+
+function Get-JulesLocalConfigFiles {
+    # Where jules-local looks for its configuration, in its order: jules-local.toml in the folder JULES_CONFIG_DIR names and
+    # nowhere else, or else in ~/.config/jules, then the file above.
+    $dir = "$env:JULES_CONFIG_DIR".Trim()
+    if ($dir) { return (Join-Path $dir 'jules-local.toml') }
+    return @((Join-Path $env:USERPROFILE '.config\jules\jules-local.toml'), (Get-JulesLocalConfigPath))
+}
+
+function Get-JulesLocalConfigVault([string[]]$Path) {
+    # The vault_path the first of these configurations names, '' when there is none or it names none. A TOML string, basic or
+    # literal; read, never changed.
+    $file = @($Path | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }) | Select-Object -First 1
+    if (-not $file -or (Read-Utf8 $file) -notmatch '(?m)^\s*vault_path\s*=\s*(?:"(?<b>(?:[^"\\]|\\.)*)"|''(?<l>[^'']*)'')') { return '' }
+    if ($Matches['l']) { return $Matches['l'] }
+    return ([regex]::Replace("$($Matches['b'])", '\\(.)', '$1'))
 }
 
 function Get-JulesLocalConfigText([string]$Vault) {

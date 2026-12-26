@@ -1583,6 +1583,26 @@ sie = "Claude Code ist noch offen. Schliessen Sie es und versuchen Sie es nochma
 du = "fertig, Version {version}"
 sie = "fertig, Version {version}"
 
+[engine.45.speicher_kopieren]
+du = "Der Speicher einer früheren Version wird kopiert. Der alte bleibt, wie er ist."
+sie = "Der Speicher einer früheren Version wird kopiert. Der alte bleibt, wie er ist."
+
+[engine.45.speicher_kopiert]
+du = "Der Speicher der früheren Version ist kopiert. Der alte bleibt, wie er ist."
+sie = "Der Speicher der früheren Version ist kopiert. Der alte bleibt, wie er ist."
+
+[engine.45.speicher_wartend]
+du = "Einträge von früher, die noch nicht gesendet sind: {anzahl}. Davon geht nichts von selbst hinaus."
+sie = "Einträge von früher, die noch nicht gesendet sind: {anzahl}. Davon geht nichts von selbst hinaus."
+
+[engine.45.speicher_beschaedigt]
+du = "Der Speicher der früheren Version ist beschädigt. Er bleibt, wie er ist, und jules-local beginnt neu."
+sie = "Der Speicher der früheren Version ist beschädigt. Er bleibt, wie er ist, und jules-local beginnt neu."
+
+[engine.45.speicher_nicht_kopiert]
+du = "Der Speicher der früheren Version liess sich nicht kopieren. Ruf Jules an, bevor du Claude Code wieder öffnest."
+sie = "Der Speicher der früheren Version liess sich nicht kopieren. Rufen Sie Jules an, bevor Sie Claude Code wieder öffnen."
+
 [engine.45.mcp_antwortet]
 du = "{server} antwortet ({tools} Werkzeuge)"
 sie = "{server} antwortet ({tools} Werkzeuge)"
