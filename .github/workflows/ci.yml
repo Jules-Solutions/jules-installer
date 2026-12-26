@@ -185,8 +185,8 @@ jobs:
   release-snapshot:
     # The release config as a tag would run it, minus publishing: same pinned
     # GoReleaser, same config. The files a release uploads must keep the
-    # names of v0.4.0 (six archives + checksums.txt), only the version differs.
-    name: Release snapshot (same asset names as v0.4.0)
+    # names of v0.4.0 (six archives + checksums.txt), only the version differs, and the Windows program by itself.
+    name: Release snapshot (asset names)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -219,7 +219,7 @@ jobs:
           version: "v2.20.6"
           args: release --snapshot --clean --skip=publish
 
-      - name: Compare asset names with v0.4.0
+      - name: Compare the asset names
         run: |
           set -euo pipefail
           # The v0.4.0 release assets, version replaced by VERSION.
@@ -240,11 +240,21 @@ jobs:
           # The snapshot version becomes VERSION: 0.4.1-SNAPSHOT-abc1234, or 0.5.0-rc.1-SNAPSHOT-abc1234 after a
           # release candidate.
           sed -E 's/^jules-setup_[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?-SNAPSHOT-[0-9a-f]+_/jules-setup_VERSION_/' produced.txt > normalized.txt
-          # checksums.txt must name exactly the six archives.
+          # Windows without the zip: the very program the zip holds, under the download page's name. GoReleaser leaves
+          # it where it was built, and names it in artifacts.json.
+          for arch in amd64 arm64; do
+            name=Jules-Solutions-Installer-$arch.exe
+            [ "$arch" = arm64 ] || name=Jules-Solutions-Installer.exe
+            exe=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .path' dist/artifacts.json)
+            unzip -p dist/jules-setup_*_windows_"$arch".zip jules-setup.exe | cmp - "$exe"
+            grep -qxF "$(sha256sum < "$exe" | cut -d ' ' -f 1)  $name" dist/checksums.txt
+            echo "$name" >> programs.txt
+          done
+          # checksums.txt must name exactly the six archives and these two.
           awk '{print $2}' dist/checksums.txt | LC_ALL=C sort > summed.txt
-          grep -v '^checksums.txt$' produced.txt > archives.txt
+          grep -v '^checksums.txt$' produced.txt | LC_ALL=C sort - programs.txt > archives.txt
           echo "--- produced"; cat produced.txt
           LC_ALL=C sort -o expected.txt expected.txt
           diff -u expected.txt normalized.txt
           diff -u archives.txt summed.txt
-          echo "asset names match v0.4.0"
+          echo "the asset names are right"

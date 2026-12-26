@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/Jules-Solutions/jules-installer/internal/gui"
 )
@@ -57,7 +58,7 @@ func releaseBuildArgs(t *testing.T) []string {
 // measurement): .goreleaser.yaml builds cmd/jules-setup for Windows once,
 // with the window's tags and no -H windowsgui, so a terminal waits for it and
 // gets its exit code (TestReleaseBinaryIsWaitedFor builds it with these
-// flags), and ships it in the archive. Its manifest (asInvoker, per-monitor
+// flags), and ships it in the archive and by itself. Its manifest (asInvoker, per-monitor
 // DPI) is linked from the objects committed in
 // cmd/jules-setup with the elevation work (#13), whose manifest_test pins
 // them to build/windows.
@@ -133,6 +134,103 @@ func TestReleaseConfig(t *testing.T) {
 	}
 	if line := `TAGS="` + gui.WindowBuildTags + `"`; !strings.Contains(string(ci), line) {
 		t.Errorf("ci.yml's cross-compile job does not build the Windows release's form (%s)", line)
+	}
+}
+
+// releaseNames are the files a release of version holds, as .goreleaser.yaml names them. ci.yml compares them with the
+// ones GoReleaser really makes.
+func releaseNames(t *testing.T, version string) []string {
+	t.Helper()
+	root, windows := releaseConfig(t)
+	builds := map[string]map[string]any{}
+	for _, b := range list(root["builds"]) {
+		b := b.(map[string]any)
+		builds[fmt.Sprint(b["id"])] = b
+	}
+	names := []string{fmt.Sprint(root["checksum"].(map[string]any)["name_template"])}
+	for _, a := range list(root["archives"]) {
+		a := a.(map[string]any)
+		tmpl, err := template.New("").Parse(fmt.Sprint(a["name_template"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bare := slices.Equal(strs(a["formats"]), []string{"binary"})
+		for _, id := range strs(a["ids"]) {
+			if bare && id != windows["id"] {
+				t.Errorf("the programs without an archive come from the build %s; want the Windows one alone", id)
+			}
+			for _, system := range strs(builds[id]["goos"]) {
+				ext := ".tar.gz" // GoReleaser's default
+				for _, o := range list(a["format_overrides"]) {
+					if o := o.(map[string]any); o["goos"] == system {
+						ext = "." + strings.Join(strs(o["formats"]), "+")
+					}
+				}
+				if bare {
+					ext = map[string]string{"windows": ".exe"}[system]
+				}
+				for _, arch := range strs(builds[id]["goarch"]) {
+					var name strings.Builder
+					if err := tmpl.Execute(&name, map[string]string{"ProjectName": fmt.Sprint(root["project_name"]), "Version": version, "Os": system, "Arch": arch}); err != nil {
+						t.Fatal(err)
+					}
+					names = append(names, name.String()+ext)
+				}
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// A release holds exactly the files that are asked for: by the two install scripts for each kind of PC, by the download
+// page, and by whoever checks a download. jules-ops' check of the public install path reads the scripts, so it asks for
+// the same names.
+func TestReleaseHoldsWhatIsAskedFor(t *testing.T) {
+	names := releaseNames(t, "9.9.9")
+	want := []string{
+		"Jules-Solutions-Installer-arm64.exe", // the page's program for Windows on ARM; no page asks for it yet
+		"Jules-Solutions-Installer.exe",       // the download page: releases/latest/download/Jules-Solutions-Installer.exe
+		"checksums.txt",                       // the scripts, once they check what they download
+		"jules-setup_9.9.9_darwin_amd64.tar.gz",
+		"jules-setup_9.9.9_darwin_arm64.tar.gz",
+		"jules-setup_9.9.9_linux_amd64.tar.gz",
+		"jules-setup_9.9.9_linux_arm64.tar.gz",
+		"jules-setup_9.9.9_windows_amd64.zip",
+		"jules-setup_9.9.9_windows_arm64.zip",
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("a release holds\n%s\nwant\n%s", strings.Join(names, "\n"), strings.Join(want, "\n"))
+	}
+	for script, c := range map[string]struct {
+		texts   []string // how it names its file: today, and once it reads checksums.txt
+		pattern string   // what both take
+		systems []string
+	}{
+		"install.ps1": {[]string{`"jules-setup_*_windows_${arch}.zip"`, `"jules-setup_[0-9A-Za-z.-]+_windows_$arch\.zip"`}, `^jules-setup_[0-9A-Za-z.-]+_%s_%s\.zip$`, []string{"windows"}},
+		"install.sh":  {[]string{`PATTERN="${OS}_${ARCH}"`, `jules-setup_[0-9A-Za-z.-]+_${os}_${arch}\.tar\.gz`}, `^jules-setup_[0-9A-Za-z.-]+_%s_%s\.tar\.gz$`, []string{"linux", "darwin"}},
+	} {
+		text, err := os.ReadFile(filepath.Join("..", "..", "scripts", script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(c.texts, func(s string) bool { return strings.Contains(string(text), s) }) {
+			t.Errorf("%s names its file in a way this test does not know: does a release hold it?", script)
+		}
+		for _, system := range c.systems {
+			for _, arch := range []string{"amd64", "arm64"} {
+				asked := regexp.MustCompile(fmt.Sprintf(c.pattern, system, arch))
+				var found []string
+				for _, n := range names {
+					if asked.MatchString(n) {
+						found = append(found, n)
+					}
+				}
+				if len(found) != 1 {
+					t.Errorf("%s finds %v for %s/%s; want one file", script, found, system, arch)
+				}
+			}
+		}
 	}
 }
 
