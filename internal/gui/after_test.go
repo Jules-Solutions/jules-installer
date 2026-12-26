@@ -303,6 +303,30 @@ func TestUndoNamesWhatIsLeft(t *testing.T) {
 	}
 }
 
+// When the next undo takes the rest, page 10 says how to get there, Claude Code closed first, and its button is the page's
+// first. Otherwise Jules is the way.
+func TestUndoSaysHowItGoesOn(t *testing.T) {
+	cat := catalog(t)
+	for _, again := range []bool{true, false} {
+		s := richState(t, i18n.Sie)
+		s.Consent.Given = true
+		s.Undo, s.UndoOpen, s.UndoAgain = "teilweise", true, again
+		s.UndoFailed = []UndoPart{{Step: "45", Row: "jules-local"}, {Step: "20", Row: "uv"}}
+		vm, err := SceneView(cat, s, PageFertig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(vm.Actions, func(a Action) bool { return a.ID == ActRueckgaengig })
+		if i < 0 || vm.Actions[i].Disabled || vm.Actions[i].Primary != again {
+			t.Fatalf("another try %v: the buttons %+v", again, vm.Actions)
+		}
+		text := blockText(vm)
+		if !strings.Contains(text, "Geblieben ist: Lokale Werkzeuge von Jules Solutions, ") || strings.Contains(text, "Schliessen Sie Claude Code und klicken Sie nochmals") != again {
+			t.Errorf("another try %v: page 10 says %q", again, text)
+		}
+	}
+}
+
 // Page 10 says what is true: everything is set up only when no part waits for Jules or an administrator; the Start-menu
 // entry is named only when the support is there; and once she reverts, nothing of what is gone is promised. An undo that
 // has not finished is said with the time it began, and its button is then the page's first.

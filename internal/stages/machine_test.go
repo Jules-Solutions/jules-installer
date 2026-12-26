@@ -852,6 +852,74 @@ func TestUndoMachinePart(t *testing.T) {
 	}
 }
 
+// A step that needs her programs was not reverted: Claude Code was open, so jules-local stayed. Then her programs and what
+// step 10 set stay too, in both parts, since the next undo needs them; support access goes all the same. The page names
+// what is left and offers another try, and that one takes the rest. A program that did not go holds nothing back.
+func TestUndoKeepsHerProgramsForTheNextTry(t *testing.T) {
+	list := map[string][]string{"45uw": {js("45", "plan", "jules-local", "engine.45.installieren", nil)},
+		"20uw": {js("20", "plan", "uv", "engine.20.deinstallieren", nil)}}
+	remove := elevate.Entry{Step: support.RemoveStep, Args: map[string]string{}}
+	programs := elevate.Plan{
+		{Step: planToolchain, Args: map[string]string{"Only": strings.Join(elevate.MachinePackages, ","), elevate.UninstallArg: "true"}},
+		{Step: planPrepare, Args: map[string]string{elevate.UninstallArg: "true"}},
+	}
+	all := []string{"70u", "60u", "50u", "45u", "40u", "30u", "20u", "10u"}
+	for _, c := range []struct {
+		name  string
+		first *fakeRunner
+		again bool
+		ran   []string
+		plan  elevate.Plan
+		left  []gui.UndoPart
+	}{
+		{"jules-local stays", &fakeRunner{exit: map[string]int{"45u": 1}}, true, all[:6], elevate.Plan{remove},
+			[]gui.UndoPart{{Step: "45", Row: "jules-local"}, {Step: "20", Row: "uv"}, {Step: "20", Row: "node"}, {Step: "10", Row: rowLongPaths}}},
+		{"the last step before her programs did not start", &fakeRunner{fail: map[string]error{"30u": errors.New("no such file")}}, true, all[:6], elevate.Plan{remove},
+			[]gui.UndoPart{{Step: "30"}, {Step: "20", Row: "uv"}, {Step: "20", Row: "node"}, {Step: "10", Row: rowLongPaths}}},
+		{"one of her programs stays", &fakeRunner{exit: map[string]int{"20u": 1}}, false, all, append(elevate.Plan{remove}, programs...),
+			[]gui.UndoPart{{Step: "20", Row: "uv"}}},
+	} {
+		setup, _, record := undoRecord(t)
+		there := true
+		setup.SupportThere = func() (bool, error) { return there, nil }
+		data := t.TempDir()
+		writeMachineRecord(t, data, `{"version":1,"prepare":{"longPathsBefore":0},"toolchainInstalled":["OpenJS.NodeJS.LTS"]}`)
+		m := &fakeElevated{onRun: func() { there = false }}
+		c.first.out = list
+		f := &FertigStage{Steps: c.first, Setup: setup, Machine: m, DataDir: func() (string, error) { return data, nil }}
+		u := newLineUpdater()
+		undo := func(r *fakeRunner) []string {
+			t.Helper()
+			f.Steps = r
+			if _, err := f.Act(ctx(t), gui.ActRueckgaengig, "", u); err != nil || u.st.Undo != "liste" {
+				t.Fatalf("%s: the list: %v, undo %q", c.name, err, u.st.Undo)
+			}
+			r.runs = nil
+			if _, err := f.Act(ctx(t), gui.ActRueckgaengigJa, "", u); err != nil {
+				t.Fatal(err)
+			}
+			return r.modes()
+		}
+		ran := undo(c.first)
+		left := func(p gui.UndoPart) bool { return slices.Contains(u.st.UndoFailed, p) }
+		if !slices.Equal(ran, c.ran) || len(m.runs()) != 1 || !reflect.DeepEqual(m.runs()[0], c.plan) {
+			t.Errorf("%s: ran %v and as administrator %+v, want %v and %+v", c.name, ran, m.runs(), c.ran, c.plan)
+		}
+		if u.st.Undo != "teilweise" || u.st.UndoAgain != c.again || !u.st.UndoOpen || record().Undo == nil || len(u.st.UndoFailed) != len(c.left) || slices.ContainsFunc(c.left, func(p gui.UndoPart) bool { return !left(p) }) {
+			t.Errorf("%s: undo %q, another try %v, open %v, left %+v; want %v and %+v", c.name, u.st.Undo, u.st.UndoAgain, u.st.UndoOpen, u.st.UndoFailed, c.again, c.left)
+		}
+		if !c.again {
+			continue
+		}
+		if ran = undo(&fakeRunner{out: list}); !slices.Equal(ran, all) || len(m.runs()) != 2 || !reflect.DeepEqual(m.runs()[1], programs) {
+			t.Errorf("%s, the next try: ran %v and as administrator %+v, want %v and then %+v", c.name, ran, m.runs(), all, programs)
+		}
+		if u.st.Undo != "fertig" || u.st.UndoAgain || record().Undo != nil || record().Consent != nil {
+			t.Errorf("%s, the next try: undo %q, another try %v, record %+v; want it finished", c.name, u.st.Undo, u.st.UndoAgain, record())
+		}
+	}
+}
+
 // The texts the machine part names are in the catalog, with the placeholders the stages give.
 func TestMachineTextsInCatalog(t *testing.T) {
 	cat, err := i18n.Default()

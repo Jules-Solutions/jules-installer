@@ -771,7 +771,11 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 		stays = append(stays, t.para(BlockText, "rueckgaengig.arbeit_bleibt", map[string]string{"ordner": s.Fertig.Folder}))
 	}
 	if s.Undo == "teilweise" {
-		vm.Blocks = append(vm.Blocks, t.note(ToneNote, "rueckgaengig.teilweise", map[string]string{"liste": strings.Join(leftNames(t, s.UndoFailed), ", ")}))
+		note := i18n.Key("rueckgaengig.teilweise")
+		if s.UndoAgain {
+			note = "rueckgaengig.nochmals"
+		}
+		vm.Blocks = append(vm.Blocks, t.note(ToneNote, note, map[string]string{"liste": strings.Join(leftNames(t, s.UndoFailed), ", ")}))
 		vm.Blocks = append(vm.Blocks, stays...)
 	}
 	stays = append(stays, t.para(BlockText, "rueckgaengig.bleibt", map[string]string{"eintrag": s.Fertig.KeyItem}))
@@ -782,7 +786,7 @@ func buildFertig(t *tr, s *State, vm *ViewModel) {
 		vm.Blocks = append(vm.Blocks, stays...)
 	}
 	// To finish an undo that did not is what she came back for: its button is the page's first.
-	finish := s.UndoOpen && (s.Undo == "" || s.Undo == "sucht")
+	finish := s.UndoOpen && (s.Undo == "" || s.Undo == "sucht" || s.Undo == "teilweise" && s.UndoAgain)
 	if s.Undo != "fertig" {
 		vm.Actions = append(vm.Actions, Action{ID: ActRueckgaengig, Label: t.k("common.rueckgaengig"), Quiet: !finish, Primary: finish,
 			Disabled: s.Undo == "laeuft" || s.Undo == "sucht"})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -228,7 +229,7 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 	u.Update(func(st *gui.State) {
 		delete(st.Progress, gui.PageFertig)
 		delete(st.Notes, gui.PageFertig)
-		st.Undo, st.UndoAdmin, st.UndoKept, st.UndoFailed = stage, len(mplan) > 0, false, nil
+		st.Undo, st.UndoAdmin, st.UndoKept, st.UndoFailed, st.UndoAgain = stage, len(mplan) > 0, false, nil, false
 		if !whatIf {
 			st.UndoOpen, st.UndoSince = true, formatDate(at)
 		}
@@ -261,6 +262,11 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 		}
 	}}
 	var failed []string
+	// again: a step before her programs' was not reverted. The programs, and what step 10 set, stay for the next undo, which
+	// needs them: uv takes jules-local away, and her profile's steps use git and Claude Code. held are those steps; support
+	// access is not among them.
+	again := false
+	var held []string
 	machineDone := false
 	machine := func() error {
 		machineDone = true
@@ -281,16 +287,24 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 			}
 			return nil
 		}
-		if len(mplan) == 0 {
+		var plan elevate.Plan
+		for _, e := range mplan {
+			if again && (e.Step == planToolchain || e.Step == planPrepare) {
+				held = append(held, undoMachine+e.Step)
+			} else {
+				plan = append(plan, e)
+			}
+		}
+		if len(plan) == 0 {
 			return nil
 		}
-		res, err := runElevated(ctx, f.Machine, mplan, gui.PageFertig, u, f.Log)
+		res, err := runElevated(ctx, f.Machine, plan, gui.PageFertig, u, f.Log)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return err
 		case err != nil:
 			f.Log.printf("fertig: undo of the machine part: %v", err)
-			for _, e := range mplan {
+			for _, e := range plan {
 				failed = append(failed, undoMachine+e.Step)
 			}
 			return nil
@@ -299,7 +313,7 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 			step = undoMachine + s.Step
 			showResult(elevate.Result{Steps: []elevate.StepResult{s}}, rows.Line, f.Log)
 		}
-		for _, s := range failedSteps(mplan, res, "") {
+		for _, s := range failedSteps(plan, res, "") {
 			failed = append(failed, undoMachine+s)
 		}
 		return nil
@@ -312,12 +326,18 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 	}
 	kept := false
 	for _, s := range steps {
-		if !machineDone && !stepLess(planToolchain, s.ID) {
+		programs := !stepLess(planToolchain, s.ID) // step 20 or 10
+		if !machineDone && programs {
 			if err := machine(); err != nil {
 				return err
 			}
 		}
+		if again && programs {
+			held = append(held, s.ID)
+			continue
+		}
 		step = s.ID
+		before := len(failed)
 		exit, stderr, err := f.Steps.RunStep(ctx, s, rows.Line)
 		switch {
 		case err == nil && s.ID == stepVault && exit == exitKept:
@@ -332,6 +352,7 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 			f.Log.printf("fertig: undo of step %s ended with %d; stderr: %s", s.ID, exit, stderr)
 			failed = append(failed, s.ID)
 		}
+		again = again || !whatIf && !programs && len(failed) > before
 	}
 	if !machineDone {
 		if err := machine(); err != nil {
@@ -354,8 +375,11 @@ func (f *FertigStage) undo(ctx context.Context, u PageUpdater, whatIf bool) erro
 		return nil
 	}
 	if len(failed) > 0 {
+		if len(held) > 0 {
+			f.Log.printf("fertig: steps %s stay for the next undo", strings.Join(held, ", "))
+		}
 		u.Update(func(st *gui.State) {
-			st.Undo, st.UndoKept, st.UndoFailed = "teilweise", kept, leftParts(failed, f.list, reverted)
+			st.Undo, st.UndoKept, st.UndoFailed, st.UndoAgain = "teilweise", kept, append(leftParts(failed, f.list, reverted), heldParts(held, f.list)...), again
 		})
 		return nil
 	}
@@ -375,6 +399,17 @@ func leftParts(failed []string, list []gui.UndoPart, reverted map[gui.UndoPart]b
 		}
 		if len(out) == n {
 			out = append(out, gui.UndoPart{Step: strings.TrimPrefix(step, undoMachine)})
+		}
+	}
+	return out
+}
+
+// heldParts are the rows the list named of the steps that wait for the next undo.
+func heldParts(held []string, list []gui.UndoPart) []gui.UndoPart {
+	var out []gui.UndoPart
+	for _, p := range list {
+		if slices.Contains(held, p.Step) {
+			out = append(out, gui.UndoPart{Step: strings.TrimPrefix(p.Step, undoMachine), Row: p.Row})
 		}
 	}
 	return out

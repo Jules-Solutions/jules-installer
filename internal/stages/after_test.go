@@ -922,7 +922,7 @@ func TestParseMCPList(t *testing.T) {
 
 // «Rückgängig machen»: first the list (-Uninstall -WhatIf), then her second click reverts, both in reverse step
 // order; step 30 never gets -Force, so her vault and her repository stay; the marks after her consent go once every
-// step reverted, and a failed step does not stop the others.
+// step reverted, and a failed step stops none of the others but her programs, which the next try needs.
 func TestUndoReverseOrder(t *testing.T) {
 	setup, state := newSetup(t, afterBundle(t, afterProfile(false), nil))
 	for _, p := range append([]gui.PageID{gui.PageEinverstanden}, AfterConsent...) {
@@ -981,7 +981,7 @@ func TestUndoReverseOrder(t *testing.T) {
 	if err := setup.Mark(gui.PageEinverstanden, StageDone); err != nil {
 		t.Fatal(err)
 	}
-	// A failed step: the others still run, the marks stay, the page says which.
+	// A failed step: the others still run, but for steps 20 and 10, the marks stay, the page says which.
 	for _, p := range AfterConsent {
 		if err := setup.Mark(p, StageDone); err != nil {
 			t.Fatal(err)
@@ -993,10 +993,11 @@ func TestUndoReverseOrder(t *testing.T) {
 	if _, err := f2.Act(ctx(t), gui.ActRueckgaengigJa, "", u2); err != nil {
 		t.Fatal(err)
 	}
-	if got := r2.modes(); !slices.Equal(got, wu) {
-		t.Errorf("after a failure the revert ran %v, want all of %v", got, wu)
+	most := wu[:len(wu)-2]
+	if got := r2.modes(); !slices.Equal(got, most) {
+		t.Errorf("after a failure the revert ran %v, want %v", got, most)
 	}
-	if u2.st.Undo != "teilweise" || !slices.Equal(u2.st.UndoFailed, []gui.UndoPart{{Step: "50"}}) || len(stagesOf(t, state)) != marked {
+	if u2.st.Undo != "teilweise" || !u2.st.UndoAgain || !slices.Equal(u2.st.UndoFailed, []gui.UndoPart{{Step: "50"}}) || len(stagesOf(t, state)) != marked {
 		t.Errorf("failed step: undo %q, left %+v, stages %v", u2.st.Undo, u2.st.UndoFailed, stagesOf(t, state))
 	}
 	// A step that does not even start stops the others as little.
@@ -1005,7 +1006,7 @@ func TestUndoReverseOrder(t *testing.T) {
 	if _, err := (&FertigStage{Steps: r4, Setup: setup}).Act(ctx(t), gui.ActRueckgaengigJa, "", u4); err != nil {
 		t.Fatal(err)
 	}
-	if got := r4.modes(); !slices.Equal(got, wu) || u4.st.Undo != "teilweise" || !slices.Equal(u4.st.UndoFailed, []gui.UndoPart{{Step: "50"}}) {
+	if got := r4.modes(); !slices.Equal(got, most) || u4.st.Undo != "teilweise" || !slices.Equal(u4.st.UndoFailed, []gui.UndoPart{{Step: "50"}}) {
 		t.Errorf("a step did not start: ran %v, undo %q, left %+v", got, u4.st.Undo, u4.st.UndoFailed)
 	}
 	// The undo that did not finish is marked. The next one finds nothing left to revert: that finishes it.
