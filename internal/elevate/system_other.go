@@ -46,6 +46,7 @@ func (otherAliasFS) JunctionTarget(string) (string, error) { return "", errNotWi
 func (otherAliasFS) Mkdir(string) error                    { return errNotWindows }
 func (otherAliasFS) MakeJunction(string, string) error     { return errNotWindows }
 func (otherAliasFS) RemoveDir(string) error                { return errNotWindows }
+func (otherAliasFS) Hold(string) (func(), error)           { return nil, errNotWindows }
 
 // openPlan opens the plan file. The elevated phase runs on Windows only; elsewhere the runner's tests read their
 // plan files from their own temp folders.
