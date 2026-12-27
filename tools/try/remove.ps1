@@ -3,7 +3,7 @@
 # a moment. -Left: how many start files are expected to stay after the step in the second case; none in the first. Exit 0: as
 # expected.
 param([int]$Left)
-$ErrorActionPreference = 'Continue'; $root = Join-Path $env:RUNNER_TEMP "J$([char]0xFC)rg M$([char]0xFC)ller"   # as a person's folder is called; $bin = "$root\bin"; $tools = "$root\tools"; $src = "$root\src"
+$ErrorActionPreference = 'Continue'; $root = Join-Path $env:RUNNER_TEMP "J$([char]0xFC)rg M$([char]0xFC)ller"; $bin = "$root\bin"; $tools = "$root\tools"; $src = "$root\src"
 New-Item -ItemType Directory -Force "$src\jules_local", $bin, "$root\home\Test.Life" | Out-Null
 $u8 = New-Object Text.UTF8Encoding($false)
 [IO.File]::WriteAllText("$src\pyproject.toml", "[project]`nname = `"jules-local`"`nversion = `"9.9.9`"`nrequires-python = `">=3.12`"`n[project.scripts]`njules = `"jules_local:main`"`njules-local-mcp = `"jules_local:main`"`n[build-system]`nrequires = [`"hatchling`"]`nbuild-backend = `"hatchling.build`"`n", $u8)
