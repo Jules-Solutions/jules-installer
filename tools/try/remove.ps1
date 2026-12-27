@@ -1,5 +1,7 @@
 # What the real uv does with a tool that runs when it is removed, and what step 45 -Uninstall makes of what is left.
-# -Left: how many start files are expected to stay after the step. Exit 0: as expected.
+# Twice: with the tool running, and with one start file that nobody runs and nobody can delete, as a virus scanner has it for
+# a moment. -Left: how many start files are expected to stay after the step in the second case; none in the first. Exit 0: as
+# expected.
 param([int]$Left)
 $ErrorActionPreference = 'Continue'; $root = Join-Path $env:RUNNER_TEMP 'remove'; $bin = "$root\bin"; $tools = "$root\tools"; $src = "$root\src"
 New-Item -ItemType Directory -Force "$src\jules_local", $bin, "$root\home\Test.Life" | Out-Null
@@ -25,7 +27,16 @@ $env:JULES_SETUP_STATE = "$root\state.json"
 [IO.File]::WriteAllText($env:JULES_SETUP_STATE, (@{ version = 1; julesLocal = @{ version = '9.9.9'; commit = ('a' * 40); binDir = $bin; toolDir = $tools; installed = '2026-12-01' } } | ConvertTo-Json -Depth 5), $u8)
 $exe = (Get-Process -Id $PID).Path
 Show 'step 45 -Uninstall once it ended' { & $exe -NoProfile -ExecutionPolicy Bypass -File engine\windows\steps\45-Install-JulesLocal.ps1 -Client $client -Uninstall -VendorDir "$root\none" -BinDir $bin -ToolDir $tools -ConfigPath "$root\config.toml" -VaultParent "$root\home" }
-$n = @(Get-ChildItem $bin -Filter *.exe -ErrorAction SilentlyContinue).Count; $rec = [bool]([IO.File]::ReadAllText($env:JULES_SETUP_STATE) | ConvertFrom-Json).julesLocal
-Show 'uv tool uninstall once more' { uv tool uninstall jules-local }
-"start files left after the step: $n (expected $Left), record kept: $rec, environment there: $(Test-Path "$tools\jules-local")"
-exit [int]($n -ne $Left -or $rec -or (Test-Path "$tools\jules-local"))
+function Get-Left { @(Get-ChildItem $bin -Filter *.exe -ErrorAction SilentlyContinue).Count }
+$n1 = Get-Left; Show 'uv tool uninstall once more' { uv tool uninstall jules-local }
+"FIRST CASE: start files left after the step: $n1 (expected 0), environment there: $(Test-Path "$tools\jules-local")"
+
+[IO.File]::WriteAllText($env:JULES_SETUP_STATE, (@{ version = 1; julesLocal = @{ version = '9.9.9'; commit = ('a' * 40); binDir = $bin; toolDir = $tools; installed = '2026-12-01' } } | ConvertTo-Json -Depth 5), $u8)
+Show 'install again' { uv tool install --python 3.12 $src }
+$h = [IO.File]::Open("$bin\jules-local-mcp.exe", 'Open', 'Read', 'ReadWrite')
+Show 'uv tool uninstall while one start file cannot be deleted' { uv tool uninstall jules-local }
+$h.Close()
+Show 'step 45 -Uninstall once it can' { & $exe -NoProfile -ExecutionPolicy Bypass -File engine\windows\steps\45-Install-JulesLocal.ps1 -Client $client -Uninstall -VendorDir "$root\none" -BinDir $bin -ToolDir $tools -ConfigPath "$root\config.toml" -VaultParent "$root\home" }
+$n2 = Get-Left; $rec = [bool]([IO.File]::ReadAllText($env:JULES_SETUP_STATE) | ConvertFrom-Json).julesLocal
+"SECOND CASE: start files left after the step: $n2 (expected $Left), record kept: $rec, environment there: $(Test-Path "$tools\jules-local")"
+exit [int]($n1 -ne 0 -or $n2 -ne $Left -or $rec -or (Test-Path "$tools\jules-local"))
