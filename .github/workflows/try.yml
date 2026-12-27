@@ -1,0 +1,118 @@
+name: try
+on:
+  push:
+    branches: [try/small-points]
+permissions:
+  contents: read
+jobs:
+  controls:
+    name: controls (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025, macos-26-intel]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: go test -count=20 -run "TestHeadStartIsTheWholeWait|TestReadIsFree" ./internal/gate/
+      - run: python3 tools/try/controls.py
+        env: { PYTHONUTF8: "1" }
+        shell: bash
+  code:
+    name: exit code (${{ matrix.sh }}, busy ${{ matrix.busy }})
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        sh: [powershell, pwsh]
+        busy: [0, 8]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: go build -o seven.exe ./tools/try/seven
+      - shell: pwsh
+        run: |
+          $b = @(if (${{ matrix.busy }}) { 1..${{ matrix.busy }} | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) { }' -PassThru } })
+          try { ./tools/try/code2.ps1 -Shell ${{ matrix.sh }} } finally { $b | Stop-Process -Force }
+  undo:
+    name: step 45 (${{ matrix.os }}, ${{ matrix.sh }}, ${{ matrix.step }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        sh: [powershell, pwsh]
+        step: [this change, main, answer decides, start files stay]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with: { fetch-depth: 0 }
+      - if: matrix.step == 'main'
+        shell: bash
+        run: git show origin/main:engine/windows/steps/45-Install-JulesLocal.ps1 > engine/windows/steps/45-Install-JulesLocal.ps1
+      - if: matrix.step == 'answer decides' || matrix.step == 'start files stay'
+        shell: bash
+        run: |
+          python3 - <<'E'
+          import os
+          p = "engine/windows/steps/45-Install-JulesLocal.ps1"; t = open(p, encoding="utf-8", newline="").read()
+          a, b = {"answer decides": ("elseif ($left.Count) {", "elseif ($false) {"), "start files stay": ("elseif ($envDir) {", "elseif ($false) {")}[os.environ["CTL"]]
+          assert t.count(a) == 1; open(p, "w", encoding="utf-8", newline="").write(t.replace(a, b))
+          E
+        env: { CTL: "${{ matrix.step }}" }
+      - shell: pwsh
+        run: |
+          & ${{ matrix.sh }} -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalHolders.ps1; $c = $LASTEXITCODE
+          $want = [int]('${{ matrix.step }}' -ne 'this change')
+          "exit $c, want $want"; exit [int]($c -ne $want)
+  measure:
+    name: uv removes a running tool (${{ matrix.os }}, ${{ matrix.sh }}, ${{ matrix.step }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        sh: [powershell, pwsh]
+        step: [this change, main]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with: { fetch-depth: 0 }
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        with:
+          version: "0.11.24"
+      - if: matrix.step == 'main'
+        shell: bash
+        run: git show origin/main:engine/windows/steps/45-Install-JulesLocal.ps1 > engine/windows/steps/45-Install-JulesLocal.ps1
+      - shell: pwsh
+        run: |
+          & ${{ matrix.sh }} -NoProfile -ExecutionPolicy Bypass -File tools/try/remove.ps1 -Left ${{ matrix.step == 'main' && 1 || 0 }}; exit $LASTEXITCODE
+  all:
+    name: everything once (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: go vet ./... && go test ./...
+        shell: bash
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-Parse.ps1; exit $LASTEXITCODE
