@@ -148,7 +148,7 @@ function Invoke-Step45 {
     [IO.File]::WriteAllText((Join-Path $fake 'half'), '')
     $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places
     Assert ($r.Code -eq 0 -and $r.Uv -eq 1 -and -not $r.Recorded -and -not (Test-Path -LiteralPath $start) -and (Test-Path -LiteralPath $others)) "undo, permit: after a removal that stopped half way the start file goes too, somebody else's program stays (exit $($r.Code), recorded $($r.Recorded), left: $(@(Get-ChildItem -LiteralPath $bin -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '))"
-    Reset-Install; Write-UndoState; Set-Start; $reader = [IO.File]::Open($start, 'Open', 'Read', 'Read')
+    Reset-Install; Write-UndoState; Set-Start; $reader = [IO.File]::Open($start, 'Open', 'Read', 'ReadWrite')   # as a virus scanner may have it: nobody runs it, and nobody can delete it
     try { $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places } finally { $reader.Close() }
     $miss = @($r.Lines | Where-Object { $_.kind -eq 'miss' })
     Assert ($r.Code -eq 1 -and $r.Recorded -and $miss.Count -eq 1 -and $miss[0].id -eq 'jules-local' -and $miss[0].text -like "*geblieben: *jules-local-mcp.exe") "undo, deny: a start file that cannot go counts as left, and the record stays (exit $($r.Code), $($miss | ForEach-Object { $_.text }))"
