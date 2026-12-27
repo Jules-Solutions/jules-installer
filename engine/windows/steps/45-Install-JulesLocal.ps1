@@ -95,18 +95,24 @@ if ($Uninstall) {
         }
         else {
             $r = Invoke-WithUvToolEnv $layout { Invoke-Native $uv.Source @('tool', 'uninstall', 'jules-local') 300 }
-            $gone = $r.Code -eq 0 -or $r.Out -match 'not installed'; $left = @()
+            $gone = $r.Code -eq 0 -or $r.Out -match 'not installed'; $left = @(); $unseen = @()
             if ($gone) {
                 # uv deletes the environment first, its own record of the start files with it, and the start files last. One
                 # it cannot delete then stays: its next call says "not installed" and leaves it there. Without the environment
-                # it starts nothing, so it goes here. What is on the disk decides, not uv's answer.
+                # it starts nothing, so it goes here. What is on the disk decides, not uv's answer; what could not be looked at
+                # is not gone either, and the record stays for the next try.
                 $envDir = Get-JulesLocalEnvDir $uv $layout
-                if ($envDir -and (Test-Path -LiteralPath $envDir)) { $left += $envDir }
-                elseif ($envDir) { foreach ($f in @(Get-JulesLocalLaunchers $layout)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
-                $left += @(Get-JulesLocalLaunchers $layout)
+                $envState = 'unknown'; if ($envDir) { $envState = Get-PathState $envDir } else { $envDir = 'der Ordner, in dem uv jules-local hat' }
+                if ($envState -eq 'there') { $left += $envDir }
+                elseif ($envState -eq 'unknown') { $unseen += $envDir }
+                else { foreach ($f in @(Get-JulesLocalLaunchers $layout | Where-Object { $_.Known })) { Remove-Item -LiteralPath $f.Path -Force -ErrorAction SilentlyContinue } }
+                foreach ($f in @(Get-JulesLocalLaunchers $layout)) { if ($f.Known) { $left += $f.Path } else { $unseen += $f.Path } }
             }
             if (-not $gone) { Add-Report 'MISS' "uv tool uninstall jules-local fehlgeschlagen (Code $($r.Code)): $((($r.Out -split "`r?`n") | Select-Object -Last 2) -join ' / ')" -Id 'jules-local' }
-            elseif ($left.Count) { Add-Report 'MISS' "jules-local nicht ganz entfernt, geblieben: $($left -join ', ')" -Id 'jules-local' }
+            elseif ($left.Count -or $unseen.Count) {
+                $what = @(); if ($left.Count) { $what += "geblieben: $($left -join ', ')" }; if ($unseen.Count) { $what += "nicht zu prüfen: $($unseen -join ', ')" }
+                Add-Report 'MISS' "jules-local nicht ganz entfernt, $($what -join '; ')" -Id 'jules-local'
+            }
             else {
                 if (Test-Path -LiteralPath $layout.Build) { Remove-Item -LiteralPath $layout.Build -Force }
                 if ((Test-Path -LiteralPath $layout.BinDir) -and -not @(Get-ChildItem -LiteralPath $layout.BinDir -Force).Count) { Remove-Item -LiteralPath $layout.BinDir -Force }
