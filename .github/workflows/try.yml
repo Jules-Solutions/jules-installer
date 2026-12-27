@@ -1,0 +1,49 @@
+name: try
+on:
+  push:
+    branches: [try/small-points-3]
+permissions:
+  contents: read
+jobs:
+  undo:
+    name: step 45 and its controls (${{ matrix.os }}, ${{ matrix.sh }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        sh: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - run: python tools/try/step45.py ${{ matrix.sh }}
+        shell: pwsh
+        env: { PYTHONUTF8: "1" }
+  measure:
+    name: the real uv (${{ matrix.os }}, ${{ matrix.sh }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        sh: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        with:
+          version: "0.11.24"
+      - run: "& ${{ matrix.sh }} -NoProfile -ExecutionPolicy Bypass -File tools/try/remove.ps1 -Left 0; exit $LASTEXITCODE"
+        shell: pwsh
+  all:
+    name: everything once (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: go vet ./... && go test -short ./... && powershell -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-Parse.ps1 && pwsh -NoProfile -File engine/windows/tools/Test-Parse.ps1
+        shell: pwsh
