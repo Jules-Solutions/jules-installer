@@ -97,9 +97,9 @@ if ($Uninstall) {
             $r = Invoke-WithUvToolEnv $layout { Invoke-Native $uv.Source @('tool', 'uninstall', 'jules-local') 300 }
             $gone = $r.Code -eq 0 -or $r.Out -match 'not installed'; $left = @()
             if ($gone) {
-                # uv deletes the environment first and the start files after it. Stopped in between, it knows the start files
-                # no longer: the next call takes the rest of the environment or says "not installed", and they stay. They
-                # start nothing without it, so they go here. What is on the disk decides, not uv's answer.
+                # uv deletes the environment first, its own record of the start files with it, and the start files last. One
+                # it cannot delete then stays: its next call says "not installed" and leaves it there. Without the environment
+                # it starts nothing, so it goes here. What is on the disk decides, not uv's answer.
                 $envDir = Get-JulesLocalEnvDir $uv $layout
                 if ($envDir -and (Test-Path -LiteralPath $envDir)) { $left += $envDir }
                 elseif ($envDir) { foreach ($f in @(Get-JulesLocalLaunchers $layout)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
