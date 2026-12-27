@@ -155,12 +155,37 @@ function Get-JulesLocalEnvDir($Uv, $Layout) {
     return Join-Path (($r.Out -split "`r?`n")[0].Trim() -replace '/', '\') 'jules-local'
 }
 
+function Get-PathState([string]$Path) {
+    # 'there', 'gone', or 'unknown' when Windows does not say: no right to look, or a drive that is not there now. Test-Path
+    # answers $false for all of these but the first.
+    try { [void][IO.File]::GetAttributes($Path); return 'there' }
+    catch [IO.FileNotFoundException] { }
+    catch [IO.DirectoryNotFoundException] { }
+    catch { return 'unknown' }
+    if ([IO.Directory]::Exists([IO.Path]::GetPathRoot($Path))) { return 'gone' }
+    return 'unknown'
+}
+
 function Get-JulesLocalLaunchers($Layout) {
-    # The start files uv made for jules-local in its bin folder, there or left there. Each carries the path of the Python it
-    # starts, the one of jules-local's own environment; another program in that folder does not.
-    if (-not (Test-Path -LiteralPath $Layout.BinDir)) { return }
-    foreach ($f in @(Get-ChildItem -LiteralPath $Layout.BinDir -Filter '*.exe' -File)) {
-        if ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f.FullName)).IndexOf('\jules-local\Scripts\python', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $f.FullName }
+    # What is left of the start files uv made for jules-local in its bin folder, as @{ Path; Known }. Each carries the whole
+    # path of the Python it starts, in an environment called jules-local. It is left over only when that Python is gone: with
+    # it the file belongs to an install that works, wherever that is. A program that merely holds the words, as our own
+    # installer does, names no path. Known is $false for what could not be looked at: that is not the same as nothing.
+    if ((Get-PathState $Layout.BinDir) -eq 'gone') { return }
+    # not Get-ChildItem: in PowerShell 7 it answers a folder it may not list with nothing at all, and no error
+    try { $files = @([IO.Directory]::GetFiles($Layout.BinDir) | Where-Object { [IO.Path]::GetExtension($_) -eq '.exe' }) }
+    catch { return [pscustomobject]@{ Path = $Layout.BinDir; Known = $false } }
+    $python = '(?i)(?:[a-z]:|\\\\[^\\/:*?"<>|\x00-\x1f]+)\\(?:[^\\/:*?"<>|\x00-\x1f]+\\)*?jules-local\\Scripts\\pythonw?\.exe'
+    foreach ($f in $files) {
+        $text = $null
+        for ($i = 1; $null -eq $text -and $i -le 3; $i++) {   # a virus scanner holds a file for a moment
+            if ($i -gt 1) { Start-Sleep -Milliseconds 300 }
+            try { $s = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete'); try { $text = (New-Object IO.StreamReader($s, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $s.Close() } } catch { }
+        }
+        if ($null -eq $text) { [pscustomobject]@{ Path = $f; Known = $false }; continue }
+        $states = @([regex]::Matches($text, $python) | ForEach-Object { $_.Value } | Select-Object -Unique | ForEach-Object { Get-PathState $_ })
+        if (-not $states.Count -or $states -contains 'there') { continue }
+        [pscustomobject]@{ Path = $f; Known = ($states -notcontains 'unknown') }
     }
 }
 
