@@ -87,7 +87,7 @@ if ($Uninstall) {
     else {
         $layout = Get-JulesLocalLayout $p $VendorDir $rec.binDir $rec.toolDir
         $uv = Get-Command uv -ErrorAction SilentlyContinue
-        if (-not $uv) { Add-MissingToolReport 'uv' 'jules-local entfernen (uv tool uninstall)' }
+        if (-not $uv) { Add-MissingToolReport 'uv' 'jules-local entfernen (uv tool uninstall)' -Id 'jules-local' }   # what is left is jules-local, not uv
         elseif (-not $PSCmdlet.ShouldProcess('jules-local', 'uv tool uninstall jules-local')) { Add-Report 'PLAN' "jules-local entfernen: uv tool uninstall jules-local ($($layout.BinDir))" -Id 'jules-local' }
         elseif (($held = @(Get-JulesLocalHolders $layout $uv.Source)).Count) {
             # before uv, which would stop half way at a program that runs
@@ -95,7 +95,18 @@ if ($Uninstall) {
         }
         else {
             $r = Invoke-WithUvToolEnv $layout { Invoke-Native $uv.Source @('tool', 'uninstall', 'jules-local') 300 }
-            if ($r.Code -ne 0 -and $r.Out -notmatch 'not installed') { Add-Report 'MISS' "uv tool uninstall jules-local fehlgeschlagen (Code $($r.Code)): $((($r.Out -split "`r?`n") | Select-Object -Last 2) -join ' / ')" }
+            $gone = $r.Code -eq 0 -or $r.Out -match 'not installed'; $left = @()
+            if ($gone) {
+                # uv deletes the environment first and the start files after it. Stopped in between, it knows the start files
+                # no longer: the next call takes the rest of the environment or says "not installed", and they stay. They
+                # start nothing without it, so they go here. What is on the disk decides, not uv's answer.
+                $envDir = Get-JulesLocalEnvDir $uv $layout
+                if ($envDir -and (Test-Path -LiteralPath $envDir)) { $left += $envDir }
+                elseif ($envDir) { foreach ($f in @(Get-JulesLocalLaunchers $layout)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
+                $left += @(Get-JulesLocalLaunchers $layout)
+            }
+            if (-not $gone) { Add-Report 'MISS' "uv tool uninstall jules-local fehlgeschlagen (Code $($r.Code)): $((($r.Out -split "`r?`n") | Select-Object -Last 2) -join ' / ')" -Id 'jules-local' }
+            elseif ($left.Count) { Add-Report 'MISS' "jules-local nicht ganz entfernt, geblieben: $($left -join ', ')" -Id 'jules-local' }
             else {
                 if (Test-Path -LiteralPath $layout.Build) { Remove-Item -LiteralPath $layout.Build -Force }
                 if ((Test-Path -LiteralPath $layout.BinDir) -and -not @(Get-ChildItem -LiteralPath $layout.BinDir -Force).Count) { Remove-Item -LiteralPath $layout.BinDir -Force }

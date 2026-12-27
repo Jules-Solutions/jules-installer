@@ -184,8 +184,8 @@ func releaseNames(t *testing.T, version string) []string {
 }
 
 // A release holds exactly the files that are asked for: by the two install scripts for each kind of PC, by the download
-// page, and by whoever checks a download. jules-ops' check of the public install path reads the scripts, so it asks for
-// the same names.
+// page, and by whoever checks a download. jules-ops' check of the public install path takes its names from the Windows
+// script.
 func TestReleaseHoldsWhatIsAskedFor(t *testing.T) {
 	names := releaseNames(t, "9.9.9")
 	want := []string{

@@ -162,13 +162,74 @@ func TestReadIsFreeWithItsAnswer(t *testing.T) {
 	if late.Load() > 0 {
 		t.Fatalf("%d reads right after an answer were refused", late.Load())
 	}
-	// A read that hangs still keeps the next one out.
+	// A read that hangs still keeps the next one out: that one is refused and never starts, which its error alone would not
+	// say.
 	hang := make(chan struct{})
 	defer close(hang)
-	wait := func() (int, error) { <-hang; return 0, nil }
+	var started atomic.Int64
+	wait := func() (int, error) { started.Add(1); <-hang; return 0, nil }
 	for i := range 2 {
 		if _, err := read(&busy, time.Millisecond, wait); !errors.Is(err, ErrTimeout) {
 			t.Fatalf("read %d of one that hangs: %v, want %v", i, err, ErrTimeout)
+		}
+		for started.Load() == 0 { // the first may still be on its way
+			time.Sleep(time.Millisecond)
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // a second one would be on its way as well
+	if n := started.Load(); n != 1 {
+		t.Fatalf("%d reads hang, want the first alone", n)
+	}
+}
+
+// A hung step holds the next one back for its head start, not for a few of them. A pause of the machine only makes a time
+// longer, so the shortest of up to five counts.
+func TestHeadStartIsTheWholeWait(t *testing.T) {
+	hung := func(what string) (*Engine, *fakeSystem, func()) {
+		e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
+		clk.advance(time.Second)
+		sys.setSessions(200)
+		e.Tick()
+		settle(e, sys)
+		release := make(chan struct{})
+		sys.mu.Lock()
+		sys.block = map[string]chan struct{}{what: release}
+		sys.mu.Unlock()
+		return e, sys, func() { close(release); settle(e, sys) }
+	}
+	for name, wait := range map[string]func() time.Duration{
+		"the block step in the engine": func() time.Duration {
+			e, sys, done := hung(string(ActBlockOn))
+			defer done()
+			e.Command(owner, Request{Cmd: CmdLock})
+			waitCall(t, sys, string(ActEndSupportProcesses))
+			return sys.gapBetween(string(ActBlockOn), string(ActEndSupportProcesses))
+		},
+		"an observation in the engine": func() time.Duration {
+			e, sys, done := hung("observe")
+			defer done()
+			e.enqueue([]Action{{Kind: ActTamperCheck}})
+			waitCall(t, sys, "observe")
+			start := time.Now()
+			e.Command(owner, Request{Cmd: CmdLock})
+			waitCall(t, sys, string(ActSshdStop))
+			return time.Since(start)
+		},
+		"the block step in the guard": func() time.Duration {
+			g := &fakeGuard{running: true, blockBlock: make(chan struct{})}
+			defer close(g.blockBlock)
+			GuardRun(g, testTimeouts.HeadStart, testTimeouts.Effect)
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return g.at[2].Sub(g.at[1])
+		},
+	} {
+		limit, short := 4*testTimeouts.HeadStart, time.Hour
+		for i := 0; i < 5 && short > limit; i++ {
+			short = min(short, wait())
+		}
+		if short > limit {
+			t.Errorf("%s hangs, and the next one waits %s at the least; the head start is %s", name, short, testTimeouts.HeadStart)
 		}
 	}
 }
@@ -395,7 +456,7 @@ func TestEngineLockOvertakesHungOpen(t *testing.T) {
 }
 
 // r2 review finding 4: a close queued while a tamper observation hangs
-// reaches sshd-stop within two head starts.
+// reaches sshd-stop long before that observation's deadline.
 func TestEngineCloseNotBehindHungObserve(t *testing.T) {
 	e, sys, _, clk := newTestEngine(t, ModeAufAnfrage, true)
 	clk.advance(time.Second)

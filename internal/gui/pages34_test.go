@@ -94,12 +94,12 @@ func TestEinverstandenNamesPlanAndRemote(t *testing.T) {
 	}
 }
 
-// Every row the engine can plan under one program's id is one line of its own on page 4: the copy of the old cache
-// file is not a second «Lokale Werkzeuge von Jules Solutions».
+// Page 4 names jules-local once, however many rows the engine plans for it, and the copy of the old cache file by a name of
+// its own.
 func TestEinverstandenNamesTheCopyOfTheOldCache(t *testing.T) {
 	s := richState(t, i18n.Sie)
 	s.Phases[PageEinverstanden] = PhaseDone
-	s.PlanIDs = []string{"jules-local", "jules-local-speicher"}
+	s.PlanIDs = []string{"jules-local", "jules-local-download", "jules-local-speicher", "jules-local-konfiguration"}
 	vm, err := SceneView(catalog(t), s, PageEinverstanden)
 	if err != nil {
 		t.Fatal(err)
