@@ -155,6 +155,15 @@ function Get-JulesLocalEnvDir($Uv, $Layout) {
     return Join-Path (($r.Out -split "`r?`n")[0].Trim() -replace '/', '\') 'jules-local'
 }
 
+function Get-JulesLocalLaunchers($Layout) {
+    # The start files uv made for jules-local in its bin folder, there or left there. Each carries the path of the Python it
+    # starts, the one of jules-local's own environment; another program in that folder does not.
+    if (-not (Test-Path -LiteralPath $Layout.BinDir)) { return }
+    foreach ($f in @(Get-ChildItem -LiteralPath $Layout.BinDir -Filter '*.exe' -File)) {
+        if ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f.FullName)).IndexOf('\jules-local\Scripts\python', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $f.FullName }
+    }
+}
+
 function Test-RunningImage([string]$Path) {
     # True when Windows runs this .exe now: a running program's file cannot be opened for writing (sharing violation, 32),
     # whatever path it was started by. The open shares everything, so a file that is only read does not count. A virus

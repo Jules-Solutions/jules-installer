@@ -1377,8 +1377,8 @@ sie = "Nicht alles liess sich rückgängig machen. Geblieben ist: {liste}. Der R
 
 # The same, when the next try takes the rest: her programs stay until then.
 [rueckgaengig.nochmals]
-du = "Noch ist nicht alles rückgängig gemacht. Geblieben ist: {liste}. Schliess Claude Code und klick nochmals auf «Rückgängig machen». Geht es wieder nicht, ruf Jules an."
-sie = "Noch ist nicht alles rückgängig gemacht. Geblieben ist: {liste}. Schliessen Sie Claude Code und klicken Sie nochmals auf «Rückgängig machen». Geht es wieder nicht, rufen Sie Jules an."
+du = "Noch ist nicht alles rückgängig gemacht. Schliess Claude Code und klick nochmals auf «Rückgängig machen». Geht es wieder nicht, ruf Jules an. Geblieben ist: {liste}."
+sie = "Noch ist nicht alles rückgängig gemacht. Schliessen Sie Claude Code und klicken Sie nochmals auf «Rückgängig machen». Geht es wieder nicht, rufen Sie Jules an. Geblieben ist: {liste}."
 
 # In that list, for a part that has no name of its own.
 [rueckgaengig.schritt]

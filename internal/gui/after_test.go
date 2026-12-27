@@ -324,6 +324,10 @@ func TestUndoSaysHowItGoesOn(t *testing.T) {
 		if !strings.Contains(text, "Geblieben ist: Lokale Werkzeuge von Jules Solutions, ") || strings.Contains(text, "Schliessen Sie Claude Code und klicken Sie nochmals") != again {
 			t.Errorf("another try %v: page 10 says %q", again, text)
 		}
+		// The list can be long, so what she has to do stands before it.
+		if again && strings.Index(text, "Schliessen Sie Claude Code") > strings.Index(text, "Geblieben ist: ") {
+			t.Errorf("page 10 says what to do only after the list: %q", text)
+		}
 	}
 }
 

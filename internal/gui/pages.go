@@ -333,10 +333,12 @@ func buildEinverstanden(t *tr, s *State, vm *ViewModel) {
 	vm.Blocks = append(vm.Blocks, t.group("einverstanden.gruppe.programme"))
 	var names, unnamed []string
 	for _, id := range s.PlanIDs {
-		if n, ok := t.v.RowLabel(id); ok {
-			names = append(names, n)
-		} else {
+		n, ok := t.v.RowLabel(id)
+		switch {
+		case !ok:
 			unnamed = append(unnamed, id)
+		case !slices.Contains(names, n): // one program can have several rows: its download, its configuration
+			names = append(names, n)
 		}
 	}
 	if len(unnamed) > 0 {

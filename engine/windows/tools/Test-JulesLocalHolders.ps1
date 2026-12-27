@@ -3,7 +3,8 @@
 # Runs steps\45-Install-JulesLocal.ps1 for real in a folder of its own: a stand-in uv logs every call and "installs" by
 # copying a program that answers the new version; the holders are real running programs. Nothing outside -Root changes.
 # The same for -Uninstall: step 45 does not call `uv tool uninstall` while one runs, and step 20 keeps uv until jules-local
-# is gone, so that the same two steps take both once that program has ended.
+# is gone, so that the same two steps take both once that program has ended. After a removal that stopped half way the step
+# takes the start files uv no longer knows, and jules-local counts as removed only when nothing of it is on the disk.
 # CI runs it on windows-latest in both editions:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File engine\windows\tools\Test-JulesLocalHolders.ps1
 #   pwsh       -NoProfile -File engine\windows\tools\Test-JulesLocalHolders.ps1
@@ -33,7 +34,7 @@ foreach ($v in @(@($old, '1.0.0'), @($new, '9.9.9'))) {
     Copy-Item -LiteralPath (Join-Path $v[0] 'jules.exe') -Destination (Join-Path $v[0] 'jules-local-mcp.exe')
 }
 $uvLog = Join-Path $Root 'uv.txt'
-[IO.File]::WriteAllText((Join-Path $fake 'uv.cmd'), "@echo off`r`necho %*>>`"$uvLog`"`r`nif `"%2`"==`"dir`" echo $tools`r`nif `"%2`"==`"install`" copy /y `"$new\*.exe`" `"$bin`" >nul`r`nif `"%2`"==`"uninstall`" del /q `"$bin\*.exe`"`r`nexit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+[IO.File]::WriteAllText((Join-Path $fake 'uv.cmd'), "@echo off`r`necho %*>>`"$uvLog`"`r`nif `"%2`"==`"dir`" echo $tools`r`nif `"%2`"==`"install`" copy /y `"$new\*.exe`" `"$bin`" >nul`r`nif not `"%2`"==`"uninstall`" exit /b 0`r`nif exist `"$fake\half`" (rmdir /s /q `"$tools\jules-local`" & echo Removed dangling environment for jules-local& exit /b 0)`r`nif exist `"$fake\unknown`" (echo error: jules-local is not installed& exit /b 2)`r`nrmdir /s /q `"$tools\jules-local`"`r`ndel /q `"$bin\*.exe`"`r`nexit /b 0`r`n", (New-Object Text.ASCIIEncoding))
 $wingetLog = Join-Path $Root 'winget.txt'
 [IO.File]::WriteAllText((Join-Path $fake 'winget.cmd'), "@echo %*>>`"$wingetLog`"`r`n@exit /b 0`r`n", (New-Object Text.ASCIIEncoding))
 $whl = Join-Path $vendor 'jules_local-9.9.9-py3-none-any.whl'; $con = Join-Path $vendor 'constraints.txt'
@@ -49,7 +50,7 @@ Write-Text $client @"
 }
 "@ $true
 
-function Reset-Install { New-Item -ItemType Directory -Force -Path $bin | Out-Null; Copy-Item -Path (Join-Path $old '*.exe') -Destination $bin -Force; Copy-Item -LiteralPath (Join-Path $old 'jules.exe') -Destination (Join-Path $envDir 'python.exe') -Force }
+function Reset-Install { New-Item -ItemType Directory -Force -Path $bin, $envDir | Out-Null; Copy-Item -Path (Join-Path $old '*.exe') -Destination $bin -Force; Copy-Item -LiteralPath (Join-Path $old 'jules.exe') -Destination (Join-Path $envDir 'python.exe') -Force }
 function Invoke-Step45 {
     Remove-Item -LiteralPath $uvLog, (Join-Path $Root 'state.json') -Force -ErrorAction SilentlyContinue
     $saved = @{ Path = $env:Path; State = $env:JULES_SETUP_STATE; Exclude = $env:JULES_SETUP_PATH_EXCLUDE }; $ErrorActionPreference = 'Continue'
@@ -103,10 +104,13 @@ function Invoke-Step45 {
             Lines = @($o -split "`r?`n" | Where-Object { $_ -like '##JS *' } | ForEach-Object { $_.Substring(5) | ConvertFrom-Json }); Recorded = [bool]$s.julesLocal; Programs = @($s.toolchainInstalled | Where-Object { $_ }) -join ', ' }
     }
     $stateFile = Join-Path $Root 'undo-state.json'
+    function Write-UndoState {
+        Write-Text $stateFile ([ordered]@{ version = 1; julesLocal = [ordered]@{ version = '1.0.0'; commit = ('a' * 40); binDir = $bin; toolDir = $tools; installed = '2026-12-01' }; toolchainInstalled = @('astral-sh.uv', 'GitHub.cli') } | ConvertTo-Json -Depth 5)
+    }
     $places = @('-VendorDir', $vendor, '-BinDir', $bin, '-ToolDir', $tools, '-ConfigPath', (Join-Path $Root 'config.toml'), '-VaultParent', $home2)
     foreach ($h in @((Join-Path $bin 'jules-local-mcp.exe'), (Join-Path $envDir 'python.exe'))) {
         Reset-Install; $name = Split-Path $h -Leaf
-        Write-Text $stateFile ([ordered]@{ version = 1; julesLocal = [ordered]@{ version = '1.0.0'; commit = ('a' * 40); binDir = $bin; toolDir = $tools; installed = '2026-12-01' }; toolchainInstalled = @('astral-sh.uv', 'GitHub.cli') } | ConvertTo-Json -Depth 5)
+        Write-UndoState
         $holder = Start-Process -FilePath $h -ArgumentList 'hold' -PassThru -WindowStyle Hidden
         Start-Sleep -Milliseconds 500
         Assert (-not $holder.HasExited) "undo, control: $name runs"
@@ -127,6 +131,34 @@ function Invoke-Step45 {
         $r = Invoke-Undo '20-Install-Toolchain.ps1'
         Assert ($r.Code -eq 0 -and $r.Winget -match 'astral-sh\.uv' -and -not $r.Programs) "undo, permit: and then uv goes (exit $($r.Code), winget: $($r.Winget), recorded: $($r.Programs))"
     }
+    # without uv jules-local cannot go: the line is jules-local's, because that is what is left
+    Reset-Install; Write-UndoState
+    $all = @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
+    $hide = @($all -split ';' | Where-Object { $_.Trim() } | Where-Object { $d = $_.Trim(); @('exe', 'cmd', 'ps1' | Where-Object { Test-Path -LiteralPath (Join-Path $d "uv.$_") }).Count })
+    $saved = $env:JULES_SETUP_PATH_EXCLUDE; Rename-Item -LiteralPath (Join-Path $fake 'uv.cmd') 'uv.off'
+    try { $env:JULES_SETUP_PATH_EXCLUDE = $hide -join ';'; $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places }
+    finally { $env:JULES_SETUP_PATH_EXCLUDE = $saved; Rename-Item -LiteralPath (Join-Path $fake 'uv.off') 'uv.cmd' }
+    $miss = @($r.Lines | Where-Object { $_.kind -eq 'miss' })
+    Assert ($r.Code -eq 1 -and $r.Recorded -and $miss.Count -eq 1 -and $miss[0].id -eq 'jules-local' -and $miss[0].text -like 'uv nicht installiert*') "undo, deny: without uv jules-local is what is left, and the line says so (exit $($r.Code), $($miss | ForEach-Object { "$($_.id): $($_.text)" }))"
+    # the disk decides whether jules-local is gone, not uv's answer. A start file as uv makes it names the Python it starts;
+    # beside it lies a program of somebody else's
+    $start = Join-Path $bin 'jules-local-mcp.exe'; $others = Join-Path $bin 'other.exe'
+    function Set-Start { [IO.File]::WriteAllText($start, "MZ start file `0$tools\jules-local\Scripts\python.exe`0", (New-Object Text.UTF8Encoding($false))) }
+    Reset-Install; Write-UndoState; Set-Start; Copy-Item -LiteralPath (Join-Path $old 'jules.exe') -Destination $others; Remove-Item -LiteralPath (Join-Path $bin 'jules.exe')
+    [IO.File]::WriteAllText((Join-Path $fake 'half'), '')
+    $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places
+    Assert ($r.Code -eq 0 -and $r.Uv -eq 1 -and -not $r.Recorded -and -not (Test-Path -LiteralPath $start) -and (Test-Path -LiteralPath $others)) "undo, permit: after a removal that stopped half way the start file goes too, somebody else's program stays (exit $($r.Code), recorded $($r.Recorded), left: $(@(Get-ChildItem -LiteralPath $bin -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '))"
+    Reset-Install; Write-UndoState; Set-Start; $reader = [IO.File]::Open($start, 'Open', 'Read', 'ReadWrite')   # as a virus scanner may have it: nobody runs it, and nobody can delete it
+    try { $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places } finally { $reader.Close() }
+    $miss = @($r.Lines | Where-Object { $_.kind -eq 'miss' })
+    Assert ($r.Code -eq 1 -and $r.Recorded -and $miss.Count -eq 1 -and $miss[0].id -eq 'jules-local' -and $miss[0].text -like "*geblieben: *jules-local-mcp.exe") "undo, deny: a start file that cannot go counts as left, and the record stays (exit $($r.Code), $($miss | ForEach-Object { $_.text }))"
+    Rename-Item -LiteralPath (Join-Path $fake 'half') 'unknown'; Reset-Install; Write-UndoState; Set-Start
+    $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places; $miss = @($r.Lines | Where-Object { $_.kind -eq 'miss' })
+    Assert ($r.Code -eq 1 -and $r.Recorded -and $miss.Count -eq 1 -and $miss[0].text -like "*geblieben: *tools\jules-local, *" -and (Test-Path -LiteralPath $start)) "undo, deny: ""not installed"" with the environment still there is no removal (exit $($r.Code), $($miss | ForEach-Object { $_.text }))"
+    Remove-Item -LiteralPath (Split-Path $envDir) -Recurse -Force
+    $r = Invoke-Undo '45-Install-JulesLocal.ps1' $places
+    Assert ($r.Code -eq 0 -and -not $r.Recorded -and -not (Test-Path -LiteralPath $start)) "undo, permit: ""not installed"" with nothing left is one (exit $($r.Code), recorded $($r.Recorded))"
+    Remove-Item -LiteralPath (Join-Path $fake 'unknown'), $others
     # permit: a program that merely cannot be written is not a running one; one that is only being read is not either
     Reset-Install
     (Get-Item -LiteralPath (Join-Path $envDir 'python.exe')).IsReadOnly = $true

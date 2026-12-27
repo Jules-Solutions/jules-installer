@@ -17,7 +17,9 @@ goreleaser build --snapshot --clean              # cross-compile all platforms
 
 1. Before the tag, on that very commit: start `integration.yml` by hand (Actions, "Run workflow") and see the arm64 Mac, "Integration (macos-latest)", green. CI's Mac is an Intel one, and in a night GitHub may have had no arm64 machine. Start `support-machine.yml` the same way and see all three Windows machines green. A tag can neither be moved nor deleted, so a fault that shows only after it costs the version's number.
 2. A `v*` tag starts `release.yml`: it calls `ci.yml`, `integration.yml` and `support-machine.yml` (up to 90 minutes) on the tagged commit, then GoReleaser publishes. When GitHub has no arm64 Mac, it drops that job after 15 minutes and the release waits: "Re-run failed jobs" on the run continues it. For a test that failed, read the reason first: green at the second try lets the release through, and nobody is told.
-3. Read the release page and start the public install line once.
+3. Read the release page and start the public install line once. A release holds nine files: `Jules-Solutions-Installer.exe` and `Jules-Solutions-Installer-arm64.exe`, a zip for Windows and a tar.gz for Linux and for macOS, each for amd64 and arm64, and `checksums.txt`.
+
+The scripts of the public install line, `scripts/install.ps1` and `scripts/install.sh`, are live within minutes of a merge. A check outside this repository reads them and takes a new last line for a script that was cut off, so that check (jules-ops) changes first. jules-auth keeps a spare copy of both, which changes the same day.
 
 `nightly.yml` runs the integration tests every night. A red night is in the one issue «The nightly tests are red», which `tools/nightly` keeps: it tells a failed test from a machine GitHub never gave, and a missing machine is told in the third night in a row. A green night writes nothing. GitHub switches scheduled runs off after 60 days without activity in the repository, and that is told by nobody.
 
