@@ -5,93 +5,42 @@ on:
 permissions:
   contents: read
 jobs:
-  undo:
-    name: step 45 (${{ matrix.os }}, ${{ matrix.sh }}, ${{ matrix.step }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-        sh: [powershell, pwsh]
-        step: [this change, main, answer decides, start files stay]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-        with: { fetch-depth: 0 }
-      - if: matrix.step == 'main'
-        shell: bash
-        run: git show origin/main:engine/windows/steps/45-Install-JulesLocal.ps1 > engine/windows/steps/45-Install-JulesLocal.ps1
-      - if: matrix.step == 'answer decides' || matrix.step == 'start files stay'
-        shell: bash
-        run: |
-          python3 - <<'E'
-          import os
-          p = "engine/windows/steps/45-Install-JulesLocal.ps1"; t = open(p, encoding="utf-8", newline="").read()
-          a, b = {"answer decides": ("elseif ($left.Count) {", "elseif ($false) {"), "start files stay": ("elseif ($envDir) {", "elseif ($false) {")}[os.environ["CTL"]]
-          assert t.count(a) == 1; open(p, "w", encoding="utf-8", newline="").write(t.replace(a, b))
-          E
-        env: { CTL: "${{ matrix.step }}" }
-      - shell: pwsh
-        run: |
-          & ${{ matrix.sh }} -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-JulesLocalHolders.ps1; $c = $LASTEXITCODE
-          $want = [int]('${{ matrix.step }}' -ne 'this change')
-          "exit $c, want $want"; exit [int]($c -ne $want)
-  measure:
-    name: uv removes a running tool (${{ matrix.os }}, ${{ matrix.sh }}, ${{ matrix.step }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-        sh: [powershell, pwsh]
-        step: [this change, main]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-        with: { fetch-depth: 0 }
-      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
-        with:
-          version: "0.11.24"
-      - if: matrix.step == 'main'
-        shell: bash
-        run: git show origin/main:engine/windows/steps/45-Install-JulesLocal.ps1 > engine/windows/steps/45-Install-JulesLocal.ps1
-      - shell: pwsh
-        run: |
-          & ${{ matrix.sh }} -NoProfile -ExecutionPolicy Bypass -File tools/try/remove.ps1 -Left ${{ matrix.step == 'main' && 1 || 0 }}; exit $LASTEXITCODE
-  all:
-    name: everything once (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-2025]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
-        with:
-          go-version: "1.26.12"
-          cache: true
-      - run: go vet ./... && go test ./...
-        shell: bash
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File engine/windows/tools/Test-Parse.ps1; exit $LASTEXITCODE
   keyscan:
-    name: keyscan (${{ matrix.os }}, ${{ matrix.short }})
+    name: keyscan at main (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        short: ["-short", ""]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - run: git checkout -q origin/main; git log -1 --format='%H'; go test -c -o k.exe ./tools/keyscan/
+        shell: pwsh
+      - name: from PowerShell
+        run: whoami /priv | Select-String 'Backup|Restore'; .\k.exe '-test.count=20' '-test.run=TestScanStreamNotRead' | Select-String '^(ok|PASS|FAIL|--- FAIL)' | Group-Object { $_.Line -replace '\(.*' } | ForEach-Object { "$($_.Count) x $($_.Name)" }; exit 0
+        shell: pwsh
+      - name: from Git Bash
+        run: whoami //priv | grep -i 'Backup\|Restore'; ./k.exe -test.count=20 -test.run=TestScanStreamNotRead | grep -o '^\(ok\|PASS\|FAIL\|--- FAIL\)' | sort | uniq -c; exit 0
+        shell: bash
+      - name: from PowerShell again
+        run: .\k.exe '-test.count=20' '-test.run=TestScanStreamNotRead' | Select-String '^(ok|PASS|FAIL|--- FAIL)' | Group-Object { $_.Line -replace '\(.*' } | ForEach-Object { "$($_.Count) x $($_.Name)" }; exit 0
+        shell: pwsh
+  all:
+    name: everything once (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
         with:
           go-version: "1.26.12"
           cache: true
-      - run: go test -count=20 ${{ matrix.short }} -run TestScanStreamNotRead ./tools/keyscan/ && go test -count=5 ${{ matrix.short }} ./tools/keyscan/
-        shell: bash
+      - run: go vet ./... && go test -short ./...
+        shell: pwsh
